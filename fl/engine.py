@@ -176,6 +176,20 @@ def evaluate(recipes, prices, vendor_prices, faction="Horde", skills=None, known
     return rows
 
 
+def gold_short(copper) -> str:
+    """Compact money for tables: '21g 80s', '65s 05c', '37c'."""
+    if copper is None:
+        return "—"
+    sign = "-" if copper < 0 else ""
+    c = int(round(abs(copper)))
+    g, s, c = c // 10000, (c // 100) % 100, c % 100
+    if g:
+        return f"{sign}{g:,}g {s:02d}s"
+    if s:
+        return f"{sign}{s}s {c:02d}c"
+    return f"{sign}{c}c"
+
+
 def gold(copper) -> str:
     if copper is None:
         return "—"
@@ -187,3 +201,77 @@ def gold(copper) -> str:
     if s:
         return f"{sign}{s}s {c:02d}c"
     return f"{sign}{c}c"
+
+
+# ---------------------------------------------------------------- sales detection
+# Blizzard's API shows what is listed, never what sold. ForgeLedger infers sales by comparing
+# consecutive hourly snapshots of the same house:
+#   * A listing that shrank (part of a commodity stack bought) is a sale of the difference.
+#   * A listing that vanished is a sale only if it could NOT have expired in the gap, judged by
+#     its time-left bucket (VERY_LONG = 12h+ left, LONG = 2h+, MEDIUM = 30m+, SHORT = unknown),
+#   * and only if it was priced like something a buyer would pick: buyers take the cheapest
+#     first, so nothing cheaper may still be listed (gear: within 15% of the cheapest left).
+# Cancelled auctions that pass both tests are still counted, so treat numbers as estimates.
+MIN_HOURS_LEFT = {"VERY_LONG": 12.0, "LONG": 2.0, "MEDIUM": 0.5, "SHORT": 0.0}
+MAX_GAP_HOURS = 6.0
+
+
+def snapshot(raw: list[dict], tracked: set[int]) -> list[list]:
+    """Compact listings for tracked items: [auction_id, item_id, qty, unit_price, time_left, gear]."""
+    out = []
+    for a in raw:
+        item_id = (a.get("item") or {}).get("id")
+        if item_id not in tracked or a.get("id") is None:
+            continue
+        qty = a.get("quantity") or 1
+        unit = a.get("unit_price")
+        gear = unit is None
+        if unit is None and a.get("buyout") is not None:
+            unit = round(a["buyout"] / qty)
+        if not unit:
+            continue  # bid-only listings can't be priced
+        out.append([a["id"], item_id, int(qty), int(unit), a.get("time_left") or "SHORT", gear])
+    return out
+
+
+def detect_sales(prev: list[list], cur: list[list], gap_hours: float) -> dict[int, list[tuple]]:
+    """{item_id: [(units, unit_price), ...]} sold between two snapshots."""
+    if not prev or gap_hours <= 0 or gap_hours > MAX_GAP_HOURS:
+        return {}
+    now = {a[0]: a for a in cur}
+    cheapest: dict[int, int] = {}
+    for a in cur:
+        cheapest[a[1]] = min(cheapest.get(a[1], a[3]), a[3])
+    sold: dict[int, list[tuple]] = {}
+    for aid, item, qty, unit, left, gear in prev:
+        still = now.get(aid)
+        if still is not None:
+            if still[2] < qty:  # partial buy of a commodity stack
+                sold.setdefault(item, []).append((qty - still[2], unit))
+            continue
+        if MIN_HOURS_LEFT.get(left, 0.0) < gap_hours:
+            continue  # might simply have expired
+        low = cheapest.get(item)
+        if low is not None:
+            if gear and unit > low * 1.15:
+                continue
+            if not gear and unit > low:
+                continue
+        sold.setdefault(item, []).append((qty, unit))
+    return sold
+
+
+def demand(sales_log: list[list], observed_hours: float, now: float, days: int = 7) -> dict:
+    """Summarise [ts, units, unit_price] sale events over the last `days` days."""
+    cutoff = now - days * 86400
+    recent = [s for s in sales_log if s[0] >= cutoff]
+    units = sum(s[1] for s in recent)
+    hours = min(observed_hours, days * 24)
+    avg = round(sum(s[1] * s[2] for s in recent) / units) if units else None
+    return {
+        "units": units,
+        "per_day": (units / hours * 24) if hours >= 1 else None,
+        "avg_price": avg,
+        "last_sale": max((s[0] for s in recent), default=None),
+        "hours": hours,
+    }

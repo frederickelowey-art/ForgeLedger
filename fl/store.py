@@ -1,6 +1,7 @@
 """Local data: settings, recipe database, price snapshots."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import os
@@ -171,7 +172,41 @@ def load_prices() -> dict:
     return _load("prices.json", {"updated": None, "house_id": None, "items": {}, "history": {}})
 
 
+class Busy(Exception):
+    pass
+
+
+class _Lock:
+    """Stops the app and the background collector from updating prices at the same time."""
+
+    def __init__(self, name="update.lock", stale=600):
+        self.path, self.stale = data_dir() / name, stale
+
+    def __enter__(self):
+        try:
+            fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                age = time.time() - self.path.stat().st_mtime
+            except OSError:
+                age = 0
+            if age < self.stale:
+                raise Busy("Another price update is running.") from None
+            self.path.unlink(missing_ok=True)
+            fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.close(fd)
+        return self
+
+    def __exit__(self, *exc):
+        self.path.unlink(missing_ok=True)
+
+
 def update_prices(settings, progress=print, bz=None) -> dict:
+    with _Lock():
+        return _update_prices(settings, progress, bz)
+
+
+def _update_prices(settings, progress=print, bz=None) -> dict:
     bz = bz or client(settings)
     if not settings.get("house_id"):
         raise RuntimeError("Pick your auction house in Settings first.")
@@ -196,11 +231,52 @@ def update_prices(settings, progress=print, bz=None) -> dict:
         h = [x for x in history.get(str(iid), []) if x[0] >= cutoff]
         h.append([int(now), p["min"], p["market"], p["qty"]])
         history[str(iid)] = h
+    # ---- sales: compare with the previous different snapshot of this house
+    tracked |= {r["plan_item_id"] for r in load_recipes()["recipes"] if r.get("plan_item_id")}
+    snap = engine.snapshot(raw, tracked)
+    digest = hashlib.sha1(json.dumps(snap, sort_keys=True).encode()).hexdigest()
+    prev = _load("snapshot.json", {})
+    same_house = prev.get("house_id") == settings["house_id"]
+    sales = old.get("sales", {}) if same_house else {}
+    observed = old.get("observed", []) if same_house else []
+    new_sales = 0
+    if same_house and prev.get("hash") == digest:
+        pass  # Blizzard hasn't published a new snapshot yet; keep the older one as the baseline
+    else:
+        gap = (now - prev["t"]) / 3600 if same_house and prev.get("t") else 0
+        if 0 < gap <= engine.MAX_GAP_HOURS:
+            sold = engine.detect_sales(prev.get("data", []), snap, gap)
+            for iid, events in sold.items():
+                log = sales.setdefault(str(iid), [])
+                for units, unit in events:
+                    log.append([int(now), units, unit])
+                    new_sales += units
+            observed.append([int(now), round(gap, 3)])
+        _save("snapshot.json", {"t": now, "house_id": settings["house_id"], "hash": digest,
+                                "data": snap})
+    keep = now - 30 * 86400
+    sales = {k: [s for s in v if s[0] >= keep] for k, v in sales.items()}
+    sales = {k: v for k, v in sales.items() if v}
+    observed = [o for o in observed if o[0] >= keep]
+
     data = {"updated": now, "house_id": settings["house_id"], "ruleset_id": ruleset_id,
-            "items": {str(k): v for k, v in items.items()}, "history": history}
+            "items": {str(k): v for k, v in items.items()}, "history": history,
+            "sales": sales, "observed": observed}
     _save("prices.json", data)
-    progress(f"Prices saved: {len(items)} items, {len(raw)} listings")
+    progress(f"Prices saved: {len(items)} items, {len(raw)} listings, "
+             f"{new_sales} units sold since the last scan")
     return data
+
+
+def observed_hours(prices: dict, now: float, days: int = 7) -> float:
+    cutoff = now - days * 86400
+    return sum(g for t, g in prices.get("observed", []) if t >= cutoff)
+
+
+def demand_for(prices: dict, item_id, now: float | None = None, days: int = 7) -> dict:
+    now = now or time.time()
+    return engine.demand(prices.get("sales", {}).get(str(item_id), []),
+                         observed_hours(prices, now, days), now, days)
 
 
 def sync_character(settings, progress=print, bz=None) -> dict:

@@ -25,6 +25,29 @@ recipe pages for required skill levels and plan sources. It's free and doesn't n
    recipe and item from Blizzard. Then click **Update prices**. Prices refresh roughly once an hour
    on Blizzard's side, and you can set the app to refresh on its own in Settings.
 
+## Demand: what actually sells
+
+Blizzard's API shows what's listed, not what sold. ForgeLedger estimates sales by comparing each
+hourly snapshot of your auction house with the previous one:
+
+- A commodity stack that shrank (for example 40 ore down to 10) means 30 units were bought.
+- A listing that disappeared counts as sold only if it couldn't have expired in the meantime,
+  based on its time-left bucket, and if it was priced like something a buyer would pick.
+  Buyers take the cheapest first, so it only counts if nothing cheaper is still listed. For gear,
+  that means within 15% of the cheapest listing.
+- A cancelled auction that passes both checks still looks like a sale, so treat the numbers as
+  good estimates rather than exact counts. Gaps longer than 6 hours between scans are skipped.
+
+The Crafts list shows **Sold/day** and **Avg sold** (the average price things actually sold at
+over the last 7 days). The **Selling** filter hides items nobody has bought. The detail panel
+shows units sold, the last sale, and how many days of sales are currently listed. In Settings you
+can price everything at **Average sold price** instead of the listed market value.
+
+Demand needs a run of scans: about a day before the numbers mean much, and a week for steady
+ones. Turn on **Settings → Sales tracking → background collection**. It adds a Windows scheduled
+task that scans every 20 minutes even while the app is closed. Its log is `collector.log` in
+your AppData folder.
+
 ## Taskbar and icon
 
 On the first start, ForgeLedger offers to add a shortcut with its icon to your Start menu and
@@ -90,6 +113,7 @@ folder, separate from the program, so updating never loses anything.
 - `fl/store.py`: settings and the local recipe and price files
 - `fl/ui.py`: the dark theme and widgets
 - `fl/updater.py`: in-place updates from a zip or GitHub
+- `fl/collector.py`: background price collection (`forgeledger.py --collect`)
 - `fl/shortcut.py`: Start menu and desktop shortcuts on Windows
 - `assets/`: the app icon
 - `VERSION`: the version number the updater compares

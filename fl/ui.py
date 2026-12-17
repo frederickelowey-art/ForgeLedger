@@ -28,6 +28,7 @@ CHIP = {  # filter chip accent squares
     "known": "#3fbf5f",
     "skill": "#3b82f6",
     "profit": "#f5c400",
+    "selling": "#e0457b",
 }
 QUALITY = {"POOR": "#9d9d9d", "COMMON": "#ffffff", "UNCOMMON": "#1eff00", "RARE": "#3d9bff",
            "EPIC": "#b660ff", "LEGENDARY": "#ff8000", None: "#ffffff"}

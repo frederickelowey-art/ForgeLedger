@@ -17,6 +17,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 import os
+import sys
 
 from fl import engine, shortcut, store, ui, updater
 from fl.ui import (BAD, BG, BORDER, DIM, GOLD, GOLD_SOFT, GOOD, MUTED, PANEL, PANEL_2, QUALITY,
@@ -61,7 +62,7 @@ def req_text(rec):
 
 def startup_text(r):
     if r["startup"]:
-        return engine.gold(r["startup"])
+        return engine.gold_short(r["startup"])
     if r["plan_owned"]:
         return "owned"
     return "not on AH" if r["recipe"].get("plan_item_id") else ""
@@ -155,6 +156,34 @@ class App(tk.Tk):
                                     "\"Pin to taskbar\"."):
             self.make_shortcuts()
 
+    def _collector_text(self):
+        from fl import collector
+        if os.name != "nt":
+            self.bg_btn.configure(text="Background collection (Windows only)", fg=DIM)
+            self.bg_btn.command = None
+            self.bg_lbl.configure(text="")
+            return
+        on = collector.is_enabled()
+        self.bg_btn.configure(text="Turn off background collection" if on else
+                              "Turn on background collection")
+        self.bg_lbl.configure(text=f"On · every {collector.EVERY_MINUTES} min" if on else "Off",
+                              fg=GOOD if on else MUTED)
+
+    def toggle_collector(self):
+        from fl import collector
+        self.save_settings(quiet=True)
+        try:
+            if collector.is_enabled():
+                collector.disable()
+            else:
+                if not (self.settings.get("client_id") and self.settings.get("house_id")):
+                    messagebox.showinfo(APP, "Set your Blizzard client and auction house first.")
+                    return
+                collector.enable()
+        except Exception as e:
+            messagebox.showerror(APP, str(e))
+        self._collector_text()
+
     def make_shortcuts(self):
         try:
             made = shortcut.create()
@@ -229,34 +258,35 @@ class App(tk.Tk):
         self.v_known = tk.BooleanVar(value=self.settings.get("use_known_recipes", False))
         self.v_skill = tk.BooleanVar(value=True)
         self.v_profit = tk.BooleanVar(value=False)
+        self.v_selling = tk.BooleanVar(value=False)
+        self.v_search = tk.StringVar()
+        ttk.Entry(bar, textvariable=self.v_search, width=22).pack(side="right")
+        tk.Label(bar, text="🔍", bg=PANEL, fg=MUTED, font=self.f.body).pack(side="right", padx=4)
+        self.v_search.trace_add("write", lambda *_: self.fill_crafts())
         for text, color, var, cmd in (
                 ("Blacksmithing", ui.CHIP["Blacksmithing"], self.v_bs, self.fill_crafts),
                 ("Mining", ui.CHIP["Mining"], self.v_mn, self.fill_crafts),
                 ("Known recipes", ui.CHIP["known"], self.v_known, self._known_toggled),
                 ("At my skill", ui.CHIP["skill"], self.v_skill, self.fill_crafts),
-                ("Profitable", ui.CHIP["profit"], self.v_profit, self.fill_crafts)):
+                ("Profitable", ui.CHIP["profit"], self.v_profit, self.fill_crafts),
+                ("Selling", ui.CHIP["selling"], self.v_selling, self.fill_crafts)):
             ui.Chip(bar, text, color, var, self.f, cmd).pack(side="left", padx=(0, 6))
-        self.v_search = tk.StringVar()
-        ent = ttk.Entry(bar, textvariable=self.v_search, width=26)
-        ent.pack(side="right")
-        tk.Label(bar, text="🔍", bg=PANEL, fg=MUTED, font=self.f.body).pack(side="right", padx=4)
-        self.v_search.trace_add("write", lambda *_: self.fill_crafts())
 
         tiles = tk.Frame(page, bg=PANEL)
         tiles.pack(fill="x", padx=12, pady=(0, 10))
         self.t_count = ui.Tile(tiles, "Profitable crafts", self.f)
         self.t_best = ui.Tile(tiles, "Best profit / craft", self.f)
-        self.t_known = ui.Tile(tiles, "Recipes marked known", self.f)
+        self.t_known = ui.Tile(tiles, "Sales tracking", self.f)
         self.t_list = ui.Tile(tiles, "Items on the AH", self.f)
         for i, t in enumerate((self.t_count, self.t_best, self.t_known, self.t_list)):
             t.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 6, 0))
             tiles.columnconfigure(i, weight=1)
 
-        cols = [("rank", "#", 38, "e", False), ("item", "Item", 180, "w", True),
-                ("req", "Req.", 54, "e", False), ("cost", "Craft cost", 104, "e", False),
-                ("sell", "Sells for", 104, "e", False), ("profit", "Profit", 104, "e", False),
-                ("margin", "Margin", 66, "e", False), ("startup", "Plan", 104, "e", False),
-                ("breakeven", "Pay-off", 64, "e", False), ("listed", "Listed", 64, "e", False)]
+        cols = [("rank", "#", 34, "e", False), ("item", "Item", 160, "w", True),
+                ("req", "Req.", 58, "e", False), ("cost", "Craft cost", 98, "e", False),
+                ("sell", "Sells for", 98, "e", False), ("profit", "Profit", 98, "e", False),
+                ("sold", "Sold/day", 74, "e", False), ("avgsold", "Avg sold", 98, "e", False),
+                ("startup", "Plan", 98, "e", False), ("listed", "Listed", 58, "e", False)]
         self.ct = ui.Table(page, cols, self.f, on_select=self.show_detail,
                            on_sort=lambda k: self._sort_by("crafts", k, self.fill_crafts))
         self.ct.pack(fill="both", expand=True, padx=12, pady=(0, 12))
@@ -270,7 +300,16 @@ class App(tk.Tk):
             it = items.get(str(k))
             if it and it.get("buy_price"):
                 vendor[int(k)] = it["buy_price"]
-        prices = {int(k): v for k, v in self.prices.get("items", {}).items()}
+        prices = {int(k): dict(v) for k, v in self.prices.get("items", {}).items()}
+        now = time.time()
+        self.demand = {}
+        for k in self.prices.get("sales", {}):
+            self.demand[k] = store.demand_for(self.prices, k, now)
+        self.track_hours = store.observed_hours(self.prices, now)
+        for iid, p in prices.items():
+            d = self.demand.get(str(iid))
+            # "sold" = average price items actually sold at (7 days), else market value
+            p["sold"] = d["avg_price"] if d and d["avg_price"] else p["market"]
         known = set(self.settings.get("known", [])) if self.v_known.get() else None
         skills = {k: v for k, v in self.settings.get("skills", {}).items() if v is not None}
         self.rows = engine.evaluate(recs, prices, vendor, faction=self.settings.get("faction", "Horde"),
@@ -290,6 +329,32 @@ class App(tk.Tk):
         text_cols = ("item", "source", "known", "reagents", "req", "rank")
         self.sort[table] = (key, not desc if cur == key else key not in text_cols)
         refill()
+
+    # demand helpers ---------------------------------------------------------
+    def _d(self, r):
+        return self.demand.get(str(r["recipe"]["item_id"]))
+
+    def _units_sold(self, r):
+        d = self._d(r)
+        return d["units"] if d else 0
+
+    def _per_day(self, r):
+        d = self._d(r)
+        if self.track_hours < 1:
+            return None
+        return d["per_day"] if d and d["per_day"] is not None else 0.0
+
+    def _avg_sold(self, r):
+        d = self._d(r)
+        return d["avg_price"] if d else None
+
+    def _sold_cell(self, r):
+        if self.track_hours < 12:
+            return ("collecting", DIM)
+        pd = self._per_day(r) or 0.0
+        if pd == 0:
+            return ("0", BAD if r["listed"] else DIM)
+        return (f"{pd:.1f}" if pd < 10 else f"{pd:.0f}", GOOD if pd >= 1 else TEXT)
 
     def quality_color(self, item_id):
         it = self.recipes.get("items", {}).get(str(item_id)) or {}
@@ -316,6 +381,8 @@ class App(tk.Tk):
                 continue
             if self.v_profit.get() and not (r["profit"] and r["profit"] > 0):
                 continue
+            if self.v_selling.get() and not self._units_sold(r):
+                continue
             shown.append(r)
 
         key, desc = self.sort["crafts"]
@@ -323,7 +390,8 @@ class App(tk.Tk):
                 "req": lambda r: r["recipe"].get("required_skill"), "cost": lambda r: r["cost"],
                 "sell": lambda r: r["sell_unit"], "profit": lambda r: r["profit"],
                 "margin": lambda r: r["margin"], "startup": lambda r: r["startup"] or None,
-                "breakeven": lambda r: r["breakeven"], "listed": lambda r: r["listed"]}[key]
+                "breakeven": lambda r: r["breakeven"], "listed": lambda r: r["listed"],
+                "sold": lambda r: self._per_day(r), "avgsold": lambda r: self._avg_sold(r)}[key]
         self.ct.set_sort(key, desc)
 
         table = []
@@ -342,13 +410,13 @@ class App(tk.Tk):
                 table.append({"iid": str(rec["item_id"]), "stripe": n % 2 == 0, "cells": [
                     (f"{n}.", DIM), (name, self.quality_color(rec["item_id"])),
                     (req_text(rec), req_color),
-                    (engine.gold(r["cost"]), TEXT if r["cost"] is not None else DIM),
-                    (engine.gold(r["sell_unit"]), TEXT if r["sell_unit"] is not None else DIM),
-                    (engine.gold(r["profit"]), money_color(r["profit"])),
-                    (f"{r['margin'] * 100:.0f}%" if r["margin"] is not None else "—",
-                     money_color(r["margin"])),
+                    (engine.gold_short(r["cost"]), TEXT if r["cost"] is not None else DIM),
+                    (engine.gold_short(r["sell_unit"]), TEXT if r["sell_unit"] is not None else DIM),
+                    (engine.gold_short(r["profit"]), money_color(r["profit"])),
+                    self._sold_cell(r),
+                    (engine.gold_short(self._avg_sold(r)) if self._avg_sold(r) else "—",
+                     TEXT if self._avg_sold(r) else DIM),
                     (startup_text(r), GOLD_SOFT if r["startup"] else DIM),
-                    (breakeven_text(r), TEXT if r["breakeven"] else DIM),
                     (str(r["listed"]), TEXT if r["listed"] else DIM)]})
         self.ct.set_rows(table)
 
@@ -356,9 +424,12 @@ class App(tk.Tk):
         self.t_count.set(str(len(prof_rows)), GOOD if prof_rows else TEXT,
                          f"Profitable crafts of {len(shown)} shown")
         best = max(prof_rows, key=lambda r: r["profit"], default=None)
-        self.t_best.set(engine.gold(best["profit"]) if best else "—", GOOD if best else DIM,
+        self.t_best.set(engine.gold_short(best["profit"]) if best else "—", GOOD if best else DIM,
                         f"Best: {best['recipe']['name']}" if best else "Best profit / craft")
-        self.t_known.set(str(len(self.settings.get("known", []))))
+        h = self.track_hours
+        self.t_known.set(f"{h:.0f} h" if h >= 1 else "starting", GOOD if h >= 24 else GOLD_SOFT,
+                         "of scans in the last 7 days" if h >= 24 else
+                         "Demand needs a day or two of hourly scans")
         self.t_list.set(f"{len(self.prices.get('items', {})):,}", TEXT,
                         f"Items on the AH · updated {ago(self.prices.get('updated'))}")
         if self.selected:
@@ -431,20 +502,41 @@ class App(tk.Tk):
                 tag_color = {"craft": ui.CHIP["Mining"], "vendor": ui.CHIP["Blacksmithing"]}.get(how, MUTED)
                 tk.Label(row, text=how, bg=PANEL_2, fg=tag_color, font=self.f.small).pack(side="right")
 
-        ui.Section(d, "Market", self.f).pack(fill="x", padx=14, pady=(14, 4))
-        lines = [f"{r['listed']} listed in {r['listings']} auctions",
-                 f"Sells for {engine.gold(r['sell_unit'])} each × {rec.get('qty', 1):g} per craft"]
+        ui.Section(d, "Demand", self.f, "last 7 days").pack(fill="x", padx=14, pady=(14, 4))
+        dm = self._d(r)
+        lines = []
+        if self.track_hours < 12:
+            lines.append((f"Collecting: {self.track_hours:.0f} h of scans so far. Sales show up "
+                          "after a day or two of hourly scans.", GOLD_SOFT))
+        if dm and dm["units"]:
+            pd = dm["per_day"]
+            lines.append((f"Sold: {dm['units']} unit{'s' if dm['units'] != 1 else ''}" + (f"  ·  {pd:.1f} per day" if pd else ""),
+                          GOOD))
+            lines.append((f"Average sale price: {engine.gold(dm['avg_price'])}", TEXT))
+            lines.append((f"Last sale seen: {ago(dm['last_sale'])}", TEXT))
+            if pd:
+                days = r["listed"] / pd
+                lines.append((f"{r['listed']} listed now ≈ {days:.1f} days of sales"
+                              if days >= 0.1 else f"{r['listed']} listed now, sells out fast",
+                              BAD if days > 7 else TEXT))
+        elif self.track_hours >= 12:
+            lines.append((f"No sales seen in {self.track_hours:.0f} h of scans", BAD))
+            lines.append((f"{r['listed']} listed in {r['listings']} auctions", TEXT))
+        else:
+            lines.append((f"{r['listed']} listed in {r['listings']} auctions", TEXT))
+        lines.append((f"Sells for {engine.gold(r['sell_unit'])} each × {rec.get('qty', 1):g} "
+                      "per craft", TEXT))
         hist = self.prices.get("history", {}).get(str(rec["item_id"]), [])
         week = [h for h in hist if h[0] >= time.time() - 7 * 86400]
         if len(week) >= 2:
             mk = [h[2] for h in week]
-            lines.append(f"7-day market: {engine.gold(min(mk))} – {engine.gold(max(mk))} "
-                         f"({len(week)} scans)")
-        for line in lines:
-            tk.Label(d, text=line, bg=PANEL, fg=TEXT, font=self.f.body, anchor="w").pack(
-                fill="x", padx=16)
-        tk.Label(d, text="Deposits aren't included. Plan cost is a one-time start-up, not "
-                         "part of profit per craft.", bg=PANEL, fg=DIM, font=self.f.small,
+            lines.append((f"7-day listed price: {engine.gold(min(mk))} – {engine.gold(max(mk))}",
+                          MUTED))
+        for line, color in lines:
+            tk.Label(d, text=line, bg=PANEL, fg=color, font=self.f.body, anchor="w",
+                     justify="left", wraplength=315).pack(fill="x", padx=16)
+        tk.Label(d, text="Sales are estimated by comparing hourly AH scans; a cancelled auction "
+                         "can look like a sale. Deposits aren't included.", bg=PANEL, fg=DIM, font=self.f.small,
                  justify="left", anchor="w", wraplength=315).pack(side="bottom", fill="x", padx=14, pady=12)
 
         known = int(rec["item_id"]) in set(self.settings.get("known", []))
@@ -483,7 +575,9 @@ class App(tk.Tk):
 
     def _plan_price(self, rec):
         p = self.prices.get("items", {}).get(str(rec.get("plan_item_id")))
-        return p[self.settings.get("price_field", "market")] if p else None
+        if not p:
+            return None
+        return p.get(self.settings.get("price_field", "market")) or p["market"]
 
     def fill_recipes(self):
         q = self.rv_search.get().strip().lower()
@@ -514,7 +608,7 @@ class App(tk.Tk):
                     ("✓" if r["item_id"] in known else "", GOOD),
                     (name, self.quality_color(r["item_id"])), (req_text(r), TEXT),
                     (r.get("source") or "", MUTED),
-                    (engine.gold(plan) if plan else "", GOLD_SOFT), (reag, TEXT)]})
+                    (engine.gold_short(plan) if plan else "", GOLD_SOFT), (reag, TEXT)]})
         self.rt.set_rows(table)
 
     def toggle_known(self, iid):
@@ -550,6 +644,8 @@ class App(tk.Tk):
     # ================================================================== settings page
     def _build_settings(self, parent):
         page = tk.Frame(parent, bg=PANEL)
+        foot = tk.Frame(page, bg=PANEL)
+        foot.pack(side="bottom", fill="x", padx=18, pady=14)
         cols = tk.Frame(page, bg=PANEL)
         cols.pack(fill="both", expand=True, padx=18, pady=14)
         left = tk.Frame(cols, bg=PANEL)
@@ -583,7 +679,7 @@ class App(tk.Tk):
         field(left, "Client ID", self.v_id)
         field(left, "Client secret", self.v_secret, show="•")
 
-        ui.Section(left, "Auction house", self.f, "US").pack(fill="x", pady=(18, 6))
+        ui.Section(left, "Auction house", self.f, "US").pack(fill="x", pady=(14, 6))
         row = tk.Frame(left, bg=PANEL)
         row.pack(fill="x", pady=3)
         tk.Label(row, text="House", bg=PANEL, fg=MUTED, font=self.f.body, width=16,
@@ -605,7 +701,7 @@ class App(tk.Tk):
         tk.Label(mrow, text="e.g. 1g 20s", bg=PANEL, fg=DIM, font=self.f.small).pack(side="left")
         ui.Button(mrow, "Find my house", self.find_house, self.f).pack(side="left", padx=8)
 
-        ui.Section(left, "Your character", self.f).pack(fill="x", pady=(18, 6))
+        ui.Section(left, "Your character", self.f).pack(fill="x", pady=(14, 6))
         crow = tk.Frame(left, bg=PANEL)
         crow.pack(fill="x", pady=3)
         tk.Label(crow, text="Character", bg=PANEL, fg=MUTED, font=self.f.body, width=16,
@@ -636,6 +732,11 @@ class App(tk.Tk):
         ttk.Radiobutton(r, text="Lowest listing", value="min",
                         variable=self.v_field).pack(side="left", padx=10)
         r = tk.Frame(left, bg=PANEL)
+        r.pack(fill="x")
+        tk.Label(r, text="", bg=PANEL, width=16).pack(side="left")
+        ttk.Radiobutton(r, text="Average sold price (7 days, market value if no sales seen)",
+                        value="sold", variable=self.v_field).pack(side="left")
+        r = tk.Frame(left, bg=PANEL)
         r.pack(fill="x", pady=3)
         tk.Label(r, text="Auto-refresh (min)", bg=PANEL, fg=MUTED, font=self.f.body, width=16,
                  anchor="w").pack(side="left")
@@ -643,30 +744,35 @@ class App(tk.Tk):
         ttk.Spinbox(r, from_=0, to=240, increment=15, textvariable=self.v_auto, width=8).pack(side="left")
         tk.Label(r, text="0 = off", bg=PANEL, fg=DIM, font=self.f.small).pack(side="left", padx=8)
 
+
+
         # ---- right column
         ui.Section(right, "Vendor-bought reagents", self.f).pack(fill="x", pady=(0, 6))
         label(right, "One item ID per line, name optional. These use Blizzard's vendor price "
                      "when it's cheaper than the AH.", muted=True).pack(fill="x", pady=(0, 6))
-        self.v_vendor = tk.Text(right, width=40, height=6, bg=PANEL_2, fg=TEXT, insertbackground=TEXT,
+        self.v_vendor = tk.Text(right, width=40, height=4, bg=PANEL_2, fg=TEXT, insertbackground=TEXT,
                                 relief="flat", highlightthickness=1, highlightbackground=BORDER,
                                 font=self.f.body, padx=8, pady=6)
         self.v_vendor.insert("1.0", "\n".join(f"{k} {v}" for k, v in s.get("vendor_items", {}).items()))
         self.v_vendor.pack(fill="x")
 
-        ui.Section(right, "Shortcut", self.f).pack(fill="x", pady=(18, 6))
-        label(right, "Adds ForgeLedger with its icon to your Start menu and desktop. Windows "
-                     "doesn't let apps pin themselves, so right-click the shortcut and choose "
-                     "\"Pin to taskbar\".", muted=True).pack(fill="x", pady=(0, 6))
-        sc = ui.Button(right, "Create shortcuts", self.make_shortcuts, self.f)
-        sc.pack(anchor="w")
-        if os.name != "nt":
-            sc.configure(text="Create shortcuts (Windows only)", fg=DIM)
-            sc.command = None
+        ui.Section(right, "Sales tracking", self.f).pack(fill="x", pady=(14, 6))
+        label(right, "Blizzard only shows what's listed, so ForgeLedger works out sales by comparing "
+                    "hourly scans. Background collection keeps scanning every 20 minutes while "
+                    "the app is closed (Windows Task Scheduler), so demand numbers stay complete.",
+              muted=True).pack(fill="x", pady=(0, 6))
+        brow = tk.Frame(right, bg=PANEL)
+        brow.pack(fill="x")
+        self.bg_btn = ui.Button(brow, "", self.toggle_collector, self.f)
+        self.bg_btn.pack(side="left")
+        self.bg_lbl = tk.Label(brow, text="", bg=PANEL, fg=MUTED, font=self.f.body)
+        self.bg_lbl.pack(side="left", padx=10)
+        self._collector_text()
 
         ui.Section(right, "Updates", self.f, f"installed {updater.current_version()}").pack(
-            fill="x", pady=(18, 6))
-        label(right, "Your settings, recipes and price history live in your AppData folder, "
-                     "so updating never touches them.", muted=True).pack(fill="x", pady=(0, 6))
+            fill="x", pady=(14, 6))
+        label(right, "Updates never touch your settings, recipes or price history.",
+              muted=True).pack(fill="x", pady=(0, 6))
         ui.Button(right, "Install update from file…", self.install_update_file, self.f).pack(
             anchor="w", pady=(0, 10))
         self.v_repo = tk.StringVar(value=s.get("update_repo", ""))
@@ -678,9 +784,15 @@ class App(tk.Tk):
                      "when there's a newer version.",
               muted=True).pack(fill="x", pady=(4, 6))
         ui.Button(right, "Check GitHub now", lambda: self.check_github(False), self.f).pack(anchor="w")
+        ui.Section(right, "Shortcut", self.f).pack(fill="x", pady=(14, 6))
+        label(right, "Start menu + desktop shortcut with the app icon. Right-click it → "
+                     "\"Pin to taskbar\".", muted=True).pack(fill="x", pady=(0, 6))
+        sc = ui.Button(right, "Create shortcuts", self.make_shortcuts, self.f)
+        sc.pack(anchor="w")
+        if os.name != "nt":
+            sc.configure(text="Create shortcuts (Windows only)", fg=DIM)
+            sc.command = None
 
-        foot = tk.Frame(page, bg=PANEL)
-        foot.pack(fill="x", padx=18, pady=14)
         ui.Button(foot, "Save settings", self.save_settings, self.f, accent=True).pack(side="left")
         self.settings_msg = tk.Label(foot, text="", bg=PANEL, fg=GOOD, font=self.f.body)
         self.settings_msg.pack(side="left", padx=12)
@@ -757,6 +869,11 @@ class App(tk.Tk):
         self.after(150, self._poll)
 
     def _auto_refresh(self):
+        if not self.busy:
+            disk = store.load_prices()
+            if (disk.get("updated") or 0) > (self.prices.get("updated") or 0):
+                self.prices = disk  # the background collector found newer prices
+                self.refresh_all()
         mins = self.settings.get("auto_refresh_minutes") or 0
         upd = self.prices.get("updated") or 0
         if mins and not self.busy and self.settings.get("house_id") and time.time() - upd >= mins * 60:
@@ -979,4 +1096,7 @@ class App(tk.Tk):
 
 
 if __name__ == "__main__":
+    if "--collect" in sys.argv:
+        from fl import collector
+        sys.exit(collector.run_once())
     App().mainloop()

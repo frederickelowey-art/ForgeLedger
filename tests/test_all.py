@@ -171,6 +171,62 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual({r["recipe"]["item_id"] for r in known_rows}, {12359, 2840})
 
 
+class SalesTests(unittest.TestCase):
+    def test_detect_sales_rules(self):
+        prev = [
+            [1, 10620, 40, 3000, "VERY_LONG", False],  # bought out completely -> sale
+            [2, 10620, 60, 3500, "VERY_LONG", False],  # partly bought (60 -> 25) -> 35 sold
+            [3, 12359, 20, 50000, "VERY_LONG", False],  # vanished but a cheaper bar is still up
+            [4, 12359, 10, 9000, "SHORT", False],      # vanished, could have expired -> no
+            [5, 12405, 1, 400000, "LONG", True],       # gear sold near the cheapest -> sale
+            [6, 12405, 1, 900000, "VERY_LONG", True],  # gear far above cheapest -> cancel?
+        ]
+        cur = [
+            [2, 10620, 25, 3500, "VERY_LONG", False],
+            [7, 12359, 5, 10000, "VERY_LONG", False],
+            [8, 12405, 1, 380000, "VERY_LONG", True],
+        ]
+        sold = engine.detect_sales(prev, cur, 1.0)
+        self.assertEqual(sorted(sold[10620]), [(35, 3500), (40, 3000)])
+        self.assertNotIn(12359, sold)
+        self.assertEqual(sold[12405], [(1, 400000)])
+        self.assertEqual(engine.detect_sales(prev, cur, 8.0), {})  # gap too long to trust
+        # a LONG listing (2h+ left) vanishing over a 3h gap might have expired
+        self.assertNotIn(12405, engine.detect_sales(prev, cur, 3.0))
+
+    def test_demand_summary(self):
+        now = 1_000_000
+        log = [[now - 3600, 10, 3000], [now - 7200, 30, 2000], [now - 10 * 86400, 99, 1]]
+        d = engine.demand(log, observed_hours=48, now=now)
+        self.assertEqual(d["units"], 40)
+        self.assertAlmostEqual(d["per_day"], 20.0)
+        self.assertEqual(d["avg_price"], 2250)
+
+    def test_update_prices_records_sales(self):
+        from unittest import mock
+        settings = store.load_settings()
+        settings.update(client_id="x", client_secret="y", house_id=113)
+        bz = BlizzardClient("x", "y", opener=fake_blizzard)
+        store.update_recipes(settings, progress=lambda m: None, bz=bz, seemeta_opener=fake_seemeta)
+        (store.data_dir() / "snapshot.json").unlink(missing_ok=True)  # fresh baseline
+        t0 = 1_800_000_000
+        with mock.patch("time.time", return_value=t0):
+            store.update_prices(settings, progress=lambda m: None, bz=bz)
+        saved = list(COMMODITIES)
+        try:
+            COMMODITIES[0] = {**COMMODITIES[0], "quantity": 10}     # 30 thorium ore bought
+            for a in COMMODITIES:
+                a.setdefault("time_left", "VERY_LONG")
+            with mock.patch("time.time", return_value=t0 + 3600):
+                data = store.update_prices(settings, progress=lambda m: None, bz=bz)
+        finally:
+            COMMODITIES[:] = saved
+        self.assertEqual(data["sales"]["10620"], [[t0 + 3600, 30, 3000]])
+        d = store.demand_for(data, 10620, now=t0 + 3600)
+        self.assertEqual((d["units"], d["hours"]), (30, 1.0))
+        self.assertAlmostEqual(d["per_day"], 720.0)
+
+
 class UpdaterTests(unittest.TestCase):
     def _zip(self, version, extra=None):
         import io, zipfile
