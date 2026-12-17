@@ -48,6 +48,24 @@ ones. Turn on **Settings → Sales tracking → background collection**. It adds
 task that scans every 20 minutes even while the app is closed. Its log is `collector.log` in
 your AppData folder.
 
+### 7-day history from day one: Umbral Market
+
+Your own scans need time to build up, so ForgeLedger also reads
+[Umbral Market](https://umbralmarket.com/forever)'s free WoW Forever price API (no key or
+account). It has:
+
+- up to 90 days of daily price history for your auction house. The app uses the last 7 days for
+  the detail panel's chart, the 7-day range, and the **7-day average market** pricing option.
+- TSM's sales figures for each item: sold per day, the share of listings that sell, and the
+  average sale price. These fill **Sold/day** and **Avg sold** until you have a day of your own
+  scans. They are averages across the region's houses rather than just yours, so they're a guide.
+
+It refreshes at most once an hour, as part of a price update. You can turn it off in Settings →
+Sales tracking. Data by [Umbral Market](https://umbralmarket.com/forever).
+
+(wowfah.com has excellent per-house sales estimates too, but its terms don't allow automated
+collection, so ForgeLedger doesn't pull from it. Check items there by hand.)
+
 ## Taskbar and icon
 
 On the first start, ForgeLedger offers to add a shortcut with its icon to your Start menu and
@@ -113,6 +131,7 @@ folder, separate from the program, so updating never loses anything.
 - `fl/store.py`: settings and the local recipe and price files
 - `fl/ui.py`: the dark theme and widgets
 - `fl/updater.py`: in-place updates from a zip or GitHub
+- `fl/umbral.py`: Umbral Market API (7-day history, TSM sales data)
 - `fl/collector.py`: background price collection (`forgeledger.py --collect`)
 - `fl/shortcut.py`: Start menu and desktop shortcuts on Windows
 - `assets/`: the app icon

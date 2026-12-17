@@ -8,7 +8,7 @@ import os
 import time
 from pathlib import Path
 
-from . import engine, seemeta
+from . import engine, seemeta, umbral
 from .blizzard import BlizzardClient
 
 PROFESSIONS = {"Blacksmithing": 164, "Mining": 186}
@@ -65,6 +65,7 @@ DEFAULT_SETTINGS = {
     "auto_refresh_minutes": 0,
     "update_repo": "frederickelowey-art/ForgeLedger",
     "character": "",
+    "use_umbral": True,
     "character_synced": None,
     "update_token": "",
     "vendor_items": {str(k): v for k, v in DEFAULT_VENDOR_ITEMS.items()},
@@ -265,6 +266,47 @@ def _update_prices(settings, progress=print, bz=None) -> dict:
     _save("prices.json", data)
     progress(f"Prices saved: {len(items)} items, {len(raw)} listings, "
              f"{new_sales} units sold since the last scan")
+    if settings.get("use_umbral", True):
+        try:
+            update_umbral(settings, tracked, progress)
+        except Exception as e:  # history is a bonus; never fail the price update over it
+            progress(f"Umbral Market history skipped: {e}")
+    return data
+
+
+def load_umbral() -> dict:
+    return _load("umbral.json", {"ts": None, "house": None, "tsm": {}, "week": {}})
+
+
+def update_umbral(settings, tracked, progress=print, client=None, force=False) -> dict:
+    """7-day price history and TSM sales data for the tracked items, from Umbral Market.
+    Refreshed at most every 55 minutes (their data changes hourly)."""
+    old = load_umbral()
+    house = int(settings["house_id"])
+    if not force and old.get("house") == house and old.get("ts") and \
+            time.time() - old["ts"] < 55 * 60:
+        return old
+    um = client or umbral.UmbralClient(settings.get("region", "us"))
+    progress("Reading 7-day history and sales data from Umbral Market…")
+    meta = um.find_house(house)
+    if not meta:
+        raise RuntimeError(f"Umbral Market doesn't list auction house {house}")
+    items = um.house_items(meta["set"], meta["faction"])
+    days, hist = um.house_history(house)
+    tsm, week = {}, {}
+    for iid in tracked:
+        it = items.get(iid)
+        if it and it.get("sold_per_day") is not None:
+            tsm[str(iid)] = {"sold_per_day": it.get("sold_per_day"),
+                             "sale_rate": it.get("sale_rate"), "avg_sale": it.get("avg_sale")}
+        if iid in hist:
+            s = umbral.summarise_days(days, hist[iid], 7)
+            if s:
+                week[str(iid)] = s
+    data = {"ts": time.time(), "house": house, "label": f"{meta['label']} {meta['faction']}",
+            "tsm": tsm, "week": week}
+    _save("umbral.json", data)
+    progress(f"Umbral Market: sales data for {len(tsm)} items, 7-day history for {len(week)}")
     return data
 
 

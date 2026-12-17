@@ -20,6 +20,7 @@ import os
 import sys
 
 from fl import engine, shortcut, store, ui, updater
+from fl import umbral as umbral_mod
 from fl.ui import (BAD, BG, BORDER, DIM, GOLD, GOLD_SOFT, GOOD, MUTED, PANEL, PANEL_2, QUALITY,
                    TEXT, TITLE)
 
@@ -94,6 +95,7 @@ class App(tk.Tk):
         self.settings = store.load_settings()
         self.recipes = store.load_recipes()
         self.prices = store.load_prices()
+        self.umbral = store.load_umbral()
         self.rows, self.row_by_id, self.houses = [], {}, []
         self.msgs: queue.Queue = queue.Queue()
         self.busy = False
@@ -289,7 +291,11 @@ class App(tk.Tk):
                 ("startup", "Plan", 98, "e", False), ("listed", "Listed", 58, "e", False)]
         self.ct = ui.Table(page, cols, self.f, on_select=self.show_detail,
                            on_sort=lambda k: self._sort_by("crafts", k, self.fill_crafts))
-        self.ct.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        credit = tk.Label(page, text=f"7-day history and TSM sales: {umbral_mod.CREDIT}  ↗",
+                          bg=PANEL, fg=DIM, font=self.f.small, cursor="hand2")
+        credit.pack(side="bottom", anchor="e", padx=14, pady=(0, 8))
+        credit.bind("<Button-1>", lambda e: webbrowser.open(umbral_mod.HOME))
+        self.ct.pack(fill="both", expand=True, padx=12, pady=(0, 6))
         return page
 
     def compute(self):
@@ -306,10 +312,19 @@ class App(tk.Tk):
         for k in self.prices.get("sales", {}):
             self.demand[k] = store.demand_for(self.prices, k, now)
         self.track_hours = store.observed_hours(self.prices, now)
+        self.tsm = self.umbral.get("tsm", {}) if self.umbral.get("house") == \
+            self.settings.get("house_id") else {}
+        self.week = self.umbral.get("week", {}) if self.tsm or self.umbral.get("house") == \
+            self.settings.get("house_id") else {}
         for iid, p in prices.items():
             d = self.demand.get(str(iid))
-            # "sold" = average price items actually sold at (7 days), else market value
-            p["sold"] = d["avg_price"] if d and d["avg_price"] else p["market"]
+            t = self.tsm.get(str(iid))
+            w = self.week.get(str(iid))
+            # "sold" = average price items actually sold at: our own scans, else TSM, else market
+            p["sold"] = (d["avg_price"] if d and d["avg_price"] else
+                         t["avg_sale"] if t and t.get("avg_sale") else p["market"])
+            # "avg7" = 7-day average market value from Umbral's history, else market
+            p["avg7"] = w["avg"] if w else p["market"]
         known = set(self.settings.get("known", [])) if self.v_known.get() else None
         skills = {k: v for k, v in self.settings.get("skills", {}).items() if v is not None}
         self.rows = engine.evaluate(recs, prices, vendor, faction=self.settings.get("faction", "Horde"),
@@ -338,19 +353,32 @@ class App(tk.Tk):
         d = self._d(r)
         return d["units"] if d else 0
 
+    def _t(self, r):
+        return self.tsm.get(str(r["recipe"]["item_id"]))
+
+    def _own_ready(self):
+        return self.track_hours >= 24
+
     def _per_day(self, r):
-        d = self._d(r)
-        if self.track_hours < 1:
-            return None
-        return d["per_day"] if d and d["per_day"] is not None else 0.0
+        """Units sold per day: our own scans once we have a day of them, else TSM's figure."""
+        d, t = self._d(r), self._t(r)
+        if self._own_ready():
+            return d["per_day"] if d and d["per_day"] is not None else 0.0
+        if t and t.get("sold_per_day") is not None:
+            return float(t["sold_per_day"])
+        if self.track_hours >= 12:
+            return d["per_day"] if d and d["per_day"] is not None else 0.0
+        return None
 
     def _avg_sold(self, r):
-        d = self._d(r)
-        return d["avg_price"] if d else None
+        d, t = self._d(r), self._t(r)
+        if d and d["avg_price"]:
+            return d["avg_price"]
+        return t.get("avg_sale") if t else None
 
     def _sold_cell(self, r):
-        if self.track_hours < 12:
-            return ("collecting", DIM)
+        if self._per_day(r) is None:
+            return ("—", DIM) if self.tsm else ("collecting", DIM)
         pd = self._per_day(r) or 0.0
         if pd == 0:
             return ("0", BAD if r["listed"] else DIM)
@@ -381,7 +409,7 @@ class App(tk.Tk):
                 continue
             if self.v_profit.get() and not (r["profit"] and r["profit"] > 0):
                 continue
-            if self.v_selling.get() and not self._units_sold(r):
+            if self.v_selling.get() and not (self._per_day(r) or 0) > 0:
                 continue
             shown.append(r)
 
@@ -427,9 +455,13 @@ class App(tk.Tk):
         self.t_best.set(engine.gold_short(best["profit"]) if best else "—", GOOD if best else DIM,
                         f"Best: {best['recipe']['name']}" if best else "Best profit / craft")
         h = self.track_hours
-        self.t_known.set(f"{h:.0f} h" if h >= 1 else "starting", GOOD if h >= 24 else GOLD_SOFT,
-                         "of scans in the last 7 days" if h >= 24 else
-                         "Demand needs a day or two of hourly scans")
+        if self._own_ready():
+            self.t_known.set(f"{h:.0f} h", GOOD, "of your own scans (7 days)")
+        elif self.tsm:
+            self.t_known.set("TSM", GOOD, f"sales data via Umbral · own scans {h:.0f} h")
+        else:
+            self.t_known.set(f"{h:.0f} h" if h >= 1 else "starting", GOLD_SOFT,
+                             "Demand needs a day or two of hourly scans")
         self.t_list.set(f"{len(self.prices.get('items', {})):,}", TEXT,
                         f"Items on the AH · updated {ago(self.prices.get('updated'))}")
         if self.selected:
@@ -502,47 +534,70 @@ class App(tk.Tk):
                 tag_color = {"craft": ui.CHIP["Mining"], "vendor": ui.CHIP["Blacksmithing"]}.get(how, MUTED)
                 tk.Label(row, text=how, bg=PANEL_2, fg=tag_color, font=self.f.small).pack(side="right")
 
-        ui.Section(d, "Demand", self.f, "last 7 days").pack(fill="x", padx=14, pady=(14, 4))
-        dm = self._d(r)
+        ui.Section(d, "Demand", self.f, "last 7 days").pack(fill="x", padx=14, pady=(12, 4))
+        dm, tsm = self._d(r), self._t(r)
+        wk = self.week.get(str(rec["item_id"]))
         lines = []
-        if self.track_hours < 12:
-            lines.append((f"Collecting: {self.track_hours:.0f} h of scans so far. Sales show up "
-                          "after a day or two of hourly scans.", GOLD_SOFT))
-        if dm and dm["units"]:
+        if dm and dm["units"] and self.track_hours >= 12:
             pd = dm["per_day"]
-            lines.append((f"Sold: {dm['units']} unit{'s' if dm['units'] != 1 else ''}" + (f"  ·  {pd:.1f} per day" if pd else ""),
+            lines.append((f"Your scans: {dm['units']} sold" + (f" · {pd:.1f}/day" if pd else "")
+                          + f" · avg {engine.gold_short(dm['avg_price'])} · last {ago(dm['last_sale'])}",
                           GOOD))
-            lines.append((f"Average sale price: {engine.gold(dm['avg_price'])}", TEXT))
-            lines.append((f"Last sale seen: {ago(dm['last_sale'])}", TEXT))
-            if pd:
-                days = r["listed"] / pd
-                lines.append((f"{r['listed']} listed now ≈ {days:.1f} days of sales"
-                              if days >= 0.1 else f"{r['listed']} listed now, sells out fast",
-                              BAD if days > 7 else TEXT))
         elif self.track_hours >= 12:
-            lines.append((f"No sales seen in {self.track_hours:.0f} h of scans", BAD))
-            lines.append((f"{r['listed']} listed in {r['listings']} auctions", TEXT))
+            lines.append((f"Your scans: no sales seen in {self.track_hours:.0f} h", BAD))
+        if tsm:
+            rate = tsm.get("sale_rate")
+            lines.append((f"TSM: {tsm.get('sold_per_day', 0):,.1f} sold/day per house"
+                          + (f" · {rate * 100:.0f}% of listings sell" if rate is not None else "")
+                          + (f" · avg sale {engine.gold_short(tsm['avg_sale'])}"
+                             if tsm.get("avg_sale") else ""), TEXT))
+        elif not (dm and dm["units"]) and self.track_hours < 12:
+            lines.append(("No sales data yet: turn on Umbral Market data or background "
+                          "collection in Settings.", GOLD_SOFT))
+        pd = self._per_day(r)
+        if pd:
+            days = r["listed"] / pd
+            lines.append((f"{r['listed']:,} listed now ≈ {days:.1f} days of sales"
+                          if days >= 0.1 else f"{r['listed']:,} listed now, sells out fast",
+                          BAD if days > 7 else TEXT))
         else:
-            lines.append((f"{r['listed']} listed in {r['listings']} auctions", TEXT))
-        lines.append((f"Sells for {engine.gold(r['sell_unit'])} each × {rec.get('qty', 1):g} "
-                      "per craft", TEXT))
-        hist = self.prices.get("history", {}).get(str(rec["item_id"]), [])
-        week = [h for h in hist if h[0] >= time.time() - 7 * 86400]
-        if len(week) >= 2:
-            mk = [h[2] for h in week]
-            lines.append((f"7-day listed price: {engine.gold(min(mk))} – {engine.gold(max(mk))}",
-                          MUTED))
+            lines.append((f"{r['listed']:,} listed in {r['listings']} auctions", TEXT))
+        if wk:
+            lines.append((f"7-day market: avg {engine.gold_short(wk['avg'])} · "
+                          f"{engine.gold_short(wk['low'])}–{engine.gold_short(wk['high'])} · "
+                          f"~{wk['avg_qty']:,} listed", MUTED))
         for line, color in lines:
             tk.Label(d, text=line, bg=PANEL, fg=color, font=self.f.body, anchor="w",
                      justify="left", wraplength=315).pack(fill="x", padx=16)
-        tk.Label(d, text="Sales are estimated by comparing hourly AH scans; a cancelled auction "
-                         "can look like a sale. Deposits aren't included.", bg=PANEL, fg=DIM, font=self.f.small,
-                 justify="left", anchor="w", wraplength=315).pack(side="bottom", fill="x", padx=14, pady=12)
+        if wk and len(wk["series"]) >= 2:
+            self._sparkline(d, [p[1] for p in wk["series"]])
+        foot = tk.Label(d, text=f"Your-scan sales are estimates (a cancelled auction can look like "
+                                f"a sale). Deposits aren't included. TSM sales and 7-day history: "
+                                f"{umbral_mod.CREDIT} ↗", bg=PANEL, fg=DIM, font=self.f.small,
+                        justify="left", anchor="w", wraplength=315, cursor="hand2")
+        foot.pack(side="bottom", fill="x", padx=14, pady=10)
+        foot.bind("<Button-1>", lambda e: webbrowser.open(umbral_mod.HOME))
 
         known = int(rec["item_id"]) in set(self.settings.get("known", []))
         ui.Button(d, "✓  Known recipe" if known else "Mark as known",
                   lambda: self.toggle_known(str(rec["item_id"])), self.f,
                   accent=not known).pack(side="bottom", fill="x", padx=14)
+
+    def _sparkline(self, parent, values):
+        w, h = 318, 46
+        c = tk.Canvas(parent, width=w, height=h, bg=PANEL_2, highlightthickness=0)
+        c.pack(padx=16, pady=(6, 0), anchor="w")
+        lo, hi = min(values), max(values)
+        span = (hi - lo) or 1
+        pts = []
+        for i, v in enumerate(values):
+            x = 8 + i * (w - 16) / (len(values) - 1)
+            y = h - 8 - (v - lo) / span * (h - 16)
+            pts += [x, y]
+        c.create_line(*pts, fill=GOLD, width=2, smooth=True)
+        c.create_oval(pts[-2] - 3, pts[-1] - 3, pts[-2] + 3, pts[-1] + 3, fill=GOLD, outline="")
+        c.create_text(w - 6, 4, text=engine.gold_short(hi), anchor="ne", fill=DIM, font=self.f.small)
+        c.create_text(w - 6, h - 2, text=engine.gold_short(lo), anchor="se", fill=DIM, font=self.f.small)
 
     # ================================================================== recipes page
     def _build_recipes(self, parent):
@@ -734,8 +789,10 @@ class App(tk.Tk):
         r = tk.Frame(left, bg=PANEL)
         r.pack(fill="x")
         tk.Label(r, text="", bg=PANEL, width=16).pack(side="left")
-        ttk.Radiobutton(r, text="Average sold price (7 days, market value if no sales seen)",
-                        value="sold", variable=self.v_field).pack(side="left")
+        ttk.Radiobutton(r, text="Average sold price", value="sold",
+                        variable=self.v_field).pack(side="left")
+        ttk.Radiobutton(r, text="7-day average market", value="avg7",
+                        variable=self.v_field).pack(side="left", padx=10)
         r = tk.Frame(left, bg=PANEL)
         r.pack(fill="x", pady=3)
         tk.Label(r, text="Auto-refresh (min)", bg=PANEL, fg=MUTED, font=self.f.body, width=16,
@@ -750,16 +807,16 @@ class App(tk.Tk):
         ui.Section(right, "Vendor-bought reagents", self.f).pack(fill="x", pady=(0, 6))
         label(right, "One item ID per line, name optional. These use Blizzard's vendor price "
                      "when it's cheaper than the AH.", muted=True).pack(fill="x", pady=(0, 6))
-        self.v_vendor = tk.Text(right, width=40, height=4, bg=PANEL_2, fg=TEXT, insertbackground=TEXT,
+        self.v_vendor = tk.Text(right, width=40, height=3, bg=PANEL_2, fg=TEXT, insertbackground=TEXT,
                                 relief="flat", highlightthickness=1, highlightbackground=BORDER,
                                 font=self.f.body, padx=8, pady=6)
         self.v_vendor.insert("1.0", "\n".join(f"{k} {v}" for k, v in s.get("vendor_items", {}).items()))
         self.v_vendor.pack(fill="x")
 
         ui.Section(right, "Sales tracking", self.f).pack(fill="x", pady=(14, 6))
-        label(right, "Blizzard only shows what's listed, so ForgeLedger works out sales by comparing "
-                    "hourly scans. Background collection keeps scanning every 20 minutes while "
-                    "the app is closed (Windows Task Scheduler), so demand numbers stay complete.",
+        label(right, "Your own sales estimates come from comparing hourly scans; background "
+                     "collection keeps scanning every 20 minutes while the app is closed. Until "
+                     "you have a day of scans, TSM's sales figures from Umbral Market fill in.",
               muted=True).pack(fill="x", pady=(0, 6))
         brow = tk.Frame(right, bg=PANEL)
         brow.pack(fill="x")
@@ -768,6 +825,15 @@ class App(tk.Tk):
         self.bg_lbl = tk.Label(brow, text="", bg=PANEL, fg=MUTED, font=self.f.body)
         self.bg_lbl.pack(side="left", padx=10)
         self._collector_text()
+        self.v_umbral = tk.BooleanVar(value=s.get("use_umbral", True))
+        urow = tk.Frame(right, bg=PANEL)
+        urow.pack(fill="x", pady=(8, 0))
+        ui.Chip(urow, "Use Umbral Market data", ui.CHIP["profit"], self.v_umbral, self.f,
+                lambda: self.save_settings(quiet=True)).pack(side="left")
+        ulink = tk.Label(urow, text="7-day history + TSM sales, free · umbralmarket.com ↗",
+                         bg=PANEL, fg=MUTED, font=self.f.small, cursor="hand2")
+        ulink.pack(side="left", padx=10)
+        ulink.bind("<Button-1>", lambda e: webbrowser.open(umbral_mod.HOME))
 
         ui.Section(right, "Updates", self.f, f"installed {updater.current_version()}").pack(
             fill="x", pady=(14, 6))
@@ -815,6 +881,7 @@ class App(tk.Tk):
         s["vendor_items"] = vendor
         s["update_repo"] = self.v_repo.get().strip()
         s["character"] = self.v_char.get().strip()
+        s["use_umbral"] = bool(self.v_umbral.get())
         s["update_token"] = self.v_token.get().strip()
         name = self.v_house.get()
         h = next((h for h in self.houses if self._house_label(h) == name), None)
@@ -873,6 +940,7 @@ class App(tk.Tk):
             disk = store.load_prices()
             if (disk.get("updated") or 0) > (self.prices.get("updated") or 0):
                 self.prices = disk  # the background collector found newer prices
+                self.umbral = store.load_umbral()
                 self.refresh_all()
         mins = self.settings.get("auto_refresh_minutes") or 0
         upd = self.prices.get("updated") or 0
@@ -937,6 +1005,7 @@ class App(tk.Tk):
 
         def done(p):
             self.prices = p
+            self.umbral = store.load_umbral()
             self.refresh_all()
         self.run("Updating prices…", lambda pr: store.update_prices(self.settings, pr), done)
 

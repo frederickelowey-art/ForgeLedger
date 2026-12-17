@@ -12,6 +12,8 @@ os.environ["FORGELEDGER_HOME"] = tempfile.mkdtemp()
 from fl import engine, seemeta, store  # noqa: E402
 from fl.blizzard import BlizzardClient  # noqa: E402
 
+store.DEFAULT_SETTINGS["use_umbral"] = False  # no network in tests; Umbral is tested with a fake
+
 HOUSES = [{"id": 110, "name": "Alliance Auction House"}, {"id": 111, "name": "Alliance Auction House"},
           {"id": 113, "name": "Horde Auction House"}, {"id": 114, "name": "Horde Auction House"},
           {"id": 116, "name": "Blackwater Auction House"}]
@@ -225,6 +227,49 @@ class SalesTests(unittest.TestCase):
         d = store.demand_for(data, 10620, now=t0 + 3600)
         self.assertEqual((d["units"], d["hours"]), (30, 1.0))
         self.assertAlmostEqual(d["per_day"], 720.0)
+
+
+UMBRAL = {
+    # shapes copied from live answers on 2026-12-17 (trimmed)
+    "/houses?region=us": {"region": "us", "sets": [
+        {"set": "A", "ruleset": "pvp", "label": "PvP", "empty": False,
+         "houses": {"alliance": 110, "horde": 113, "neutral": 116}},
+        {"set": "B", "ruleset": "normal", "label": "PvE", "empty": False,
+         "houses": {"alliance": 111, "horde": 114, "neutral": 117}}]},
+    "/items?region=us&set=A&faction=horde": {
+        "fields": ["id", "bkey", "sfx", "name", "q", "icon", "cls", "sub", "ilvl", "req", "minp",
+                   "mkt", "med", "qty", "n", "chg24", "inv", "sold_per_day", "sale_rate", "avg_sale"],
+        "rows": [[12359, "", "", "Thorium Bar", 1, "inv_ingot_07", 7, 7, 50, 0, 1600, 1613, 1620,
+                  6105, 163, -1.2, 0, 1812.0, 0.8, 1746],
+                 [12405, "123", "of the Bear", "Thorium Armor", 2, "", 4, 4, 50, 45, 1, 1, 1, 1, 1,
+                  0, 5, 9.0, 0.1, 1]]},
+    "/history?region=us&house=113": {
+        "res": "1d", "days": [1796947200 + 86400 * i for i in range(8)],
+        "fields": ["minp", "mkt", "med", "qty"],
+        "items": {"12359": [None, [1500, 1517, 1552, 12077], [1570, 1574, 1575, 3548],
+                            [1600, 1698, 1797, 9248], [1700, 1712, 1721, 6197],
+                            [1893, 1894, 1898, 6363], [1640, 1646, 1791, 3790],
+                            [1600, 1613, 1620, 6105]]}},
+}
+
+
+class UmbralTests(unittest.TestCase):
+    def test_umbral_history_and_tsm(self):
+        from fl import umbral
+        client = umbral.UmbralClient("us", opener=lambda url: UMBRAL[url.split("/v1", 1)[1]])
+        self.assertEqual(client.find_house(113)["set"], "A")
+        items = client.house_items("A", "horde")
+        self.assertEqual(items[12359]["sold_per_day"], 1812.0)
+        self.assertNotIn(12405, items)  # variant rows are skipped
+        settings = store.load_settings()
+        settings.update(house_id=113, use_umbral=True)
+        data = store.update_umbral(settings, {12359, 12405}, progress=lambda m: None,
+                                   client=client, force=True)
+        self.assertEqual(data["tsm"]["12359"]["avg_sale"], 1746)
+        week = data["week"]["12359"]
+        self.assertEqual(week["days"], 7)
+        self.assertEqual((week["low"], week["high"]), (1517, 1894))
+        self.assertEqual(data["label"], "PvP horde")
 
 
 class UpdaterTests(unittest.TestCase):
