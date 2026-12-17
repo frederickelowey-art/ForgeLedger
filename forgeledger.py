@@ -21,6 +21,7 @@ from fl.ui import (BAD, BG, BORDER, DIM, GOLD, GOLD_SOFT, GOOD, MUTED, PANEL, PA
                    TEXT, TITLE)
 
 APP = "ForgeLedger"
+UPDATE_CHECK_MINUTES = 10  # GitHub allows 60 unauthenticated checks an hour; this uses 6
 
 
 # ------------------------------------------------------------------ helpers
@@ -124,7 +125,7 @@ class App(tk.Tk):
         self.show("settings" if not self.settings["client_id"] else "crafts")
         self.after(150, self._poll)
         self.after(60_000, self._auto_refresh)
-        self.after(1500, self.check_github, True)
+        self.after(1500, self._periodic_update_check)
 
     # ================================================================== header
     def _build_header(self):
@@ -617,8 +618,9 @@ class App(tk.Tk):
         self.v_token = tk.StringVar(value=s.get("update_token", ""))
         field(right, "GitHub repo", self.v_repo, width=34)
         field(right, "Token (private)", self.v_token, show="•", width=34)
-        label(right, "Optional. With a repo set (owner/name), the app checks it at start-up "
-                     "and shows an Update button in the header when there's a newer VERSION.",
+        label(right, f"The app checks this repo at start-up and every {UPDATE_CHECK_MINUTES} "
+                     "minutes while it's open, and shows an Update button in the header "
+                     "when there's a newer version.",
               muted=True).pack(fill="x", pady=(4, 6))
         ui.Button(right, "Check GitHub now", lambda: self.check_github(False), self.f).pack(anchor="w")
 
@@ -681,6 +683,9 @@ class App(tk.Tk):
         try:
             while True:
                 kind, payload = self.msgs.get_nowait()
+                if kind == "call":  # work from a background thread that must run on the UI thread
+                    payload()
+                    continue
                 if kind == "progress":
                     self.progress.configure(text=payload)
                     continue
@@ -847,17 +852,28 @@ class App(tk.Tk):
         def work():
             try:
                 v = updater.github_latest(repo, token)
-                self.after(0, lambda: self._github_result(v, quiet))
+                self.msgs.put(("call", lambda: self._github_result(v, quiet)))
             except Exception as e:
                 if not quiet:
-                    self.after(0, lambda: messagebox.showerror(APP, str(e)))
+                    msg = str(e)
+                    self.msgs.put(("call", lambda: messagebox.showerror(APP, msg)))
         threading.Thread(target=work, daemon=True).start()
+
+    def _periodic_update_check(self):
+        """Check GitHub at start-up and then every few minutes while the app is open."""
+        if not self.busy:
+            self.check_github(True)
+        self.after(UPDATE_CHECK_MINUTES * 60_000, self._periodic_update_check)
 
     def _github_result(self, version, quiet):
         if updater.is_newer(version):
+            first = self.remote_version != version
             self.remote_version = version
             self.update_btn.configure(text=f"⬆  Update to {version}")
-            self.update_btn.pack(side="left", padx=4, before=self.house_chip)
+            if not self.update_btn.winfo_ismapped():
+                self.update_btn.pack(side="left", padx=4, before=self.house_chip)
+            if first and not self.busy:
+                self.progress.configure(text=f"ForgeLedger {version} is available")
         elif not quiet:
             messagebox.showinfo(APP, f"You're up to date ({updater.current_version()}).")
 
