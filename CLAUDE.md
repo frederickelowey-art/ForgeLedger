@@ -1,8 +1,5 @@
 # ForgeLedger: notes for Claude
 
-> In Claude Code, rename this file to `CLAUDE.md` (`git mv HANDOFF.md CLAUDE.md`) so it loads
-> automatically in every session.
-
 A personal Windows desktop app (Python + tkinter, standard library only) that finds profitable
 **Blacksmithing and Mining** crafts on the **WoW Forever** auction house. Built for one player:
 a Horde character on the **US PvP** ruleset (auction house **#113**). It's a free alternative to
