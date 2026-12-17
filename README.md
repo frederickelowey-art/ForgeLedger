@@ -25,6 +25,13 @@ recipe pages for required skill levels and plan sources. It's free and doesn't n
    recipe and item from Blizzard. Then click **Update prices**. Prices refresh roughly once an hour
    on Blizzard's side, and you can set the app to refresh on its own in Settings.
 
+## Taskbar and icon
+
+On the first start, ForgeLedger offers to add a shortcut with its icon to your Start menu and
+desktop. You can also do this from **Settings → Shortcut**. To pin it to the taskbar, right-click
+the shortcut and choose **Pin to taskbar**. On Windows 11 that option may be under **Show more
+options**. The shortcut starts the app without a console window.
+
 ## Using it
 
 - **Crafts** (⚒ in the right-hand bar) lists every recipe with its craft cost, sale price, profit after the 5% Horde AH cut,
@@ -83,5 +90,7 @@ folder, separate from the program, so updating never loses anything.
 - `fl/store.py`: settings and the local recipe and price files
 - `fl/ui.py`: the dark theme and widgets
 - `fl/updater.py`: in-place updates from a zip or GitHub
+- `fl/shortcut.py`: Start menu and desktop shortcuts on Windows
+- `assets/`: the app icon
 - `VERSION`: the version number the updater compares
 - `tests/`: offline tests (`python -m unittest discover tests`)

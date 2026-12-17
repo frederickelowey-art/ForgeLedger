@@ -16,7 +16,9 @@ import webbrowser
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from fl import engine, store, ui, updater
+import os
+
+from fl import engine, shortcut, store, ui, updater
 from fl.ui import (BAD, BG, BORDER, DIM, GOLD, GOLD_SOFT, GOOD, MUTED, PANEL, PANEL_2, QUALITY,
                    TEXT, TITLE)
 
@@ -86,6 +88,7 @@ class App(tk.Tk):
         self.geometry("1440x860")
         self.minsize(1180, 680)
         ui.style(self)
+        self._set_icon()
         self.f = ui.Fonts(self)
         self.settings = store.load_settings()
         self.recipes = store.load_recipes()
@@ -126,14 +129,54 @@ class App(tk.Tk):
         self.after(150, self._poll)
         self.after(60_000, self._auto_refresh)
         self.after(1500, self._periodic_update_check)
+        self.after(2500, self._offer_shortcut)
+
+    # ================================================================== icon & shortcut
+    def _set_icon(self):
+        assets = updater.APP_DIR / "assets"
+        try:
+            if os.name == "nt" and (assets / "forgeledger.ico").exists():
+                self.iconbitmap(default=str(assets / "forgeledger.ico"))
+            imgs = [tk.PhotoImage(file=str(assets / n))
+                    for n in ("forgeledger.png", "forgeledger_64.png") if (assets / n).exists()]
+            if imgs:
+                self.iconphoto(True, *imgs)
+                self._icon_imgs = imgs  # keep a reference so Tk doesn't drop them
+        except tk.TclError:
+            pass
+
+    def _offer_shortcut(self):
+        if os.name != "nt" or self.settings.get("shortcut_offered") or shortcut.exists():
+            return
+        self.settings["shortcut_offered"] = True
+        store.save_settings(self.settings)
+        if messagebox.askyesno(APP, "Add ForgeLedger to your Start menu and desktop with its "
+                                    "own icon?\n\nYou can then right-click it and choose "
+                                    "\"Pin to taskbar\"."):
+            self.make_shortcuts()
+
+    def make_shortcuts(self):
+        try:
+            made = shortcut.create()
+        except Exception as e:
+            messagebox.showerror(APP, str(e))
+            return
+        messagebox.showinfo(APP, f"Shortcut added to: {' and '.join(made)}.\n\nTo pin it: "
+                                 "right-click the ForgeLedger shortcut (or find ForgeLedger in "
+                                 "the Start menu), then choose \"Pin to taskbar\". On Windows 11 "
+                                 "it may be under \"Show more options\".")
 
     # ================================================================== header
     def _build_header(self):
         h = tk.Frame(self, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
         h.pack(fill="x", padx=8, pady=8)
-        logo = tk.Label(h, text="⚒", bg="#2a2208", fg=GOLD, font=self.f.head, width=2,
-                        highlightthickness=1, highlightbackground="#5a4710")
-        logo.pack(side="left", padx=(10, 10), pady=8)
+        icon = updater.APP_DIR / "assets" / "forgeledger_64.png"
+        try:
+            self._logo = tk.PhotoImage(file=str(icon)).subsample(2, 2)
+            tk.Label(h, image=self._logo, bg=PANEL).pack(side="left", padx=(10, 10), pady=8)
+        except tk.TclError:
+            tk.Label(h, text="⚒", bg="#2a2208", fg=GOLD, font=self.f.head, width=2).pack(
+                side="left", padx=(10, 10), pady=8)
         tk.Label(h, text="Forever Crafting", bg=PANEL, fg=TITLE, font=self.f.title).pack(side="left")
         tk.Label(h, text=f"ForgeLedger {updater.current_version()}", bg=PANEL, fg=DIM,
                  font=self.f.small).pack(side="left", padx=10, pady=(6, 0))
@@ -607,6 +650,16 @@ class App(tk.Tk):
                                 font=self.f.body, padx=8, pady=6)
         self.v_vendor.insert("1.0", "\n".join(f"{k} {v}" for k, v in s.get("vendor_items", {}).items()))
         self.v_vendor.pack(fill="x")
+
+        ui.Section(right, "Shortcut", self.f).pack(fill="x", pady=(18, 6))
+        label(right, "Adds ForgeLedger with its icon to your Start menu and desktop. Windows "
+                     "doesn't let apps pin themselves, so right-click the shortcut and choose "
+                     "\"Pin to taskbar\".", muted=True).pack(fill="x", pady=(0, 6))
+        sc = ui.Button(right, "Create shortcuts", self.make_shortcuts, self.f)
+        sc.pack(anchor="w")
+        if os.name != "nt":
+            sc.configure(text="Create shortcuts (Windows only)", fg=DIM)
+            sc.command = None
 
         ui.Section(right, "Updates", self.f, f"installed {updater.current_version()}").pack(
             fill="x", pady=(18, 6))
