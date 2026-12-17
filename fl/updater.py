@@ -127,7 +127,20 @@ def github_download(repo: str, token: str = "", branch: str = "main") -> bytes:
 
 
 def restart():
-    """Start a fresh copy of the app; the caller should then close its window."""
+    """Start a fresh copy of the app; the caller should then close its window.
+
+    On Windows, start it through a ForgeLedger shortcut when there is one: Windows ties a
+    window to the shortcut that launched it, so the restarted app stays on the pinned
+    ForgeLedger taskbar icon instead of appearing as a separate Python app.
+    """
+    if os.name == "nt":
+        from . import shortcut  # imported here: shortcut imports this module
+        for lnk in shortcut.launch_candidates():
+            try:
+                os.startfile(str(lnk))
+                return
+            except OSError:
+                continue
     script = str(APP_DIR / MARKER)
     exe = sys.executable
     if os.name == "nt" and exe.lower().endswith("python.exe"):

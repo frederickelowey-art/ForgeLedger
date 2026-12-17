@@ -60,5 +60,17 @@ def create(where=("Start menu", "Desktop")) -> list[str]:
     return made
 
 
+def _pinned() -> Path:
+    appdata = Path(os.environ.get("APPDATA", Path.home()))
+    return (appdata / "Microsoft" / "Internet Explorer" / "Quick Launch" / "User Pinned"
+            / "TaskBar" / f"{NAME}.lnk")
+
+
+def launch_candidates() -> list[Path]:
+    """Existing ForgeLedger shortcuts to relaunch through, the taskbar pin first."""
+    paths = [_pinned(), *locations().values()]
+    return [p for p in paths if p.exists()]
+
+
 def exists() -> bool:
     return any(p.exists() for p in locations().values())
