@@ -195,6 +195,8 @@ class App(tk.Tk):
         self.btn_prices.pack(side="left", padx=4)
         self.btn_recipes = ui.Button(right, "⟳  Recipes", self.update_recipes, self.f)
         self.btn_recipes.pack(side="left", padx=4)
+        self.btn_check = ui.Button(right, "⇅  Check for updates", self.manual_update_check, self.f)
+        self.btn_check.pack(side="left", padx=4)
         self.progress = tk.Label(h, text="", bg=PANEL, fg=GOLD_SOFT, font=self.f.body)
         self.progress.pack(side="right", padx=12)
 
@@ -909,7 +911,12 @@ class App(tk.Tk):
             except Exception as e:
                 if not quiet:
                     msg = str(e)
-                    self.msgs.put(("call", lambda: messagebox.showerror(APP, msg)))
+
+                    def show():
+                        self.btn_check.configure(text="⇅  Check for updates")
+                        self.progress.configure(text="")
+                        messagebox.showerror(APP, f"Couldn't reach GitHub: {msg}")
+                    self.msgs.put(("call", show))
         threading.Thread(target=work, daemon=True).start()
 
     def _periodic_update_check(self):
@@ -918,7 +925,18 @@ class App(tk.Tk):
             self.check_github(True)
         self.after(UPDATE_CHECK_MINUTES * 60_000, self._periodic_update_check)
 
+    def manual_update_check(self):
+        if not self.settings.get("update_repo"):
+            messagebox.showinfo(APP, "Set your GitHub repo in Settings → Updates first.")
+            return
+        self.btn_check.configure(text="⇅  Checking…")
+        self.progress.configure(text="Checking GitHub for updates…")
+        self.check_github(False)
+
     def _github_result(self, version, quiet):
+        if not quiet:
+            self.btn_check.configure(text="⇅  Check for updates")
+            self.progress.configure(text="")
         if updater.is_newer(version):
             first = self.remote_version != version
             self.remote_version = version
@@ -927,6 +945,10 @@ class App(tk.Tk):
                 self.update_btn.pack(side="left", padx=4, before=self.house_chip)
             if first and not self.busy:
                 self.progress.configure(text=f"ForgeLedger {version} is available")
+            if not quiet and messagebox.askyesno(
+                    APP, f"ForgeLedger {version} is available (you have "
+                         f"{updater.current_version()}). Install it now? The app will restart."):
+                self.install_github_update()
         elif not quiet:
             messagebox.showinfo(APP, f"You're up to date ({updater.current_version()}).")
 
