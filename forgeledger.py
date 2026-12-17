@@ -133,6 +133,7 @@ class App(tk.Tk):
         self.after(60_000, self._auto_refresh)
         self.after(1500, self._periodic_update_check)
         self.after(2500, self._offer_shortcut)
+        self.after(3500, self._umbral_if_due)
 
     # ================================================================== icon & shortcut
     def _set_icon(self):
@@ -552,8 +553,7 @@ class App(tk.Tk):
                           + (f" · avg sale {engine.gold_short(tsm['avg_sale'])}"
                              if tsm.get("avg_sale") else ""), TEXT))
         elif not (dm and dm["units"]) and self.track_hours < 12:
-            lines.append(("No sales data yet: turn on Umbral Market data or background "
-                          "collection in Settings.", GOLD_SOFT))
+            lines.append(self._umbral_status())
         pd = self._per_day(r)
         if pd:
             days = r["listed"] / pd
@@ -890,6 +890,7 @@ class App(tk.Tk):
         store.save_settings(s)
         self.refresh_all()
         if not quiet:
+            self.after(300, self._umbral_if_due)
             self.settings_msg.configure(text="Saved")
             self.after(2500, lambda: self.settings_msg.configure(text=""))
 
@@ -946,8 +947,40 @@ class App(tk.Tk):
         upd = self.prices.get("updated") or 0
         if mins and not self.busy and self.settings.get("house_id") and time.time() - upd >= mins * 60:
             self.update_prices()
+        else:
+            self._umbral_if_due()
         self._header_text()
         self.after(60_000, self._auto_refresh)
+
+    def _umbral_if_due(self):
+        """Load Umbral Market data as soon as it's switched on, missing or an hour old, rather
+        than only at the end of the next price update."""
+        if self.busy or not self.recipes.get("recipes") or not store.umbral_due(self.settings):
+            return
+
+        def fn(progress):
+            try:
+                return store.refresh_umbral(self.settings, progress)
+            except Exception:  # recorded in umbral.json; the detail panel shows why
+                return None
+
+        def done(_):
+            self.umbral = store.load_umbral()
+            self.refresh_all()
+        self.run("Loading Umbral Market data…", fn, done)
+
+    def _umbral_status(self) -> tuple[str, str]:
+        """Why an item has no TSM sales line, in words."""
+        if not self.settings.get("use_umbral", True):
+            return ("No sales data yet: turn on Umbral Market data or background "
+                    "collection in Settings.", GOLD_SOFT)
+        u, house = self.umbral, self.settings.get("house_id")
+        if u.get("error") and u.get("error_house") == house and \
+                (u.get("error_ts") or 0) >= (u.get("ts") or 0):
+            return (f"Umbral Market data couldn't load: {u['error']} (retrying)", BAD)
+        if u.get("house") != house:
+            return ("Umbral Market data is loading…", GOLD_SOFT)
+        return ("Umbral Market has no TSM sales data for this item.", DIM)
 
     def _sync_text(self):
         when = self.settings.get("character_synced")

@@ -278,14 +278,55 @@ def load_umbral() -> dict:
     return _load("umbral.json", {"ts": None, "house": None, "tsm": {}, "week": {}})
 
 
+UMBRAL_EVERY = 55 * 60  # their data changes hourly; their terms ask for about hourly at most
+UMBRAL_RETRY = 10 * 60  # after a failed fetch
+
+
+def tracked_items() -> set[int]:
+    """Every item ForgeLedger prices: crafted items, reagents and plans."""
+    recipes = load_recipes()["recipes"]
+    tracked = {r["item_id"] for r in recipes}
+    tracked |= {x[0] for r in recipes for x in r["reagents"]}
+    tracked |= {r["plan_item_id"] for r in recipes if r.get("plan_item_id")}
+    return tracked
+
+
+def umbral_due(settings, now: float | None = None) -> bool:
+    """True when Umbral data is switched on but missing, stale or for another house."""
+    if not (settings.get("use_umbral", True) and settings.get("house_id")):
+        return False
+    now = now or time.time()
+    data = load_umbral()
+    if data.get("error_ts") and now - data["error_ts"] < UMBRAL_RETRY:
+        return False
+    return (data.get("house") != int(settings["house_id"]) or not data.get("ts")
+            or now - data["ts"] >= UMBRAL_EVERY)
+
+
+def refresh_umbral(settings, progress=print, client=None) -> dict:
+    """Fetch Umbral Market data on its own, without waiting for a price update."""
+    with _Lock():
+        return update_umbral(settings, tracked_items(), progress, client)
+
+
 def update_umbral(settings, tracked, progress=print, client=None, force=False) -> dict:
     """7-day price history and TSM sales data for the tracked items, from Umbral Market.
-    Refreshed at most every 55 minutes (their data changes hourly)."""
+    Refreshed at most every 55 minutes (their data changes hourly). A failure is recorded
+    in umbral.json (keeping the last good data) so the app can say why it has none."""
     old = load_umbral()
     house = int(settings["house_id"])
     if not force and old.get("house") == house and old.get("ts") and \
-            time.time() - old["ts"] < 55 * 60:
+            time.time() - old["ts"] < UMBRAL_EVERY:
         return old
+    try:
+        return _fetch_umbral(settings, tracked, progress, client, house)
+    except Exception as e:
+        _save("umbral.json", {**old, "error": str(e), "error_ts": time.time(),
+                              "error_house": house})
+        raise
+
+
+def _fetch_umbral(settings, tracked, progress, client, house) -> dict:
     um = client or umbral.UmbralClient(settings.get("region", "us"))
     progress("Reading 7-day history and sales data from Umbral Market…")
     meta = um.find_house(house)

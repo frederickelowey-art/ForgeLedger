@@ -271,6 +271,32 @@ class UmbralTests(unittest.TestCase):
         self.assertEqual((week["low"], week["high"]), (1517, 1894))
         self.assertEqual(data["label"], "PvP horde")
 
+    def test_umbral_due_and_failure_recorded(self):
+        from fl import umbral
+        store._save("umbral.json", {"ts": None, "house": None, "tsm": {}, "week": {}})
+        settings = store.load_settings()
+        settings.update(house_id=113, use_umbral=False)
+        self.assertFalse(store.umbral_due(settings))  # switched off
+        settings["use_umbral"] = True
+        self.assertTrue(store.umbral_due(settings))  # on, but nothing loaded yet
+
+        def down(url):
+            raise umbral.UmbralError("Couldn't reach Umbral Market: timed out")
+        with self.assertRaises(umbral.UmbralError):
+            store.update_umbral(settings, {12359}, progress=lambda m: None,
+                                client=umbral.UmbralClient("us", opener=down))
+        saved = store.load_umbral()
+        self.assertIn("timed out", saved["error"])
+        self.assertEqual(saved["error_house"], 113)
+        self.assertFalse(store.umbral_due(settings))  # waits before retrying
+        self.assertTrue(store.umbral_due(settings, now=saved["error_ts"] + store.UMBRAL_RETRY))
+
+        ok = umbral.UmbralClient("us", opener=lambda url: UMBRAL[url.split("/v1", 1)[1]])
+        data = store.update_umbral(settings, {12359}, progress=lambda m: None, client=ok)
+        self.assertNotIn("error", data)  # a good fetch clears the error
+        self.assertFalse(store.umbral_due(settings))  # fresh for the next 55 minutes
+        self.assertTrue(store.umbral_due(settings, now=data["ts"] + store.UMBRAL_EVERY))
+
 
 class UpdaterTests(unittest.TestCase):
     def _zip(self, version, extra=None):
