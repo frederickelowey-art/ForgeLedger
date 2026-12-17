@@ -317,6 +317,8 @@ class App(tk.Tk):
             self.settings.get("house_id") else {}
         self.week = self.umbral.get("week", {}) if self.tsm or self.umbral.get("house") == \
             self.settings.get("house_id") else {}
+        own = self.prices.get("history", {})
+        self.windows = {}
         for iid, p in prices.items():
             d = self.demand.get(str(iid))
             t = self.tsm.get(str(iid))
@@ -324,14 +326,25 @@ class App(tk.Tk):
             # "sold" = average price items actually sold at: our own scans, else TSM, else market
             p["sold"] = (d["avg_price"] if d and d["avg_price"] else
                          t["avg_sale"] if t and t.get("avg_sale") else p["market"])
-            # "avg7" = 7-day average market value from Umbral's history, else market
-            p["avg7"] = w["avg"] if w else p["market"]
+            # 1/3/7-day market averages: own scans when they cover the window, else Umbral
+            avgs = engine.window_averages(own.get(str(iid), []), w["series"] if w else [], now)
+            if avgs:
+                self.windows[str(iid)] = avgs
+            for days, _ in engine.BLEND:
+                p[f"avg{days}"] = avgs[days][0] if days in avgs else p["market"]
+            p["recent"] = engine.blend(avgs, p["market"])
+        self.priced = prices
         known = set(self.settings.get("known", [])) if self.v_known.get() else None
         skills = {k: v for k, v in self.settings.get("skills", {}).items() if v is not None}
+        vendor_sell = {int(k): it["vendor_sell"] for k, it in items.items() if it.get("vendor_sell")}
+        sale_rates = {int(k): t["sale_rate"] for k, t in self.tsm.items()
+                      if t.get("sale_rate") is not None}
         self.rows = engine.evaluate(recs, prices, vendor, faction=self.settings.get("faction", "Horde"),
                                     skills=skills, known=known,
                                     owned=set(self.settings.get("known", [])),
-                                    price_field=self.settings.get("price_field", "market"))
+                                    price_field=self.settings.get("price_field", "recent"),
+                                    vendor_sell=vendor_sell, sale_rates=sale_rates,
+                                    listing_hours=int(self.settings.get("listing_hours", 24)))
         self.row_by_id = {str(r["recipe"]["item_id"]): r for r in self.rows}
 
     def _known_toggled(self):
@@ -500,6 +513,10 @@ class App(tk.Tk):
             ("Profit / craft", engine.gold(r["profit"]), money_color(r["profit"])),
             ("Margin", f"{r['margin'] * 100:.0f}%" if r["margin"] is not None else "—",
              money_color(r["margin"])),
+            (f"Deposit, {self.settings.get('listing_hours', 24)} h listing",
+             engine.gold(r["deposit"]), TEXT),
+            ("Deposits lost / sale", engine.gold(round(r["deposit_loss"])),
+             BAD if r["deposit_loss"] >= 1 else MUTED),
         ]
         if rec.get("plan_item_id"):
             tiles.append(("Plan start-up", startup_text(r) or "—",
@@ -514,6 +531,20 @@ class App(tk.Tk):
                    pady=(0, 6))
         grid.columnconfigure(0, weight=1)
         grid.columnconfigure(1, weight=1)
+        if r["sale_rate"] is not None and r["sale_rate"] < engine.MIN_SALE_RATE:
+            rate = (f"TSM has recorded almost no sales ({r['sale_rate']:.0%} of listings): "
+                    f"assumes 1 in {round(1 / engine.MIN_SALE_RATE)} listings sells, so "
+                    f"{round(1 / engine.MIN_SALE_RATE) - 1} deposits lost per sale. "
+                    f"Included in profit.")
+        elif r["sale_rate"] is not None:
+            rate = (f"{r['sale_rate']:.0%} of listings sell (TSM), so a sale loses "
+                    f"{(1 - r['sale_rate']) / max(r['sale_rate'], engine.MIN_SALE_RATE):.2f} "
+                    f"deposits on average. Included in profit.")
+        else:
+            rate = ("No sale rate for this item yet: assumes 1 expired listing per sale. "
+                    "Included in profit.")
+        tk.Label(d, text=rate, bg=PANEL, fg=DIM, font=self.f.small, anchor="w", justify="left",
+                 wraplength=315).pack(fill="x", padx=16)
 
         ui.Section(d, "Reagents", self.f, f"{len(r['parts'])} needed").pack(fill="x", padx=14,
                                                                             pady=(6, 4))
@@ -562,17 +593,21 @@ class App(tk.Tk):
                           BAD if days > 7 else TEXT))
         else:
             lines.append((f"{r['listed']:,} listed in {r['listings']} auctions", TEXT))
+        avgs = self.windows.get(str(rec["item_id"]), {})
+        if avgs:
+            parts = [f"{d}d {engine.gold_short(avgs[d][0])}" for d, _ in engine.BLEND if d in avgs]
+            srcs = sorted({avgs[d][1] for d in avgs})
+            lines.append(("Market avg: " + " · ".join(parts) + f"  ({' + '.join(srcs)})", TEXT))
         if wk:
-            lines.append((f"7-day market: avg {engine.gold_short(wk['avg'])} · "
-                          f"{engine.gold_short(wk['low'])}–{engine.gold_short(wk['high'])} · "
-                          f"~{wk['avg_qty']:,} listed", MUTED))
+            lines.append((f"7-day range {engine.gold_short(wk['low'])}–"
+                          f"{engine.gold_short(wk['high'])} · ~{wk['avg_qty']:,} listed", MUTED))
         for line, color in lines:
             tk.Label(d, text=line, bg=PANEL, fg=color, font=self.f.body, anchor="w",
                      justify="left", wraplength=315).pack(fill="x", padx=16)
         if wk and len(wk["series"]) >= 2:
             self._sparkline(d, [p[1] for p in wk["series"]])
         foot = tk.Label(d, text=f"Your-scan sales are estimates (a cancelled auction can look like "
-                                f"a sale). Deposits aren't included. TSM sales and 7-day history: "
+                                f"a sale). TSM sales, sale rates and daily history: "
                                 f"{umbral_mod.CREDIT} ↗", bg=PANEL, fg=DIM, font=self.f.small,
                         justify="left", anchor="w", wraplength=315, cursor="hand2")
         foot.pack(side="bottom", fill="x", padx=14, pady=10)
@@ -629,10 +664,12 @@ class App(tk.Tk):
         return page
 
     def _plan_price(self, rec):
-        p = self.prices.get("items", {}).get(str(rec.get("plan_item_id")))
+        plan_id = rec.get("plan_item_id")
+        p = (getattr(self, "priced", {}).get(int(plan_id)) if plan_id else None) or \
+            self.prices.get("items", {}).get(str(plan_id))
         if not p:
             return None
-        return p.get(self.settings.get("price_field", "market")) or p["market"]
+        return p.get(self.settings.get("price_field", "recent")) or p["market"]
 
     def fill_recipes(self):
         q = self.rv_search.get().strip().lower()
@@ -781,8 +818,13 @@ class App(tk.Tk):
         r.pack(fill="x", pady=(8, 3))
         tk.Label(r, text="Price items at", bg=PANEL, fg=MUTED, font=self.f.body, width=16,
                  anchor="w").pack(side="left")
-        self.v_field = tk.StringVar(value=s.get("price_field", "market"))
-        ttk.Radiobutton(r, text="Market value (cheapest 15%)", value="market",
+        self.v_field = tk.StringVar(value=s.get("price_field", "recent"))
+        ttk.Radiobutton(r, text="Recent: 1-day 50% · 3-day 30% · 7-day 20%", value="recent",
+                        variable=self.v_field).pack(side="left")
+        r = tk.Frame(left, bg=PANEL)
+        r.pack(fill="x")
+        tk.Label(r, text="", bg=PANEL, width=16).pack(side="left")
+        ttk.Radiobutton(r, text="Market value now (cheapest 15%)", value="market",
                         variable=self.v_field).pack(side="left")
         ttk.Radiobutton(r, text="Lowest listing", value="min",
                         variable=self.v_field).pack(side="left", padx=10)
@@ -793,6 +835,20 @@ class App(tk.Tk):
                         variable=self.v_field).pack(side="left")
         ttk.Radiobutton(r, text="7-day average market", value="avg7",
                         variable=self.v_field).pack(side="left", padx=10)
+        r = tk.Frame(left, bg=PANEL)
+        r.pack(fill="x", pady=(8, 0))
+        tk.Label(r, text="Listing length", bg=PANEL, fg=MUTED, font=self.f.body, width=16,
+                 anchor="w").pack(side="left")
+        self.v_hours = tk.StringVar(value=str(s.get("listing_hours", 24)))
+        for h in (2, 8, 24):
+            ttk.Radiobutton(r, text=f"{h} h", value=str(h), variable=self.v_hours).pack(
+                side="left", padx=(0, 10))
+        tk.Label(left, text="Sets the deposit: 5%, 20% or 60% of the vendor price on your "
+                            "faction's house (5× on Blackwater). It's refunded on a sale, so "
+                            "profit subtracts only the deposits expected to be lost, from each "
+                            "item's TSM sale rate.",
+                 bg=PANEL, fg=DIM, font=self.f.small, anchor="w", justify="left",
+                 wraplength=520).pack(fill="x", padx=(0, 0), pady=(2, 0))
         r = tk.Frame(left, bg=PANEL)
         r.pack(fill="x", pady=3)
         tk.Label(r, text="Auto-refresh (min)", bg=PANEL, fg=MUTED, font=self.f.body, width=16,
@@ -872,6 +928,7 @@ class App(tk.Tk):
             t = v.get().strip()
             s["skills"][prof] = int(t) if t.isdigit() else None
         s["price_field"] = self.v_field.get()
+        s["listing_hours"] = int(self.v_hours.get()) if self.v_hours.get().isdigit() else 24
         s["auto_refresh_minutes"] = int(self.v_auto.get()) if self.v_auto.get().isdigit() else 0
         vendor = {}
         for line in self.v_vendor.get("1.0", "end").splitlines():

@@ -61,7 +61,8 @@ DEFAULT_SETTINGS = {
     "skills": {"Blacksmithing": None, "Mining": 300},
     "use_known_recipes": False,
     "known": [],
-    "price_field": "market",
+    "price_field": "recent",
+    "listing_hours": 24,
     "auto_refresh_minutes": 0,
     "update_repo": "frederickelowey-art/ForgeLedger",
     "character": "",
@@ -75,6 +76,10 @@ DEFAULT_SETTINGS = {
 def load_settings() -> dict:
     s = dict(DEFAULT_SETTINGS)
     s.update(_load("settings.json", {}))
+    if not s.get("pricing_v2"):  # 1.7.0: "Recent" (1/3/7-day blend) replaces the old default
+        if s.get("price_field") in (None, "market"):
+            s["price_field"] = "recent"
+        s["pricing_v2"] = True
     if not s.get("update_repo"):
         s["update_repo"] = DEFAULT_SETTINGS["update_repo"]
     return s

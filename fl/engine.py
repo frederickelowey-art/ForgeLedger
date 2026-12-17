@@ -2,6 +2,62 @@
 from __future__ import annotations
 
 AH_CUT = {"Horde": 0.05, "Alliance": 0.05, "Blackwater": 0.15}
+
+# Listing deposit = vendor sell price of the stack x house rate x a factor for the auction length.
+# Game data for the rates, the classic duration factors confirmed by player measurements
+# (umbralmarket.com/forever/auction-houses). Refunded when the item sells; lost when it expires
+# or is cancelled. Minimum 1 copper per listing since the 17 Nov 2026 maintenance.
+DEPOSIT_RATE = {"Horde": 0.05, "Alliance": 0.05, "Blackwater": 0.25}
+DURATION_FACTOR = {2: 1, 8: 4, 24: 12}
+MIN_DEPOSIT = 1
+ASSUMED_SALE_RATE = 0.5  # no sale rate known: one expired listing per sale
+MIN_SALE_RATE = 0.05     # caps the expected loss at 19 failed listings per sale
+
+# "Recent" price: Forever's market moves fast, so recent days count most.
+BLEND = ((1, 0.5), (3, 0.3), (7, 0.2))
+
+
+def deposit(vendor_sell_unit, units=1, faction="Horde", hours=24) -> int:
+    """Copper paid to list `units` of an item for `hours` hours."""
+    rate = DEPOSIT_RATE.get(faction, 0.05) * DURATION_FACTOR.get(hours, 12)
+    return max(MIN_DEPOSIT, int((vendor_sell_unit or 0) * units * rate))
+
+
+def deposit_loss(dep: int, sale_rate) -> float:
+    """Deposits you can expect to lose per sale: each listing sells with chance p, so a sale
+    takes 1/p listings on average and (1 - p)/p of them expire and keep their deposit."""
+    p = ASSUMED_SALE_RATE if sale_rate is None else sale_rate
+    p = min(1.0, max(MIN_SALE_RATE, p))
+    return dep * (1 - p) / p
+
+
+def window_averages(own: list, series: list, now: float) -> dict:
+    """{1: (avg, source), 3: ..., 7: ...} market averages over the last 1, 3 and 7 days.
+
+    own:    your own scans, [[t, min, market, qty], ...]; used when they cover the window
+    series: Umbral Market daily rows, [[day, market, qty], ...] oldest first
+    """
+    out = {}
+    first = min((x[0] for x in own), default=None)
+    for days, _ in BLEND:
+        cutoff = now - days * 86400
+        pts = [x[2] for x in own if x[0] >= cutoff and x[2]]
+        if pts and first is not None and first <= cutoff + days * 86400 * 0.1:
+            out[days] = (round(sum(pts) / len(pts)), "scans")
+        elif series:
+            tail = [r[1] for r in series[-days:] if r[1]]
+            if tail:
+                out[days] = (round(sum(tail) / len(tail)), "Umbral")
+    return out
+
+
+def blend(avgs: dict, fallback):
+    """Weighted mix of the 1/3/7-day averages; weights of missing windows are spread over the rest."""
+    have = [(avgs[d][0], w) for d, w in BLEND if d in avgs]
+    if not have:
+        return fallback
+    total = sum(w for _, w in have)
+    return round(sum(v * w for v, w in have) / total)
 MARKET_SHARE = 0.15  # market value = average of the cheapest 15% of units listed
 
 
@@ -116,12 +172,18 @@ class Pricer:
 
 
 def evaluate(recipes, prices, vendor_prices, faction="Horde", skills=None, known=None,
-             price_field="market", only_craftable=False, owned=None):
+             price_field="market", only_craftable=False, owned=None, vendor_sell=None,
+             sale_rates=None, listing_hours=24):
     """One row per recipe with cost, sell value, profit and margin (all in copper).
 
-    known:  if given, only these crafted-item IDs count as craftable (filter + make-vs-buy).
-    owned:  recipes you already have; their plan start-up cost is 0.
+    known:       if given, only these crafted-item IDs count as craftable (filter + make-vs-buy).
+    owned:       recipes you already have; their plan start-up cost is 0.
+    vendor_sell: {item id: vendor sell price}, for the listing deposit.
+    sale_rates:  {item id: share of listings that sell}, for the deposits expected to be lost.
+    Profit = sale after the cut - craft cost - deposits expected to be lost per sale.
     """
+    vendor_sell = vendor_sell or {}
+    sale_rates = sale_rates or {}
     skills = skills or {}
     owned = set(owned or ()) | set(known or ())
     cut = AH_CUT.get(faction, 0.05)
@@ -143,7 +205,12 @@ def evaluate(recipes, prices, vendor_prices, faction="Horde", skills=None, known
         sell_unit = p[price_field] if p else None
         qty = rec.get("qty", 1)
         revenue = sell_unit * qty * (1 - cut) if sell_unit else None
-        profit = revenue - c["total"] if (revenue is not None and c["total"] is not None) else None
+        iid = rec["item_id"]
+        dep = deposit(vendor_sell.get(iid), qty, faction, listing_hours)
+        rate = sale_rates.get(iid)
+        loss = deposit_loss(dep, rate)
+        profit = (revenue - c["total"] - loss
+                  if (revenue is not None and c["total"] is not None) else None)
         # Start-up cost: the plan's AH price, if you don't have the recipe yet.
         plan_id = rec.get("plan_item_id")
         plan_price = None
@@ -161,6 +228,9 @@ def evaluate(recipes, prices, vendor_prices, faction="Horde", skills=None, known
             "missing": c["missing"],
             "sell_unit": sell_unit,
             "revenue": revenue,
+            "deposit": dep,
+            "sale_rate": rate,
+            "deposit_loss": loss,
             "profit": profit,
             "margin": (profit / c["total"]) if (profit is not None and c["total"]) else None,
             "listed": p["qty"] if p else 0,

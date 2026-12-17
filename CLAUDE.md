@@ -35,10 +35,13 @@ that context.
   whole houses (`/items`, `/history`) at most about hourly, and send a User-Agent naming the tool.
   In Umbral's `/houses`, set A = PvP and US Horde = house 113.
 - `fl/engine.py`: market value = average of the cheapest 15% of units. Profit is calculated
-  after the 5% cut (15% on Blackwater). Make-vs-buy is recursive, so a reagent's cost is the
-  lowest of AH price, vendor price or crafting it yourself. Sales are detected by diffing
-  hourly snapshots: a listing that vanished counts as sold only if it couldn't have expired
-  (judged by time-left bucket) and nothing cheaper is still listed.
+  after the 5% cut (15% on Blackwater) and minus the listing deposits expected to be lost per
+  sale: deposit × (1 − p) / p, p = the item's TSM sale rate. The default price basis "recent"
+  blends the 1/3/7-day market averages 50/30/20 (own scans when they cover the window, else
+  Umbral's daily history); the owner wants recent days weighted most. Make-vs-buy is
+  recursive, so a reagent's cost is the lowest of AH price, vendor price or crafting it yourself.
+  Sales are detected by diffing hourly snapshots: a listing that vanished counts as sold only
+  if it couldn't have expired (judged by time-left bucket) and nothing cheaper is still listed.
 - `fl/store.py`: settings and data files in `%APPDATA%\ForgeLedger` (`settings.json`,
   `recipes.json`, `prices.json`, `snapshot.json`, `umbral.json`, `collector.log`). There's a
   lock file so the app and the collector never update at the same time.
@@ -66,4 +69,6 @@ that context.
   written blind).
 - The vendor reagent list (Weak/Strong/Elemental Flux, Coal) is a guess; it can be edited in
   Settings.
-- Listing deposits aren't in profit yet.
+- Deposits use the classic duration factors (2/8/24 h = ×1/×4/×12 of 5% of vendor price, 5× on
+  Blackwater), which players measured but Blizzard hasn't published. Items with no TSM sale rate
+  assume 50% of listings sell.

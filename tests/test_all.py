@@ -141,9 +141,10 @@ class EndToEnd(unittest.TestCase):
         rows = engine.evaluate(db["recipes"], {int(k): v for k, v in prices["items"].items()},
                                vendor, skills=settings["skills"])
         bar = next(r for r in rows if r["recipe"]["item_id"] == 12359)
-        # Buy ore at 30s, sell bar at 1g market -> 1g*0.95 - 30s = 65s
+        # Buy ore at 30s, sell bar at 1g market -> 1g*0.95 - 30s = 65s, less the 1 copper
+        # minimum deposit lost once per sale (no vendor price, no sale rate: assumed 50%)
         self.assertEqual(bar["cost"], 3000)
-        self.assertAlmostEqual(bar["profit"], 6500)
+        self.assertAlmostEqual(bar["profit"], 6499)
         armor_row = next(r for r in rows if r["recipe"]["item_id"] == 12405)
         # Bars are cheaper to smelt (30s) than buy (1g): 16*3000 + 150000 + 20000
         self.assertEqual(armor_row["cost"], 16 * 3000 + 150000 + 20000)
@@ -171,6 +172,52 @@ class EndToEnd(unittest.TestCase):
                                      vendor, skills=settings["skills"], known={12359, 2840},
                                      only_craftable=True)
         self.assertEqual({r["recipe"]["item_id"] for r in known_rows}, {12359, 2840})
+
+
+class DepositAndAverageTests(unittest.TestCase):
+    def test_deposit_rates(self):
+        # Steel Plate Helm: vendor sell 19s 44c
+        self.assertEqual(engine.deposit(1944, 1, "Horde", 2), 97)      # 5%
+        self.assertEqual(engine.deposit(1944, 1, "Horde", 8), 388)     # 20%
+        self.assertEqual(engine.deposit(1944, 1, "Horde", 24), 1166)   # 60%
+        self.assertEqual(engine.deposit(1944, 1, "Blackwater", 24), 5832)  # 300%
+        self.assertEqual(engine.deposit(13, 1, "Horde", 2), 1)         # 1 copper minimum
+        self.assertEqual(engine.deposit(None, 1, "Horde", 24), 1)      # no vendor price
+
+    def test_deposit_loss(self):
+        self.assertEqual(engine.deposit_loss(1000, 1.0), 0)       # always sells: refunded
+        self.assertAlmostEqual(engine.deposit_loss(1000, 0.8), 250)  # 1 in 5 expires
+        self.assertAlmostEqual(engine.deposit_loss(1000, 0.25), 3000)
+        self.assertEqual(engine.deposit_loss(1000, None), 1000)   # assumed 50%
+        self.assertAlmostEqual(engine.deposit_loss(1000, 0.0), 19000)  # capped at 5%
+
+    def test_profit_subtracts_expected_deposit_loss(self):
+        rec = {"profession": "Blacksmithing", "item_id": 7922, "name": "Steel Plate Helm",
+               "required_skill": 1, "reagents": [[3859, 1, "Steel Bar"]], "qty": 1}
+        prices = {7922: {"market": 10000, "min": 10000, "qty": 5, "listings": 5},
+                  3859: {"market": 2000, "min": 2000, "qty": 50, "listings": 9}}
+        args = dict(skills={"Blacksmithing": 300}, vendor_sell={7922: 1944}, listing_hours=24)
+        base = engine.evaluate([rec], prices, {}, **args, sale_rates={7922: 1.0})[0]
+        self.assertEqual(base["profit"], 10000 * 0.95 - 2000)
+        row = engine.evaluate([rec], prices, {}, **args, sale_rates={7922: 0.6})[0]
+        self.assertEqual(row["deposit"], 1166)
+        self.assertAlmostEqual(row["profit"], 10000 * 0.95 - 2000 - 1166 * 0.4 / 0.6)
+
+    def test_window_averages_and_blend(self):
+        now = 10 * 86400
+        series = [[d, 100 * d, 1] for d in range(1, 11)]  # Umbral daily rows, day 1..10
+        avgs = engine.window_averages([], series, now)
+        self.assertEqual(avgs[1], (1000, "Umbral"))
+        self.assertEqual(avgs[3], (900, "Umbral"))
+        self.assertEqual(avgs[7], (700, "Umbral"))
+        self.assertEqual(engine.blend(avgs, 0), round(1000 * .5 + 900 * .3 + 700 * .2))
+        # own scans covering the last day win for the 1-day window only
+        own = [[now - 86400 + h * 3600, 0, 2000, 1] for h in range(24)]
+        avgs = engine.window_averages(own, series, now)
+        self.assertEqual(avgs[1], (2000, "scans"))
+        self.assertEqual(avgs[3][1], "Umbral")
+        self.assertEqual(engine.blend({}, 555), 555)
+        self.assertEqual(engine.blend({7: (700, "Umbral")}, 0), 700)  # weights renormalised
 
 
 class SalesTests(unittest.TestCase):
