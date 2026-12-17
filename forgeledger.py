@@ -1,0 +1,832 @@
+"""ForgeLedger: which Blacksmithing and Mining crafts make money on your WoW Forever auction house.
+
+Run:  python forgeledger.py   (or double-click "Start ForgeLedger.bat" on Windows)
+Needs Python 3.10+ (tkinter comes with the python.org installer on Windows).
+"""
+from __future__ import annotations
+
+import csv
+import queue
+import re
+import threading
+import time
+import tkinter as tk
+import traceback
+import webbrowser
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
+
+from fl import engine, store, ui, updater
+from fl.ui import (BAD, BG, BORDER, DIM, GOLD, GOLD_SOFT, GOOD, MUTED, PANEL, PANEL_2, QUALITY,
+                   TEXT, TITLE)
+
+APP = "ForgeLedger"
+
+
+# ------------------------------------------------------------------ helpers
+def parse_money(text: str):
+    """'1g 20s 5c', '1g20s', '35s', '120' (copper) -> copper."""
+    t = text.strip().lower().replace(" ", "")
+    if not t:
+        return None
+    if re.fullmatch(r"\d+", t):
+        return int(t)
+    m = re.fullmatch(r"(?:(\d+(?:\.\d+)?)g)?(?:(\d+)s)?(?:(\d+)c)?", t)
+    if not m or not any(m.groups()):
+        return None
+    g, s, c = m.groups()
+    return int(round(float(g or 0) * 10000)) + int(s or 0) * 100 + int(c or 0)
+
+
+def ago(ts):
+    if not ts:
+        return "never"
+    mins = int((time.time() - ts) / 60)
+    if mins < 1:
+        return "just now"
+    if mins < 120:
+        return f"{mins} min ago"
+    return f"{mins // 60} h ago" if mins < 2880 else f"{mins // 1440} days ago"
+
+
+def req_text(rec):
+    req = rec.get("required_skill")
+    if req is None:
+        return "?"
+    return f"~{req}" if rec.get("required_estimated") else str(req)
+
+
+def startup_text(r):
+    if r["startup"]:
+        return engine.gold(r["startup"])
+    if r["plan_owned"]:
+        return "owned"
+    return "not on AH" if r["recipe"].get("plan_item_id") else ""
+
+
+def breakeven_text(r):
+    if not r["startup"]:
+        return ""
+    if r["breakeven"]:
+        return str(r["breakeven"])
+    return "never" if r["profit"] is not None else "—"
+
+
+def money_color(v):
+    if v is None:
+        return DIM
+    return GOOD if v > 0 else BAD if v < 0 else TEXT
+
+
+class App(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title(f"{APP} · Forever Crafting")
+        self.geometry("1440x860")
+        self.minsize(1180, 680)
+        ui.style(self)
+        self.f = ui.Fonts(self)
+        self.settings = store.load_settings()
+        self.recipes = store.load_recipes()
+        self.prices = store.load_prices()
+        self.rows, self.row_by_id, self.houses = [], {}, []
+        self.msgs: queue.Queue = queue.Queue()
+        self.busy = False
+        self.sort = {"crafts": ("profit", True), "recipes": ("req", False)}
+        self.selected = None
+        self.remote_version = None
+
+        self._build_header()
+        main = tk.Frame(self, bg=BG)
+        main.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        self.nav = tk.Frame(main, bg=BG, width=96)
+        self.nav.pack(side="right", fill="y", padx=(8, 0))
+        self.detail = tk.Frame(main, bg=PANEL, width=350, highlightthickness=1,
+                               highlightbackground=BORDER)
+        self.detail.pack(side="left", fill="y", padx=(0, 8))
+        self.detail.pack_propagate(False)
+        self.center = tk.Frame(main, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        self.center.pack(side="left", fill="both", expand=True)
+
+        self.pages = {}
+        self.pages["crafts"] = self._build_crafts(self.center)
+        self.pages["recipes"] = self._build_recipes(self.center)
+        self.pages["settings"] = self._build_settings(self.center)
+        self.nav_buttons = {
+            "crafts": ui.NavButton(self.nav, "⚒", "Crafts", self.f, lambda: self.show("crafts")),
+            "recipes": ui.NavButton(self.nav, "☰", "Recipes", self.f, lambda: self.show("recipes")),
+            "settings": ui.NavButton(self.nav, "⚙", "Settings", self.f, lambda: self.show("settings")),
+        }
+        for b in self.nav_buttons.values():
+            b.pack(fill="x")
+
+        self.refresh_all()
+        self.show("settings" if not self.settings["client_id"] else "crafts")
+        self.after(150, self._poll)
+        self.after(60_000, self._auto_refresh)
+        self.after(1500, self.check_github, True)
+
+    # ================================================================== header
+    def _build_header(self):
+        h = tk.Frame(self, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        h.pack(fill="x", padx=8, pady=8)
+        logo = tk.Label(h, text="⚒", bg="#2a2208", fg=GOLD, font=self.f.head, width=2,
+                        highlightthickness=1, highlightbackground="#5a4710")
+        logo.pack(side="left", padx=(10, 10), pady=8)
+        tk.Label(h, text="Forever Crafting", bg=PANEL, fg=TITLE, font=self.f.title).pack(side="left")
+        tk.Label(h, text=f"ForgeLedger {updater.current_version()}", bg=PANEL, fg=DIM,
+                 font=self.f.small).pack(side="left", padx=10, pady=(6, 0))
+
+        right = tk.Frame(h, bg=PANEL)
+        right.pack(side="right", padx=8)
+        self.update_btn = ui.Button(right, "⬆  Update available", self.install_github_update,
+                                    self.f, accent=True)
+        self.house_chip = tk.Label(right, text="", bg=PANEL_2, fg=TEXT, font=self.f.bold,
+                                   padx=10, pady=6, highlightthickness=1, highlightbackground=BORDER)
+        self.house_chip.pack(side="left", padx=4)
+        self.age_chip = tk.Label(right, text="", bg=PANEL_2, fg=MUTED, font=self.f.body,
+                                 padx=10, pady=6, highlightthickness=1, highlightbackground=BORDER)
+        self.age_chip.pack(side="left", padx=4)
+        self.btn_prices = ui.Button(right, "⟳  Prices", self.update_prices, self.f, accent=True)
+        self.btn_prices.pack(side="left", padx=4)
+        self.btn_recipes = ui.Button(right, "⟳  Recipes", self.update_recipes, self.f)
+        self.btn_recipes.pack(side="left", padx=4)
+        self.progress = tk.Label(h, text="", bg=PANEL, fg=GOLD_SOFT, font=self.f.body)
+        self.progress.pack(side="right", padx=12)
+
+    def _header_text(self):
+        house = self.settings.get("house_name") or "No auction house picked"
+        house = re.sub(r"\s*\(#.*\)$", "", house) if house else house
+        hid = self.settings.get("house_id")
+        self.house_chip.configure(text=f"{house}" + (f"  #{hid}" if hid else ""),
+                                  fg=TEXT if hid else BAD)
+        self.age_chip.configure(text=f"Prices {ago(self.prices.get('updated'))}")
+
+    def show(self, name):
+        for k, page in self.pages.items():
+            page.pack_forget()
+            self.nav_buttons[k].active(k == name)
+        self.pages[name].pack(fill="both", expand=True)
+        self.current = name
+        if name == "settings":
+            self.detail.pack_forget()
+        elif not self.detail.winfo_ismapped():
+            self.detail.pack(side="left", fill="y", padx=(0, 8), before=self.center)
+
+    # ================================================================== crafts page
+    def _build_crafts(self, parent):
+        page = tk.Frame(parent, bg=PANEL)
+        bar = tk.Frame(page, bg=PANEL)
+        bar.pack(fill="x", padx=12, pady=(12, 8))
+        self.v_bs = tk.BooleanVar(value=True)
+        self.v_mn = tk.BooleanVar(value=True)
+        self.v_known = tk.BooleanVar(value=self.settings.get("use_known_recipes", False))
+        self.v_skill = tk.BooleanVar(value=True)
+        self.v_profit = tk.BooleanVar(value=False)
+        for text, color, var, cmd in (
+                ("Blacksmithing", ui.CHIP["Blacksmithing"], self.v_bs, self.fill_crafts),
+                ("Mining", ui.CHIP["Mining"], self.v_mn, self.fill_crafts),
+                ("Known recipes", ui.CHIP["known"], self.v_known, self._known_toggled),
+                ("At my skill", ui.CHIP["skill"], self.v_skill, self.fill_crafts),
+                ("Profitable", ui.CHIP["profit"], self.v_profit, self.fill_crafts)):
+            ui.Chip(bar, text, color, var, self.f, cmd).pack(side="left", padx=(0, 6))
+        self.v_search = tk.StringVar()
+        ent = ttk.Entry(bar, textvariable=self.v_search, width=26)
+        ent.pack(side="right")
+        tk.Label(bar, text="🔍", bg=PANEL, fg=MUTED, font=self.f.body).pack(side="right", padx=4)
+        self.v_search.trace_add("write", lambda *_: self.fill_crafts())
+
+        tiles = tk.Frame(page, bg=PANEL)
+        tiles.pack(fill="x", padx=12, pady=(0, 10))
+        self.t_count = ui.Tile(tiles, "Profitable crafts", self.f)
+        self.t_best = ui.Tile(tiles, "Best profit / craft", self.f)
+        self.t_known = ui.Tile(tiles, "Recipes marked known", self.f)
+        self.t_list = ui.Tile(tiles, "Items on the AH", self.f)
+        for i, t in enumerate((self.t_count, self.t_best, self.t_known, self.t_list)):
+            t.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 6, 0))
+            tiles.columnconfigure(i, weight=1)
+
+        cols = [("rank", "#", 38, "e", False), ("item", "Item", 180, "w", True),
+                ("req", "Req.", 54, "e", False), ("cost", "Craft cost", 104, "e", False),
+                ("sell", "Sells for", 104, "e", False), ("profit", "Profit", 104, "e", False),
+                ("margin", "Margin", 66, "e", False), ("startup", "Plan", 104, "e", False),
+                ("breakeven", "Pay-off", 64, "e", False), ("listed", "Listed", 64, "e", False)]
+        self.ct = ui.Table(page, cols, self.f, on_select=self.show_detail,
+                           on_sort=lambda k: self._sort_by("crafts", k, self.fill_crafts))
+        self.ct.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        return page
+
+    def compute(self):
+        recs = self.recipes.get("recipes", [])
+        items = self.recipes.get("items", {})
+        vendor = {}
+        for k in self.settings.get("vendor_items", {}):
+            it = items.get(str(k))
+            if it and it.get("buy_price"):
+                vendor[int(k)] = it["buy_price"]
+        prices = {int(k): v for k, v in self.prices.get("items", {}).items()}
+        known = set(self.settings.get("known", [])) if self.v_known.get() else None
+        skills = {k: v for k, v in self.settings.get("skills", {}).items() if v is not None}
+        self.rows = engine.evaluate(recs, prices, vendor, faction=self.settings.get("faction", "Horde"),
+                                    skills=skills, known=known,
+                                    owned=set(self.settings.get("known", [])),
+                                    price_field=self.settings.get("price_field", "market"))
+        self.row_by_id = {str(r["recipe"]["item_id"]): r for r in self.rows}
+
+    def _known_toggled(self):
+        self.settings["use_known_recipes"] = self.v_known.get()
+        store.save_settings(self.settings)
+        self.compute()
+        self.fill_crafts()
+
+    def _sort_by(self, table, key, refill):
+        cur, desc = self.sort[table]
+        text_cols = ("item", "source", "known", "reagents", "req", "rank")
+        self.sort[table] = (key, not desc if cur == key else key not in text_cols)
+        refill()
+
+    def quality_color(self, item_id):
+        it = self.recipes.get("items", {}).get(str(item_id)) or {}
+        return QUALITY.get(it.get("quality"), TEXT)
+
+    def item_name(self, item_id, fallback=""):
+        it = self.recipes.get("items", {}).get(str(item_id)) or {}
+        return it.get("name") or fallback or f"Item {item_id}"
+
+    def fill_crafts(self):
+        q = self.v_search.get().strip().lower()
+        profs = [p for p, v in (("Blacksmithing", self.v_bs), ("Mining", self.v_mn)) if v.get()]
+        shown = []
+        for r in self.rows:
+            rec = r["recipe"]
+            if rec["profession"] not in profs:
+                continue
+            if q and q not in rec["name"].lower() and not any(
+                    q in (x[2] if len(x) > 2 else "").lower() for x in rec["reagents"]):
+                continue
+            if self.v_known.get() and not r["craftable"]:
+                continue
+            if self.v_skill.get() and not r["can_learn"]:
+                continue
+            if self.v_profit.get() and not (r["profit"] and r["profit"] > 0):
+                continue
+            shown.append(r)
+
+        key, desc = self.sort["crafts"]
+        keyf = {"rank": lambda r: r["profit"], "item": lambda r: r["recipe"]["name"],
+                "req": lambda r: r["recipe"].get("required_skill"), "cost": lambda r: r["cost"],
+                "sell": lambda r: r["sell_unit"], "profit": lambda r: r["profit"],
+                "margin": lambda r: r["margin"], "startup": lambda r: r["startup"] or None,
+                "breakeven": lambda r: r["breakeven"], "listed": lambda r: r["listed"]}[key]
+        self.ct.set_sort(key, desc)
+
+        table = []
+        for prof in profs:
+            group = [r for r in shown if r["recipe"]["profession"] == prof]
+            have = sorted([r for r in group if keyf(r) is not None], key=keyf, reverse=desc)
+            group = have + [r for r in group if keyf(r) is None]
+            total = sum(1 for r in self.rows if r["recipe"]["profession"] == prof)
+            table.append({"section": prof, "sub": f"{len(group)} of {total} shown",
+                          "color": ui.CHIP[prof]})
+            for n, r in enumerate(group, 1):
+                rec = r["recipe"]
+                qty = rec.get("qty", 1)
+                name = rec["name"] + (f"  ×{qty:g}" if qty != 1 else "")
+                req_color = TEXT if r["can_learn"] else BAD
+                table.append({"iid": str(rec["item_id"]), "stripe": n % 2 == 0, "cells": [
+                    (f"{n}.", DIM), (name, self.quality_color(rec["item_id"])),
+                    (req_text(rec), req_color),
+                    (engine.gold(r["cost"]), TEXT if r["cost"] is not None else DIM),
+                    (engine.gold(r["sell_unit"]), TEXT if r["sell_unit"] is not None else DIM),
+                    (engine.gold(r["profit"]), money_color(r["profit"])),
+                    (f"{r['margin'] * 100:.0f}%" if r["margin"] is not None else "—",
+                     money_color(r["margin"])),
+                    (startup_text(r), GOLD_SOFT if r["startup"] else DIM),
+                    (breakeven_text(r), TEXT if r["breakeven"] else DIM),
+                    (str(r["listed"]), TEXT if r["listed"] else DIM)]})
+        self.ct.set_rows(table)
+
+        prof_rows = [r for r in shown if r["profit"] and r["profit"] > 0]
+        self.t_count.set(str(len(prof_rows)), GOOD if prof_rows else TEXT,
+                         f"Profitable crafts of {len(shown)} shown")
+        best = max(prof_rows, key=lambda r: r["profit"], default=None)
+        self.t_best.set(engine.gold(best["profit"]) if best else "—", GOOD if best else DIM,
+                        f"Best: {best['recipe']['name']}" if best else "Best profit / craft")
+        self.t_known.set(str(len(self.settings.get("known", []))))
+        self.t_list.set(f"{len(self.prices.get('items', {})):,}", TEXT,
+                        f"Items on the AH · updated {ago(self.prices.get('updated'))}")
+        if self.selected:
+            self.show_detail(self.selected)
+
+    # ================================================================== detail panel
+    def show_detail(self, iid):
+        self.selected = iid
+        for w in self.detail.winfo_children():
+            w.destroy()
+        r = self.row_by_id.get(str(iid))
+        d = self.detail
+        if not r:
+            tk.Label(d, text="Select a craft to see its\ncost breakdown", bg=PANEL, fg=MUTED,
+                     font=self.f.body, justify="center").pack(expand=True)
+            return
+        rec = r["recipe"]
+        top = tk.Frame(d, bg=PANEL)
+        top.pack(fill="x", padx=14, pady=(14, 4))
+        tk.Label(top, text=rec["name"], bg=PANEL, fg=self.quality_color(rec["item_id"]),
+                 font=self.f.title, anchor="w", wraplength=320, justify="left").pack(fill="x")
+        sub = f"{rec['profession']}  ·  Requires {req_text(rec)}"
+        if rec.get("required_estimated"):
+            sub += " (trainer, est.)"
+        tk.Label(top, text=sub, bg=PANEL, fg=MUTED, font=self.f.body, anchor="w").pack(fill="x")
+        tk.Label(top, text=rec.get("source") or "", bg=PANEL, fg=DIM, font=self.f.small,
+                 anchor="w", wraplength=320, justify="left").pack(fill="x", pady=(2, 0))
+
+        grid = tk.Frame(d, bg=PANEL)
+        grid.pack(fill="x", padx=14, pady=8)
+        cut = engine.AH_CUT.get(self.settings.get("faction", "Horde"), 0.05)
+        tiles = [
+            ("Craft cost", engine.gold(r["cost"]), TEXT),
+            (f"Sells for (after {cut:.0%} cut)", engine.gold(r["revenue"]), TEXT),
+            ("Profit / craft", engine.gold(r["profit"]), money_color(r["profit"])),
+            ("Margin", f"{r['margin'] * 100:.0f}%" if r["margin"] is not None else "—",
+             money_color(r["margin"])),
+        ]
+        if rec.get("plan_item_id"):
+            tiles.append(("Plan start-up", startup_text(r) or "—",
+                          GOLD_SOFT if r["startup"] else MUTED))
+            tiles.append(("Crafts to pay off plan", breakeven_text(r) or "—",
+                          TEXT if r["breakeven"] else MUTED))
+        for i, (label, value, color) in enumerate(tiles):
+            t = ui.Tile(grid, label, self.f)
+            t.set(value, color)
+            t.v.configure(font=self.f.head)
+            t.grid(row=i // 2, column=i % 2, sticky="ew", padx=(0 if i % 2 == 0 else 6, 0),
+                   pady=(0, 6))
+        grid.columnconfigure(0, weight=1)
+        grid.columnconfigure(1, weight=1)
+
+        ui.Section(d, "Reagents", self.f, f"{len(r['parts'])} needed").pack(fill="x", padx=14,
+                                                                            pady=(6, 4))
+        box = tk.Frame(d, bg=PANEL)
+        box.pack(fill="x", padx=14)
+        for rid, name, n, unit, how in r["parts"]:
+            row = tk.Frame(box, bg=PANEL_2)
+            row.pack(fill="x", pady=1)
+            tk.Label(row, text=f"{n}×", bg=PANEL_2, fg=MUTED, font=self.f.bold, width=4,
+                     anchor="e").pack(side="left")
+            tk.Label(row, text=self.item_name(rid, name), bg=PANEL_2,
+                     fg=self.quality_color(rid), font=self.f.body, anchor="w").pack(side="left", padx=4)
+            if unit is None:
+                tk.Label(row, text="not on AH", bg=PANEL_2, fg=BAD, font=self.f.small).pack(
+                    side="right", padx=8, pady=5)
+            else:
+                tk.Label(row, text=engine.gold(unit * n), bg=PANEL_2, fg=TEXT,
+                         font=self.f.body).pack(side="right", padx=8, pady=5)
+                tag_color = {"craft": ui.CHIP["Mining"], "vendor": ui.CHIP["Blacksmithing"]}.get(how, MUTED)
+                tk.Label(row, text=how, bg=PANEL_2, fg=tag_color, font=self.f.small).pack(side="right")
+
+        ui.Section(d, "Market", self.f).pack(fill="x", padx=14, pady=(14, 4))
+        lines = [f"{r['listed']} listed in {r['listings']} auctions",
+                 f"Sells for {engine.gold(r['sell_unit'])} each × {rec.get('qty', 1):g} per craft"]
+        hist = self.prices.get("history", {}).get(str(rec["item_id"]), [])
+        week = [h for h in hist if h[0] >= time.time() - 7 * 86400]
+        if len(week) >= 2:
+            mk = [h[2] for h in week]
+            lines.append(f"7-day market: {engine.gold(min(mk))} – {engine.gold(max(mk))} "
+                         f"({len(week)} scans)")
+        for line in lines:
+            tk.Label(d, text=line, bg=PANEL, fg=TEXT, font=self.f.body, anchor="w").pack(
+                fill="x", padx=16)
+        tk.Label(d, text="Deposits aren't included. Plan cost is a one-time start-up, not "
+                         "part of profit per craft.", bg=PANEL, fg=DIM, font=self.f.small,
+                 justify="left", anchor="w", wraplength=315).pack(side="bottom", fill="x", padx=14, pady=12)
+
+        known = int(rec["item_id"]) in set(self.settings.get("known", []))
+        ui.Button(d, "✓  Known recipe" if known else "Mark as known",
+                  lambda: self.toggle_known(str(rec["item_id"])), self.f,
+                  accent=not known).pack(side="bottom", fill="x", padx=14)
+
+    # ================================================================== recipes page
+    def _build_recipes(self, parent):
+        page = tk.Frame(parent, bg=PANEL)
+        bar = tk.Frame(page, bg=PANEL)
+        bar.pack(fill="x", padx=12, pady=(12, 8))
+        self.rv_bs = tk.BooleanVar(value=True)
+        self.rv_mn = tk.BooleanVar(value=True)
+        self.rv_known = tk.BooleanVar(value=False)
+        for text, color, var in (("Blacksmithing", ui.CHIP["Blacksmithing"], self.rv_bs),
+                                 ("Mining", ui.CHIP["Mining"], self.rv_mn),
+                                 ("Known only", ui.CHIP["known"], self.rv_known)):
+            ui.Chip(bar, text, color, var, self.f, self.fill_recipes).pack(side="left", padx=(0, 6))
+        ui.Button(bar, "Export CSV", self.export_csv, self.f).pack(side="right")
+        self.rv_search = tk.StringVar()
+        ttk.Entry(bar, textvariable=self.rv_search, width=26).pack(side="right", padx=8)
+        tk.Label(bar, text="🔍", bg=PANEL, fg=MUTED, font=self.f.body).pack(side="right")
+        self.rv_search.trace_add("write", lambda *_: self.fill_recipes())
+        tk.Label(page, text="Double-click a recipe to mark it as known. Known recipes have no "
+                            "plan start-up cost.", bg=PANEL, fg=MUTED, font=self.f.small,
+                 anchor="w").pack(fill="x", padx=14, pady=(0, 6))
+        cols = [("known", "✓", 36, "w", False), ("item", "Item", 240, "w", True),
+                ("req", "Req.", 56, "e", False), ("source", "Learned from", 240, "w", True),
+                ("plan", "Plan on AH", 110, "e", False), ("reagents", "Reagents", 300, "w", True)]
+        self.rt = ui.Table(page, cols, self.f, on_select=self.show_detail,
+                           on_double=self.toggle_known,
+                           on_sort=lambda k: self._sort_by("recipes", k, self.fill_recipes))
+        self.rt.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        return page
+
+    def _plan_price(self, rec):
+        p = self.prices.get("items", {}).get(str(rec.get("plan_item_id")))
+        return p[self.settings.get("price_field", "market")] if p else None
+
+    def fill_recipes(self):
+        q = self.rv_search.get().strip().lower()
+        known = set(self.settings.get("known", []))
+        profs = [p for p, v in (("Blacksmithing", self.rv_bs), ("Mining", self.rv_mn)) if v.get()]
+        key, desc = self.sort["recipes"]
+        keyf = {"known": lambda r: r["item_id"] in known, "item": lambda r: r["name"],
+                "req": lambda r: r.get("required_skill") or 0,
+                "source": lambda r: r.get("source") or "",
+                "plan": lambda r: self._plan_price(r) or 0,
+                "reagents": lambda r: len(r["reagents"])}[key]
+        self.rt.set_sort(key, desc)
+        table = []
+        for prof in profs:
+            recs = [r for r in self.recipes.get("recipes", []) if r["profession"] == prof
+                    and (not q or q in r["name"].lower() or q in (r.get("source") or "").lower())
+                    and (not self.rv_known.get() or r["item_id"] in known)]
+            recs.sort(key=keyf, reverse=desc)
+            total = sum(1 for r in self.recipes.get("recipes", []) if r["profession"] == prof)
+            table.append({"section": prof, "sub": f"{len(recs)} of {total} recipes",
+                          "color": ui.CHIP[prof]})
+            for n, r in enumerate(recs, 1):
+                reag = ", ".join(f"{x[1]}× {self.item_name(x[0], x[2] if len(x) > 2 else '')}"
+                                 for x in r["reagents"])
+                name = r["name"] + ("  · new" if r.get("new_in_forever") else "")
+                plan = self._plan_price(r) if r.get("plan_item_id") else None
+                table.append({"iid": str(r["item_id"]), "stripe": n % 2 == 0, "cells": [
+                    ("✓" if r["item_id"] in known else "", GOOD),
+                    (name, self.quality_color(r["item_id"])), (req_text(r), TEXT),
+                    (r.get("source") or "", MUTED),
+                    (engine.gold(plan) if plan else "", GOLD_SOFT), (reag, TEXT)]})
+        self.rt.set_rows(table)
+
+    def toggle_known(self, iid):
+        iid = int(iid)
+        known = set(self.settings.get("known", []))
+        known ^= {iid}
+        self.settings["known"] = sorted(known)
+        store.save_settings(self.settings)
+        self.compute()
+        self.fill_crafts()
+        self.fill_recipes()
+        self.show_detail(str(iid))
+
+    def export_csv(self):
+        path = filedialog.asksaveasfilename(defaultextension=".csv",
+                                            initialfile="forever_recipes.csv",
+                                            filetypes=[("CSV", "*.csv")])
+        if not path:
+            return
+        with open(path, "w", newline="", encoding="utf-8") as fh:
+            w = csv.writer(fh)
+            w.writerow(["item_id", "name", "profession", "required_skill", "required_is_estimate",
+                        "learned_from", "plan_item_id", "makes", "reagents", "new_in_forever"])
+            for r in self.recipes.get("recipes", []):
+                w.writerow([r["item_id"], r["name"], r["profession"], r.get("required_skill"),
+                            r.get("required_estimated", False), r.get("source"),
+                            r.get("plan_item_id") or "", r.get("qty", 1),
+                            "; ".join(f"{x[1]}x {x[2] if len(x) > 2 else x[0]} ({x[0]})"
+                                      for x in r["reagents"]),
+                            r.get("new_in_forever", False)])
+        messagebox.showinfo(APP, f"Saved {len(self.recipes.get('recipes', []))} recipes.")
+
+    # ================================================================== settings page
+    def _build_settings(self, parent):
+        page = tk.Frame(parent, bg=PANEL)
+        cols = tk.Frame(page, bg=PANEL)
+        cols.pack(fill="both", expand=True, padx=18, pady=14)
+        left = tk.Frame(cols, bg=PANEL)
+        left.pack(side="left", fill="both", expand=True, padx=(0, 24))
+        right = tk.Frame(cols, bg=PANEL)
+        right.pack(side="left", fill="both", expand=True)
+        s = self.settings
+
+        def label(parent, text, muted=False):
+            return tk.Label(parent, text=text, bg=PANEL, fg=MUTED if muted else TEXT,
+                            font=self.f.small if muted else self.f.body, anchor="w",
+                            justify="left", wraplength=520)
+
+        def field(parent, text, var, show=None, width=44):
+            row = tk.Frame(parent, bg=PANEL)
+            row.pack(fill="x", pady=3)
+            tk.Label(row, text=text, bg=PANEL, fg=MUTED, font=self.f.body, width=16,
+                     anchor="w").pack(side="left")
+            e = ttk.Entry(row, textvariable=var, width=width, show=show or "")
+            e.pack(side="left")
+            return row
+
+        # ---- left column
+        ui.Section(left, "Blizzard API", self.f).pack(fill="x", pady=(0, 6))
+        link = tk.Label(left, text="Create a free client at develop.battle.net  ↗", bg=PANEL,
+                        fg="#5aa9ff", font=self.f.body, cursor="hand2", anchor="w")
+        link.pack(fill="x")
+        link.bind("<Button-1>", lambda e: webbrowser.open("https://develop.battle.net/access/clients"))
+        self.v_id = tk.StringVar(value=s["client_id"])
+        self.v_secret = tk.StringVar(value=s["client_secret"])
+        field(left, "Client ID", self.v_id)
+        field(left, "Client secret", self.v_secret, show="•")
+
+        ui.Section(left, "Auction house", self.f, "US").pack(fill="x", pady=(18, 6))
+        row = tk.Frame(left, bg=PANEL)
+        row.pack(fill="x", pady=3)
+        tk.Label(row, text="House", bg=PANEL, fg=MUTED, font=self.f.body, width=16,
+                 anchor="w").pack(side="left")
+        self.v_house = ttk.Combobox(row, width=40, state="readonly")
+        self.v_house.pack(side="left")
+        if s.get("house_name"):
+            self.v_house.set(s["house_name"])
+        ui.Button(row, "Load houses", self.load_houses, self.f).pack(side="left", padx=8)
+        label(left, "Blizzard doesn't say which ruleset a house belongs to. To find your Horde "
+                    "PvP house, enter an item and the lowest price you see for it in game.",
+              muted=True).pack(fill="x", pady=(6, 4))
+        mrow = tk.Frame(left, bg=PANEL)
+        mrow.pack(fill="x", pady=3)
+        self.v_mitem = tk.StringVar(value="Thorium Bar")
+        self.v_mprice = tk.StringVar()
+        ttk.Entry(mrow, textvariable=self.v_mitem, width=20).pack(side="left")
+        ttk.Entry(mrow, textvariable=self.v_mprice, width=12).pack(side="left", padx=6)
+        tk.Label(mrow, text="e.g. 1g 20s", bg=PANEL, fg=DIM, font=self.f.small).pack(side="left")
+        ui.Button(mrow, "Find my house", self.find_house, self.f).pack(side="left", padx=8)
+
+        ui.Section(left, "Your character", self.f).pack(fill="x", pady=(18, 6))
+        self.v_skills = {}
+        for prof in store.PROFESSIONS:
+            r = tk.Frame(left, bg=PANEL)
+            r.pack(fill="x", pady=3)
+            tk.Label(r, text=f"{prof} skill", bg=PANEL, fg=MUTED, font=self.f.body, width=16,
+                     anchor="w").pack(side="left")
+            v = tk.StringVar(value="" if s["skills"].get(prof) is None else str(s["skills"][prof]))
+            ttk.Spinbox(r, from_=0, to=300, textvariable=v, width=8).pack(side="left")
+            self.v_skills[prof] = v
+        r = tk.Frame(left, bg=PANEL)
+        r.pack(fill="x", pady=(8, 3))
+        tk.Label(r, text="Price items at", bg=PANEL, fg=MUTED, font=self.f.body, width=16,
+                 anchor="w").pack(side="left")
+        self.v_field = tk.StringVar(value=s.get("price_field", "market"))
+        ttk.Radiobutton(r, text="Market value (cheapest 15%)", value="market",
+                        variable=self.v_field).pack(side="left")
+        ttk.Radiobutton(r, text="Lowest listing", value="min",
+                        variable=self.v_field).pack(side="left", padx=10)
+        r = tk.Frame(left, bg=PANEL)
+        r.pack(fill="x", pady=3)
+        tk.Label(r, text="Auto-refresh (min)", bg=PANEL, fg=MUTED, font=self.f.body, width=16,
+                 anchor="w").pack(side="left")
+        self.v_auto = tk.StringVar(value=str(s.get("auto_refresh_minutes", 0)))
+        ttk.Spinbox(r, from_=0, to=240, increment=15, textvariable=self.v_auto, width=8).pack(side="left")
+        tk.Label(r, text="0 = off", bg=PANEL, fg=DIM, font=self.f.small).pack(side="left", padx=8)
+
+        # ---- right column
+        ui.Section(right, "Vendor-bought reagents", self.f).pack(fill="x", pady=(0, 6))
+        label(right, "One item ID per line, name optional. These use Blizzard's vendor price "
+                     "when it's cheaper than the AH.", muted=True).pack(fill="x", pady=(0, 6))
+        self.v_vendor = tk.Text(right, width=40, height=6, bg=PANEL_2, fg=TEXT, insertbackground=TEXT,
+                                relief="flat", highlightthickness=1, highlightbackground=BORDER,
+                                font=self.f.body, padx=8, pady=6)
+        self.v_vendor.insert("1.0", "\n".join(f"{k} {v}" for k, v in s.get("vendor_items", {}).items()))
+        self.v_vendor.pack(fill="x")
+
+        ui.Section(right, "Updates", self.f, f"installed {updater.current_version()}").pack(
+            fill="x", pady=(18, 6))
+        label(right, "Your settings, recipes and price history live in your AppData folder, "
+                     "so updating never touches them.", muted=True).pack(fill="x", pady=(0, 6))
+        ui.Button(right, "Install update from file…", self.install_update_file, self.f).pack(
+            anchor="w", pady=(0, 10))
+        self.v_repo = tk.StringVar(value=s.get("update_repo", ""))
+        self.v_token = tk.StringVar(value=s.get("update_token", ""))
+        field(right, "GitHub repo", self.v_repo, width=34)
+        field(right, "Token (private)", self.v_token, show="•", width=34)
+        label(right, "Optional. With a repo set (owner/name), the app checks it at start-up "
+                     "and shows an Update button in the header when there's a newer VERSION.",
+              muted=True).pack(fill="x", pady=(4, 6))
+        ui.Button(right, "Check GitHub now", lambda: self.check_github(False), self.f).pack(anchor="w")
+
+        foot = tk.Frame(page, bg=PANEL)
+        foot.pack(fill="x", padx=18, pady=14)
+        ui.Button(foot, "Save settings", self.save_settings, self.f, accent=True).pack(side="left")
+        self.settings_msg = tk.Label(foot, text="", bg=PANEL, fg=GOOD, font=self.f.body)
+        self.settings_msg.pack(side="left", padx=12)
+        return page
+
+    def save_settings(self, quiet=False):
+        s = self.settings
+        s["client_id"] = self.v_id.get().strip()
+        s["client_secret"] = self.v_secret.get().strip()
+        for prof, v in self.v_skills.items():
+            t = v.get().strip()
+            s["skills"][prof] = int(t) if t.isdigit() else None
+        s["price_field"] = self.v_field.get()
+        s["auto_refresh_minutes"] = int(self.v_auto.get()) if self.v_auto.get().isdigit() else 0
+        vendor = {}
+        for line in self.v_vendor.get("1.0", "end").splitlines():
+            m = re.match(r"\s*(\d+)\s*(.*)", line)
+            if m:
+                vendor[m.group(1)] = m.group(2).strip()
+        s["vendor_items"] = vendor
+        s["update_repo"] = self.v_repo.get().strip()
+        s["update_token"] = self.v_token.get().strip()
+        name = self.v_house.get()
+        h = next((h for h in self.houses if self._house_label(h) == name), None)
+        if h:
+            s["house_id"], s["house_name"], s["faction"] = h["id"], name, h["faction"]
+        store.save_settings(s)
+        self.refresh_all()
+        if not quiet:
+            self.settings_msg.configure(text="Saved")
+            self.after(2500, lambda: self.settings_msg.configure(text=""))
+
+    @staticmethod
+    def _house_label(h):
+        return f"{h['name']} (#{h['id']}, {h['faction']} group {h['group']})"
+
+    # ================================================================== background work
+    def run(self, label, fn, done=None):
+        if self.busy:
+            return
+        self.busy = True
+        self.progress.configure(text=label)
+
+        def work():
+            try:
+                result = fn(lambda m: self.msgs.put(("progress", m)))
+                self.msgs.put(("done", (done, result)))
+            except Exception as e:  # show the message, keep the app alive
+                traceback.print_exc()
+                self.msgs.put(("error", str(e)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _poll(self):
+        try:
+            while True:
+                kind, payload = self.msgs.get_nowait()
+                if kind == "progress":
+                    self.progress.configure(text=payload)
+                    continue
+                self.busy = False
+                self.progress.configure(text="")
+                if kind == "error":
+                    messagebox.showerror(APP, payload)
+                else:
+                    done, result = payload
+                    if done:
+                        done(result)
+        except queue.Empty:
+            pass
+        self.after(150, self._poll)
+
+    def _auto_refresh(self):
+        mins = self.settings.get("auto_refresh_minutes") or 0
+        upd = self.prices.get("updated") or 0
+        if mins and not self.busy and self.settings.get("house_id") and time.time() - upd >= mins * 60:
+            self.update_prices()
+        self._header_text()
+        self.after(60_000, self._auto_refresh)
+
+    def update_prices(self):
+        self.save_settings(quiet=True)
+        if not self.recipes.get("recipes"):
+            if messagebox.askyesno(APP, "There's no recipe list yet. Download it first?"):
+                self.update_recipes(then_prices=True)
+            return
+
+        def done(p):
+            self.prices = p
+            self.refresh_all()
+        self.run("Updating prices…", lambda pr: store.update_prices(self.settings, pr), done)
+
+    def update_recipes(self, then_prices=False):
+        self.save_settings(quiet=True)
+
+        def done(db):
+            self.recipes = db
+            self.refresh_all()
+            if db.get("notes"):
+                messagebox.showinfo(APP, "Recipes updated. Notes:\n\n" + "\n".join(db["notes"][:15]))
+            if then_prices:
+                self.after(100, self.update_prices)
+        self.run("Updating recipes…", lambda pr: store.update_recipes(self.settings, pr), done)
+
+    def load_houses(self):
+        self.save_settings(quiet=True)
+
+        def done(res):
+            _, self.houses = res
+            self.v_house.configure(values=[self._house_label(h) for h in self.houses])
+            if not self.v_house.get():
+                horde = [h for h in self.houses if h["faction"] == "Horde"]
+                if horde:
+                    self.v_house.set(self._house_label(horde[0]))
+            self.progress.configure(text=f"{len(self.houses)} houses found. Pick yours, then Save.")
+        self.run("Loading houses…", lambda pr: store.client(self.settings).houses(), done)
+
+    def find_house(self):
+        self.save_settings(quiet=True)
+        price = parse_money(self.v_mprice.get())
+        item = self.v_mitem.get().strip()
+        item_id = int(item) if item.isdigit() else next(
+            (int(k) for k, v in self.recipes.get("items", {}).items()
+             if (v.get("name") or "").lower() == item.lower()), None)
+        if price is None or item_id is None:
+            messagebox.showwarning(APP, "Enter an item (name from the recipe list, or its ID) and a "
+                                        "price like 1g 20s. Update recipes first if names aren't found.")
+            return
+
+        def done(ranked):
+            best = ranked[0]
+            if best["lowest"] is None:
+                messagebox.showinfo(APP, "No house lists that item right now.")
+                return
+            self.houses = self.houses or [{k: h[k] for k in ("id", "name", "faction", "group")}
+                                          for h in ranked]
+            self.v_house.configure(values=[self._house_label(h) for h in self.houses])
+            self.v_house.set(self._house_label(best))
+            others = "\n".join(f"  {self._house_label(h)}: {engine.gold(h['lowest'])}"
+                               for h in ranked[1:5] if h["lowest"])
+            messagebox.showinfo(APP, f"Closest match: {self._house_label(best)}, lowest "
+                                     f"{engine.gold(best['lowest'])}.\n\nNext closest:\n{others}\n\n"
+                                     "Click Save settings to use it.")
+        self.run("Checking every house…",
+                 lambda pr: store.match_house(store.client(self.settings), item_id, price, pr), done)
+
+    # ================================================================== updates
+    def install_update_file(self):
+        path = filedialog.askopenfilename(title="Choose the new ForgeLedger.zip",
+                                          filetypes=[("ForgeLedger zip", "*.zip")])
+        if not path:
+            return
+        try:
+            data = Path(path).read_bytes()
+            new = updater.zip_version(data)
+            cur = updater.current_version()
+            if not updater.is_newer(new, cur) and not messagebox.askyesno(
+                    APP, f"That zip is version {new} and you have {cur}. Install it anyway?"):
+                return
+            updater.install_zip(data)
+        except Exception as e:
+            messagebox.showerror(APP, f"Update failed, nothing was changed:\n{e}")
+            return
+        self._restart(new)
+
+    def check_github(self, quiet=True):
+        repo = self.settings.get("update_repo") or (self.v_repo.get().strip() if not quiet else "")
+        if not repo:
+            if not quiet:
+                messagebox.showinfo(APP, "Enter your GitHub repo (owner/name) first.")
+            return
+        token = self.settings.get("update_token", "")
+
+        def work():
+            try:
+                v = updater.github_latest(repo, token)
+                self.after(0, lambda: self._github_result(v, quiet))
+            except Exception as e:
+                if not quiet:
+                    self.after(0, lambda: messagebox.showerror(APP, str(e)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _github_result(self, version, quiet):
+        if updater.is_newer(version):
+            self.remote_version = version
+            self.update_btn.configure(text=f"⬆  Update to {version}")
+            self.update_btn.pack(side="left", padx=4, before=self.house_chip)
+        elif not quiet:
+            messagebox.showinfo(APP, f"You're up to date ({updater.current_version()}).")
+
+    def install_github_update(self):
+        repo, token = self.settings.get("update_repo"), self.settings.get("update_token", "")
+
+        def fn(progress):
+            progress("Downloading update…")
+            data = updater.github_download(repo, token)
+            progress("Installing…")
+            updater.install_zip(data)
+            return updater.zip_version(data)
+        self.run("Updating ForgeLedger…", fn, self._restart)
+
+    def _restart(self, version):
+        messagebox.showinfo(APP, f"Updated to {version}. ForgeLedger will restart now.")
+        updater.restart()
+        self.destroy()
+
+    # ================================================================== refresh
+    def refresh_all(self):
+        self._header_text()
+        self.compute()
+        self.fill_crafts()
+        self.fill_recipes()
+        if not self.selected:
+            self.show_detail(None)
+
+
+if __name__ == "__main__":
+    App().mainloop()
