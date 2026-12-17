@@ -31,6 +31,7 @@ class BlizzardClient:
         self.api = f"https://{self.region}.api.blizzard.com"
         self.dynamic = f"dynamic-forever-{self.region}"
         self.static = f"static-forever-{self.region}"
+        self.profile = f"profile-forever-{self.region}"
         self._token = None
         self._token_expiry = 0.0
         # `opener(url, headers, data) -> (status, bytes)`; swapped out in tests.
@@ -151,6 +152,40 @@ class BlizzardClient:
                         progress(f"Blizzard recipes: {len(out)}")
         return out
 
+    # ---------------------------------------------------------------- characters
+    def character_professions(self, character: str):
+        """Professions, skill and known recipes of a Forever character.
+
+        Forever has no realms: characters are addressed as "name-surname" in the
+        profile-forever-{region} namespace. Returns
+        {profession_name: {"skill": int|None, "max": int|None, "known": [(recipe_id, name)]}}
+        """
+        slug = character_slug(character)
+        body = self.get(f"/profile/wow/character/{urllib.parse.quote(slug)}/professions",
+                        self.profile)
+        if body is None:
+            raise BlizzardError(f"Blizzard doesn't know a character called '{character}'. Use "
+                                "the full name with surname, e.g. Hamilcar-Valka. Characters "
+                                "can also take a while to appear after you first log out.")
+        out = {}
+        for entry in (body.get("primaries") or []) + (body.get("secondaries") or []):
+            name = (entry.get("profession") or {}).get("name")
+            if not name:
+                continue
+            skill = entry.get("skill_points")
+            mx = entry.get("max_skill_points")
+            known = []
+            for tier in entry.get("tiers") or []:
+                if skill is None or (tier.get("skill_points") or 0) > (skill or 0):
+                    skill = tier.get("skill_points", skill)
+                    mx = tier.get("max_skill_points", mx)
+                for r in tier.get("known_recipes") or []:
+                    known.append((r.get("id"), r.get("name")))
+            for r in entry.get("known_recipes") or []:
+                known.append((r.get("id"), r.get("name")))
+            out[name] = {"skill": skill, "max": mx, "known": known}
+        return out
+
     def item(self, item_id: int):
         it = self.get(f"/data/wow/item/{item_id}", self.static)
         if not it:
@@ -163,6 +198,12 @@ class BlizzardClient:
             "vendor_sell": it.get("sell_price"),
             "level": it.get("level"),
         }
+
+
+def character_slug(character: str) -> str:
+    """'Hamilcar Valka' / 'Hamilcar-Valka' -> 'hamilcar-valka'."""
+    parts = character.strip().replace("-", " ").split()
+    return "-".join(p.lower() for p in parts)
 
 
 def faction_from_name(name: str) -> str:

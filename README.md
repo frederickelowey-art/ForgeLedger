@@ -17,7 +17,10 @@ recipe pages for required skill levels and plan sources. It's free and doesn't n
    - Click **Load houses** and pick your house. Blizzard's API doesn't say which ruleset a house
      belongs to, so use **Find my house**: type an item (for example Thorium Bar) and the lowest
      price you see for it at the Horde auction house in game. Then click **Save settings**.
-   - Enter your Blacksmithing and Mining skill.
+   - Enter your character's name and surname (for example Hamilcar Valka) and click **Sync from
+     Blizzard**. This fills in your Blacksmithing and Mining skill and checks every recipe you
+     know. It syncs again on each price update. Your character can take a while to appear in
+     Blizzard's API after you log out, and you can still set skills and checkmarks by hand.
 5. Click **Update recipes**. This runs once and takes a few minutes, because it reads every
    recipe and item from Blizzard. Then click **Update prices**. Prices refresh roughly once an hour
    on Blizzard's side, and you can set the app to refresh on its own in Settings.

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import os
 import time
 from pathlib import Path
@@ -62,6 +63,8 @@ DEFAULT_SETTINGS = {
     "price_field": "market",
     "auto_refresh_minutes": 0,
     "update_repo": "frederickelowey-art/ForgeLedger",
+    "character": "",
+    "character_synced": None,
     "update_token": "",
     "vendor_items": {str(k): v for k, v in DEFAULT_VENDOR_ITEMS.items()},
 }
@@ -118,6 +121,7 @@ def update_recipes(settings, progress=print, bz=None, seemeta_opener=None) -> di
                 continue
             matched += 1
             r["recipe_id"] = o["recipe_id"]
+            r["recipe_name"] = o.get("name")
             r["qty"] = o["qty"] or 1
             names = {x[0]: (x[2] if len(x) > 2 else "") for x in r["reagents"]}
             off = sorted((rid, n) for rid, n in o["reagents"])
@@ -197,6 +201,55 @@ def update_prices(settings, progress=print, bz=None) -> dict:
     _save("prices.json", data)
     progress(f"Prices saved: {len(items)} items, {len(raw)} listings")
     return data
+
+
+def sync_character(settings, progress=print, bz=None) -> dict:
+    """Read skill levels and known recipes for the character in Settings from Blizzard.
+    Updates settings (skills, known) and returns a summary."""
+    character = (settings.get("character") or "").strip()
+    if not character:
+        raise RuntimeError("Enter your character as name-surname in Settings first.")
+    bz = bz or client(settings)
+    progress(f"Reading {character}'s professions from Blizzard…")
+    profs = bz.character_professions(character)
+    recipes = load_recipes().get("recipes", [])
+    by_recipe_id = {r.get("recipe_id"): r["item_id"] for r in recipes if r.get("recipe_id")}
+    by_name = {}
+    for r in recipes:
+        for n in (r.get("recipe_name"), r.get("name")):
+            if n:
+                by_name[n.lower()] = r["item_id"]
+                by_name[re.sub(r"^(smelt|plans:)\s+", "", n.lower())] = r["item_id"]
+
+    summary = {"skills": {}, "known": 0, "unmatched": [], "professions": sorted(profs)}
+    known = set(settings.get("known", []))
+    for prof in PROFESSIONS:
+        p = profs.get(prof)
+        if not p:
+            continue
+        if p["skill"] is not None:
+            settings["skills"][prof] = int(p["skill"])
+            summary["skills"][prof] = int(p["skill"])
+        if not p["known"]:
+            continue  # nothing listed: keep manual checkmarks rather than wiping them
+        mine = {r["item_id"] for r in recipes if r["profession"] == prof}
+        found = set()
+        for rid, name in p["known"]:
+            item = by_recipe_id.get(rid)
+            if item is None and name:
+                low = name.lower()
+                item = by_name.get(low) or by_name.get(re.sub(r"^(smelt|plans:)\s+", "", low))
+            if item is None:
+                summary["unmatched"].append(name or str(rid))
+            else:
+                found.add(item)
+        known = (known - mine) | found
+        summary["known"] += len(found)
+    settings["known"] = sorted(known)
+    settings["character_synced"] = time.time()
+    save_settings(settings)
+    progress(f"Synced {summary['known']} known recipes")
+    return summary
 
 
 def match_house(bz, item_id: int, seen_price_copper: int, progress=print):

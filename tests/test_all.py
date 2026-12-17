@@ -60,6 +60,18 @@ def fake_blizzard(url, headers, data):
         "/data/wow/profession/186": {"skill_tiers": [{"id": 2, "name": "Mining"}]},
         "/data/wow/profession/186/skill-tier/2": {"categories": [{"name": "Smelting", "recipes": [{"id": 950}, {"id": 951}]}]},
     }
+    if path == "/profile/wow/character/hamilcar-valka/professions":
+        assert "namespace=profile-forever-us" in url
+        return 200, json.dumps({"primaries": [
+            {"profession": {"name": "Mining", "id": 186},
+             "tiers": [{"skill_points": 300, "max_skill_points": 300,
+                        "known_recipes": [{"id": 950, "name": "Smelt Thorium"},
+                                          {"id": 951, "name": "Smelt Copper"}]}]},
+            {"profession": {"name": "Blacksmithing", "id": 164},
+             "tiers": [{"skill_points": 262, "max_skill_points": 300,
+                        "known_recipes": [{"id": 900, "name": "Thorium Armor"},
+                                          {"id": 99999, "name": "Some Unknown Plan"}]}]}],
+            "secondaries": [{"profession": {"name": "Cooking"}}]}).encode()
     m = re.match(r"/data/wow/recipe/(\d+)$", path)
     if m:
         body = RECIPES.get(int(m.group(1)))
@@ -144,6 +156,14 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual((owned_armor["startup"], owned_armor["plan_owned"]), (0, True))
         boots = next(r for r in rows if r["recipe"]["item_id"] == 250620)
         self.assertEqual((boots["startup"], boots["plan_on_ah"]), (0, False))
+
+        settings["known"] = [6217]
+        settings["character"] = "Hamilcar Valka"
+        summary = store.sync_character(settings, progress=lambda m: None, bz=bz)
+        self.assertEqual(summary["skills"], {"Blacksmithing": 262, "Mining": 300})
+        self.assertEqual(set(settings["known"]), {12359, 2840, 12405})  # synced list replaces marks
+        self.assertEqual(summary["unmatched"], ["Some Unknown Plan"])
+        self.assertEqual(store.load_settings()["skills"]["Blacksmithing"], 262)
 
         known_rows = engine.evaluate(db["recipes"], {int(k): v for k, v in prices["items"].items()},
                                      vendor, skills=settings["skills"], known={12359, 2840},

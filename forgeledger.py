@@ -560,6 +560,17 @@ class App(tk.Tk):
         ui.Button(mrow, "Find my house", self.find_house, self.f).pack(side="left", padx=8)
 
         ui.Section(left, "Your character", self.f).pack(fill="x", pady=(18, 6))
+        crow = tk.Frame(left, bg=PANEL)
+        crow.pack(fill="x", pady=3)
+        tk.Label(crow, text="Character", bg=PANEL, fg=MUTED, font=self.f.body, width=16,
+                 anchor="w").pack(side="left")
+        self.v_char = tk.StringVar(value=s.get("character", ""))
+        ttk.Entry(crow, textvariable=self.v_char, width=24).pack(side="left")
+        ui.Button(crow, "Sync from Blizzard", self.sync_character, self.f, accent=True).pack(
+            side="left", padx=8)
+        self.sync_lbl = label(left, "", muted=True)
+        self.sync_lbl.pack(fill="x", pady=(2, 6))
+        self._sync_text()
         self.v_skills = {}
         for prof in store.PROFESSIONS:
             r = tk.Frame(left, bg=PANEL)
@@ -634,6 +645,7 @@ class App(tk.Tk):
                 vendor[m.group(1)] = m.group(2).strip()
         s["vendor_items"] = vendor
         s["update_repo"] = self.v_repo.get().strip()
+        s["character"] = self.v_char.get().strip()
         s["update_token"] = self.v_token.get().strip()
         name = self.v_house.get()
         h = next((h for h in self.houses if self._house_label(h) == name), None)
@@ -692,8 +704,55 @@ class App(tk.Tk):
         self._header_text()
         self.after(60_000, self._auto_refresh)
 
-    def update_prices(self):
+    def _sync_text(self):
+        when = self.settings.get("character_synced")
+        txt = ("Name and surname as shown in game, e.g. Hamilcar Valka. Sync reads your "
+               "Blacksmithing and Mining skill and every recipe you know. It also runs on "
+               "each price update.")
+        if when:
+            txt = f"Last synced {ago(when)}. " + txt
+        self.sync_lbl.configure(text=txt)
+
+    def sync_character(self, quiet=False, then=None):
         self.save_settings(quiet=True)
+        if not self.settings.get("character"):
+            if not quiet:
+                messagebox.showinfo(APP, "Enter your character's name and surname first.")
+            return
+
+        def done(summary):
+            for prof, v in self.v_skills.items():
+                sk = self.settings["skills"].get(prof)
+                v.set("" if sk is None else str(sk))
+            self._sync_text()
+            self.refresh_all()
+            if not quiet:
+                skills = ", ".join(f"{k} {v}" for k, v in summary["skills"].items()) or "none found"
+                msg = f"Skills: {skills}\nKnown recipes found: {summary['known']}"
+                if not summary["skills"]:
+                    msg += ("\n\nBlizzard returned no Blacksmithing or Mining for this character "
+                            f"(it listed: {', '.join(summary['professions']) or 'nothing'}).")
+                if summary["unmatched"]:
+                    msg += (f"\n\n{len(summary['unmatched'])} recipes didn't match the recipe list "
+                            "(try Update recipes): " + ", ".join(summary["unmatched"][:8]))
+                messagebox.showinfo(APP, msg)
+            if then:
+                self.after(50, then)
+
+        def fn(progress):
+            try:
+                return store.sync_character(self.settings, progress)
+            except Exception:
+                if quiet:  # a failed background sync shouldn't block price updates
+                    return {"skills": {}, "known": 0, "unmatched": [], "professions": []}
+                raise
+        self.run("Syncing character…", fn, done)
+
+    def update_prices(self, synced=False):
+        self.save_settings(quiet=True)
+        if not synced and self.settings.get("character") and self.recipes.get("recipes"):
+            self.sync_character(quiet=True, then=lambda: self.update_prices(synced=True))
+            return
         if not self.recipes.get("recipes"):
             if messagebox.askyesno(APP, "There's no recipe list yet. Download it first?"):
                 self.update_recipes(then_prices=True)
