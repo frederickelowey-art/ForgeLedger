@@ -42,6 +42,17 @@ that context.
   recursive, so a reagent's cost is the lowest of AH price, vendor price or crafting it yourself.
   Sales are detected by diffing hourly snapshots: a listing that vanished counts as sold only
   if it couldn't have expired (judged by time-left bucket) and nothing cheaper is still listed.
+- `fl/zephras.py`: craft (cast) times from zephras.com, which reads the Forever game files
+  (Blizzard's API and SeeMeta have none). Two profession pages give trainer recipes; plan
+  recipes need one item page each ("Created by" table). Cached per recipe in recipes.json
+  (`cast`, `cast_checked`); robots.txt allows it. Credit "Craft times: Zephras" on the Plan page.
+- Time planning (`engine.TimePlanner`, `plan_window`): per craft, every buy-or-craft choice for
+  its reagents (e.g. smelt your own bars) as Pareto options of (cost, seconds); seconds = cast
+  times + posting time per auction (stacks once per 20). Each window (15/30/45/60 min) is filled
+  greedily along each recipe's upper hull of (seconds, profit), capped by demand: sold/day ×
+  your share × days to sell (Settings). When demand caps a craft, the slower but cheaper option
+  (smelting) wins; the owner asked for exactly that. Liquidity: Profit/day = profit × sold/day ×
+  share; "Sells in" = 24 h / sold per day; "Quick sale" = ≤6 h and ≥60% of listings sell.
 - `fl/store.py`: settings and data files in `%APPDATA%\ForgeLedger` (`settings.json`,
   `recipes.json`, `prices.json`, `snapshot.json`, `umbral.json`, `collector.log`). There's a
   lock file so the app and the collector never update at the same time.

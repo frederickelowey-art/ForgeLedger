@@ -1,0 +1,99 @@
+"""Craft times (cast times) for WoW Forever recipes, from Zephras (zephras.com).
+
+Zephras reads the Forever client's game files. Blizzard's API has no cast times, and SeeMeta
+doesn't list them. Zephras's robots.txt allows every public page; this reads two profession
+pages and, for recipes learned from plans (whose cast time isn't on those pages), the crafted
+item's page, whose "Created by" table names the recipe and its cast time. Results are cached in
+recipes.json, so each item is read once.
+
+Parsed by the text the game uses ("3 sec cast", "1 min cast") and Zephras's record links
+(/forever/enUS/spell/ID/, /forever/enUS/item/ID/), not by CSS class names.
+"""
+from __future__ import annotations
+
+import re
+import time
+import urllib.error
+import urllib.request
+
+BASE = "https://zephras.com/forever/enUS"
+HOME = "https://zephras.com/forever/enUS/"
+CREDIT = "Craft times: Zephras"
+PROFESSIONS = {"Blacksmithing": 164, "Mining": 186}
+USER_AGENT = "ForgeLedger (personal WoW Forever crafting tool)"
+PAUSE = 0.4  # seconds between item pages, to be gentle
+
+ROW_RE = re.compile(r"<tr[^>]*>(.*?)</tr>", re.S)
+CELL_RE = re.compile(r"<td[^>]*>(.*?)</td>", re.S)
+SPELL_RE = re.compile(r'href="/forever/enUS/spell/(\d+)/"')
+ITEM_RE = re.compile(r'href="/forever/enUS/item/(\d+)/"')
+CAST_RE = re.compile(r">\s*(\d+(?:\.\d+)?)\s+(sec|min)\s+cast\s*<")
+
+
+class ZephrasError(Exception):
+    pass
+
+
+class NotFound(ZephrasError):
+    """Zephras has no page for it (e.g. an item not in the readable game files)."""
+
+
+def _http(url: str) -> str:
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as res:
+            return res.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        kind = NotFound if e.code == 404 else ZephrasError
+        raise kind(f"Zephras returned {e.code} for {url.split('/enUS')[-1]}") from None
+    except urllib.error.URLError as e:
+        raise ZephrasError(f"Couldn't reach Zephras: {e.reason}") from None
+
+
+def cast_seconds(html: str):
+    m = CAST_RE.search(html)
+    if not m:
+        return None
+    return float(m.group(1)) * (60 if m.group(2) == "min" else 1)
+
+
+def parse_profession(html: str) -> dict[int, float]:
+    """{crafted item id: cast seconds} for recipe rows that show their spell (trainer recipes)."""
+    out = {}
+    for row in ROW_RE.finditer(html):
+        cells = CELL_RE.findall(row.group(1))
+        if len(cells) < 2 or not SPELL_RE.search(cells[0]):
+            continue
+        item = ITEM_RE.search(cells[1])
+        secs = cast_seconds(cells[0])
+        if item and secs is not None:
+            out.setdefault(int(item.group(1)), secs)
+    return out
+
+
+def parse_item(html: str):
+    """Cast time of the recipe in an item page's "Created by" table, or None."""
+    i = html.find("Created by")
+    while i != -1:
+        secs = cast_seconds(html[i:i + 20000])
+        if secs is not None:
+            return secs
+        i = html.find("Created by", i + 10)
+    return None
+
+
+class ZephrasClient:
+    def __init__(self, opener=None, pause=PAUSE):
+        self._get = opener or _http
+        self.pause = pause
+
+    def profession(self, name: str) -> dict[int, float]:
+        return parse_profession(self._get(f"{BASE}/profession/{PROFESSIONS[name]}/"))
+
+    def item_cast(self, item_id: int):
+        if self.pause:
+            time.sleep(self.pause)
+        try:
+            return parse_item(self._get(f"{BASE}/item/{item_id}/"))
+        except NotFound:
+            return None

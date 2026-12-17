@@ -8,7 +8,7 @@ import os
 import time
 from pathlib import Path
 
-from . import engine, seemeta, umbral
+from . import engine, seemeta, umbral, zephras
 from .blizzard import BlizzardClient
 
 PROFESSIONS = {"Blacksmithing": 164, "Mining": 186}
@@ -63,6 +63,9 @@ DEFAULT_SETTINGS = {
     "known": [],
     "price_field": "recent",
     "listing_hours": 24,
+    "post_seconds": 5,   # your time to post one auction (stacks once per ~20 units)
+    "sales_share": 0.5,  # share of an item's daily sales you expect to win
+    "sell_days": 2,      # how long you'll wait for a batch to sell
     "auto_refresh_minutes": 0,
     "update_repo": "frederickelowey-art/ForgeLedger",
     "character": "",
@@ -167,10 +170,62 @@ def update_recipes(settings, progress=print, bz=None, seemeta_opener=None) -> di
                 else:
                     x.append(ri["name"])
 
+    old_casts = {r["item_id"]: (r.get("cast"), r.get("cast_checked"))
+                 for r in load_recipes().get("recipes", [])}
+    for r in recipes:  # keep craft times already read; update_cast_times fills the rest
+        cast, checked = old_casts.get(r["item_id"], (None, None))
+        if cast is not None or checked:
+            r["cast"], r["cast_checked"] = cast, checked
     db = {"updated": time.time(), "recipes": recipes, "items": items, "notes": notes}
     _save("recipes.json", db)
     progress(f"Saved {len(recipes)} recipes")
     return db
+
+
+CAST_RETRY = 7 * 86400  # look again for a craft time Zephras didn't have, after a week
+
+
+def casts_missing(db: dict | None = None, now: float | None = None) -> list[dict]:
+    """Recipes with no craft time yet that are due a look."""
+    db = db or load_recipes()
+    now = now or time.time()
+    return [r for r in db.get("recipes", []) if r.get("cast") is None
+            and now - (r.get("cast_checked") or 0) >= CAST_RETRY]
+
+
+def update_cast_times(progress=print, client=None) -> int:
+    """Read missing craft times from Zephras: the profession pages first (trainer recipes),
+    then one item page per remaining recipe. Saves as it goes. Returns how many were found."""
+    db = load_recipes()
+    todo = casts_missing(db)
+    if not todo:
+        return 0
+    zc = client or zephras.ZephrasClient()
+    found = 0
+    progress("Reading craft times from Zephras…")
+    table = {}
+    for prof in sorted({r["profession"] for r in todo} & set(zephras.PROFESSIONS)):
+        table.update(zc.profession(prof))
+    for r in todo:
+        if r["item_id"] in table:
+            r["cast"], r["cast_checked"] = table[r["item_id"]], time.time()
+            found += 1
+    _save("recipes.json", db)
+    rest = [r for r in todo if r.get("cast") is None]
+    for n, r in enumerate(rest, 1):
+        try:
+            r["cast"] = zc.item_cast(r["item_id"])
+        except zephras.ZephrasError as e:
+            progress(f"Craft times paused: {e}")
+            break
+        r["cast_checked"] = time.time()
+        found += r["cast"] is not None
+        if n % 20 == 0 or n == len(rest):
+            _save("recipes.json", db)
+            progress(f"Craft times {n}/{len(rest)}…")
+    _save("recipes.json", db)
+    progress(f"Craft times: {found} found, {len(casts_missing(db))} still missing")
+    return found
 
 
 # ------------------------------------------------------------------ prices

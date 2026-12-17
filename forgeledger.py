@@ -21,10 +21,15 @@ import sys
 
 from fl import engine, shortcut, store, ui, updater
 from fl import umbral as umbral_mod
+from fl import zephras as zephras_mod
 from fl.ui import (BAD, BG, BORDER, DIM, GOLD, GOLD_SOFT, GOOD, MUTED, PANEL, PANEL_2, QUALITY,
                    TEXT, TITLE)
 
 APP = "ForgeLedger"
+QUICK_HOURS = 6    # "Quick sale": the next sale at market price comes within this many hours
+QUICK_RATE = 0.6   # ...and at least this share of listings sell (TSM)
+PLAN_STEPS = 8     # crafts listed per time window on the Plan page
+DETAIL_WRAP = 296  # text width in the detail panel, leaving room for its scrollbar
 UPDATE_CHECK_MINUTES = 10  # GitHub allows 60 unauthenticated checks an hour; this uses 6
 
 
@@ -97,6 +102,7 @@ class App(tk.Tk):
         self.prices = store.load_prices()
         self.umbral = store.load_umbral()
         self.rows, self.row_by_id, self.houses = [], {}, []
+        self.caps, self.plans, self.casts_known = {}, {}, 0
         self.msgs: queue.Queue = queue.Queue()
         self.busy = False
         self.sort = {"crafts": ("profit", True), "recipes": ("req", False)}
@@ -117,10 +123,12 @@ class App(tk.Tk):
 
         self.pages = {}
         self.pages["crafts"] = self._build_crafts(self.center)
+        self.pages["plan"] = self._build_plan(self.center)
         self.pages["recipes"] = self._build_recipes(self.center)
         self.pages["settings"] = self._build_settings(self.center)
         self.nav_buttons = {
             "crafts": ui.NavButton(self.nav, "⚒", "Crafts", self.f, lambda: self.show("crafts")),
+            "plan": ui.NavButton(self.nav, "⏱", "Plan", self.f, lambda: self.show("plan")),
             "recipes": ui.NavButton(self.nav, "☰", "Recipes", self.f, lambda: self.show("recipes")),
             "settings": ui.NavButton(self.nav, "⚙", "Settings", self.f, lambda: self.show("settings")),
         }
@@ -134,6 +142,7 @@ class App(tk.Tk):
         self.after(1500, self._periodic_update_check)
         self.after(2500, self._offer_shortcut)
         self.after(3500, self._umbral_if_due)
+        self.after(8000, self._casts_if_due)
 
     # ================================================================== icon & shortcut
     def _set_icon(self):
@@ -262,6 +271,7 @@ class App(tk.Tk):
         self.v_skill = tk.BooleanVar(value=True)
         self.v_profit = tk.BooleanVar(value=False)
         self.v_selling = tk.BooleanVar(value=False)
+        self.v_quick = tk.BooleanVar(value=False)
         self.v_search = tk.StringVar()
         ttk.Entry(bar, textvariable=self.v_search, width=22).pack(side="right")
         tk.Label(bar, text="🔍", bg=PANEL, fg=MUTED, font=self.f.body).pack(side="right", padx=4)
@@ -272,7 +282,9 @@ class App(tk.Tk):
                 ("Known recipes", ui.CHIP["known"], self.v_known, self._known_toggled),
                 ("At my skill", ui.CHIP["skill"], self.v_skill, self.fill_crafts),
                 ("Profitable", ui.CHIP["profit"], self.v_profit, self.fill_crafts),
-                ("Selling", ui.CHIP["selling"], self.v_selling, self.fill_crafts)):
+                ("Selling", ui.CHIP["selling"], self.v_selling, self.fill_crafts),
+                ("Quick sale", ui.CHIP["profit"],
+                 self.v_quick, self.fill_crafts)):
             ui.Chip(bar, text, color, var, self.f, cmd).pack(side="left", padx=(0, 6))
 
         tiles = tk.Frame(page, bg=PANEL)
@@ -286,10 +298,11 @@ class App(tk.Tk):
             tiles.columnconfigure(i, weight=1)
 
         cols = [("rank", "#", 34, "e", False), ("item", "Item", 160, "w", True),
-                ("req", "Req.", 58, "e", False), ("cost", "Craft cost", 98, "e", False),
-                ("sell", "Sells for", 98, "e", False), ("profit", "Profit", 98, "e", False),
-                ("sold", "Sold/day", 74, "e", False), ("avgsold", "Avg sold", 98, "e", False),
-                ("startup", "Plan", 98, "e", False), ("listed", "Listed", 58, "e", False)]
+                ("req", "Req.", 52, "e", False), ("cost", "Craft cost", 86, "e", False),
+                ("sell", "Sells for", 86, "e", False), ("profit", "Profit", 86, "e", False),
+                ("gph", "Gold/hr", 80, "e", False), ("pday", "Profit/day", 86, "e", False),
+                ("sold", "Sold/day", 70, "e", False), ("sellsin", "Sells in", 62, "e", False),
+                ("startup", "Plan", 86, "e", False), ("listed", "Listed", 54, "e", False)]
         self.ct = ui.Table(page, cols, self.f, on_select=self.show_detail,
                            on_sort=lambda k: self._sort_by("crafts", k, self.fill_crafts))
         credit = tk.Label(page, text=f"7-day history and TSM sales: {umbral_mod.CREDIT}  ↗",
@@ -346,6 +359,50 @@ class App(tk.Tk):
                                     vendor_sell=vendor_sell, sale_rates=sale_rates,
                                     listing_hours=int(self.settings.get("listing_hours", 24)))
         self.row_by_id = {str(r["recipe"]["item_id"]): r for r in self.rows}
+        self._compute_time(recs, prices, vendor, known, skills)
+
+    def _compute_time(self, recs, prices, vendor, known, skills):
+        """Crafting-time options per craft, gold/hour, and the 15/30/45/60-minute plans."""
+        field = self.settings.get("price_field", "recent")
+
+        def buy_price(iid):
+            p = prices.get(iid)
+            opts = [x for x in ((p.get(field) or p["market"]) if p else None,
+                                vendor.get(iid)) if x]
+            return min(opts) if opts else None
+
+        def can_craft(rec):
+            if known is not None:
+                return rec["item_id"] in known
+            return engine.can_learn(rec, skills.get(rec["profession"]))
+
+        def stackable(iid):
+            p = prices.get(iid)
+            return bool(p and p["qty"] > p["listings"])
+
+        casts = {r["item_id"]: r.get("cast") for r in recs if r.get("cast") is not None}
+        planner = engine.TimePlanner({r["item_id"]: r for r in recs}, buy_price, can_craft, casts)
+        engine.attach_time_options(self.rows, planner,
+                                   float(self.settings.get("post_seconds", 5)), stackable)
+        share = float(self.settings.get("sales_share", 0.5))
+        days = float(self.settings.get("sell_days", 2))
+        self.caps = {r["recipe"]["item_id"]: engine.demand_cap(self._per_day(r), share, days)
+                     for r in self.rows}
+        pool = [r for r in self.rows if r["craftable"] and r["options"]]
+        self.plans = {m: engine.plan_window(pool, m, self.caps) for m in engine.WINDOWS}
+        self.casts_known = len(casts)
+
+    def _option_text(self, o, rec):
+        """What one buy-or-craft option means, in words."""
+        made = [(i, n) for i, n in o["crafts"].items() if int(i) != rec["item_id"]]
+        if not made:
+            return "buy all reagents"
+        parts = []
+        for iid, casts in made:
+            sub = next((r for r in self.recipes.get("recipes", []) if r["item_id"] == iid), None)
+            qty = (sub or {}).get("qty", 1) or 1
+            parts.append(f"{casts * qty:g} {self.item_name(iid)}")
+        return "make your own " + ", ".join(parts)
 
     def _known_toggled(self):
         self.settings["use_known_recipes"] = self.v_known.get()
@@ -383,6 +440,28 @@ class App(tk.Tk):
         if self.track_hours >= 12:
             return d["per_day"] if d and d["per_day"] is not None else 0.0
         return None
+
+    def _quick(self, r):
+        """Sells within QUICK_HOURS at market price, on at least QUICK_RATE of listings."""
+        h = engine.hours_to_sell(self._per_day(r))
+        rate = r.get("sale_rate")
+        return (h is not None and h <= QUICK_HOURS and rate is not None and rate >= QUICK_RATE
+                and (r["profit"] or 0) > 0)
+
+    def _profit_day(self, r):
+        """Profit per craft x the sales you can expect a day (sold/day x your share): margin
+        weighted by liquidity."""
+        pd = self._per_day(r)
+        if r["profit"] is None or pd is None:
+            return None
+        return r["profit"] * pd * float(self.settings.get("sales_share", 0.5))
+
+    def _sells_in_cell(self, r):
+        h = engine.hours_to_sell(self._per_day(r))
+        if h is None:
+            return ("—", DIM)
+        text = (f"{h * 60:.0f} m" if h < 1 else f"{h:.0f} h" if h < 48 else f"{h / 24:.0f} d")
+        return (text, GOOD if h <= QUICK_HOURS else TEXT if h <= 48 else BAD)
 
     def _avg_sold(self, r):
         d, t = self._d(r), self._t(r)
@@ -425,6 +504,8 @@ class App(tk.Tk):
                 continue
             if self.v_selling.get() and not (self._per_day(r) or 0) > 0:
                 continue
+            if self.v_quick.get() and not self._quick(r):
+                continue
             shown.append(r)
 
         key, desc = self.sort["crafts"]
@@ -433,7 +514,11 @@ class App(tk.Tk):
                 "sell": lambda r: r["sell_unit"], "profit": lambda r: r["profit"],
                 "margin": lambda r: r["margin"], "startup": lambda r: r["startup"] or None,
                 "breakeven": lambda r: r["breakeven"], "listed": lambda r: r["listed"],
-                "sold": lambda r: self._per_day(r), "avgsold": lambda r: self._avg_sold(r)}[key]
+                "sold": lambda r: self._per_day(r), "avgsold": lambda r: self._avg_sold(r),
+                "gph": lambda r: r.get("gph"), "pday": lambda r: self._profit_day(r),
+                # negative, so "high to low" lists the fastest sellers first
+                "sellsin": lambda r: (-engine.hours_to_sell(self._per_day(r))
+                                      if engine.hours_to_sell(self._per_day(r)) else None)}[key]
         self.ct.set_sort(key, desc)
 
         table = []
@@ -455,9 +540,13 @@ class App(tk.Tk):
                     (engine.gold_short(r["cost"]), TEXT if r["cost"] is not None else DIM),
                     (engine.gold_short(r["sell_unit"]), TEXT if r["sell_unit"] is not None else DIM),
                     (engine.gold_short(r["profit"]), money_color(r["profit"])),
+                    (engine.gold_short(r["gph"]) if r.get("gph") is not None else
+                     ("no time" if r["profit"] is not None else "—"),
+                     money_color(r.get("gph")) if r.get("gph") is not None else DIM),
+                    (engine.gold_short(self._profit_day(r)) if self._profit_day(r) is not None
+                     else "—", money_color(self._profit_day(r)) if self._profit_day(r) else DIM),
                     self._sold_cell(r),
-                    (engine.gold_short(self._avg_sold(r)) if self._avg_sold(r) else "—",
-                     TEXT if self._avg_sold(r) else DIM),
+                    self._sells_in_cell(r),
                     (startup_text(r), GOLD_SOFT if r["startup"] else DIM),
                     (str(r["listed"]), TEXT if r["listed"] else DIM)]})
         self.ct.set_rows(table)
@@ -481,28 +570,104 @@ class App(tk.Tk):
         if self.selected:
             self.show_detail(self.selected)
 
+    # ================================================================== plan page
+    def _build_plan(self, parent):
+        page = tk.Frame(parent, bg=PANEL)
+        head = tk.Frame(page, bg=PANEL)
+        head.pack(fill="x", padx=16, pady=(14, 4))
+        tk.Label(head, text="Best use of your crafting time", bg=PANEL, fg=TITLE,
+                 font=self.f.title, anchor="w").pack(fill="x")
+        self.plan_note = tk.Label(head, text="", bg=PANEL, fg=DIM, font=self.f.small, anchor="w",
+                                  justify="left", wraplength=900)
+        self.plan_note.pack(fill="x", pady=(2, 0))
+        grid = tk.Frame(page, bg=PANEL)
+        grid.pack(fill="both", expand=True, padx=12, pady=8)
+        self.plan_cols = {}
+        for i, m in enumerate(engine.WINDOWS):
+            col = tk.Frame(grid, bg=PANEL_2, highlightthickness=1, highlightbackground=BORDER)
+            col.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 8, 0))
+            grid.columnconfigure(i, weight=1, uniform="plan")
+            self.plan_cols[m] = col
+        grid.rowconfigure(0, weight=1)
+        credit = tk.Label(page, text=f"{zephras_mod.CREDIT}  ↗", bg=PANEL, fg=DIM,
+                          font=self.f.small, cursor="hand2")
+        credit.pack(side="bottom", anchor="e", padx=14, pady=(0, 8))
+        credit.bind("<Button-1>", lambda e: webbrowser.open(zephras_mod.HOME))
+        return page
+
+    def fill_plan(self):
+        share = float(self.settings.get("sales_share", 0.5))
+        days = float(self.settings.get("sell_days", 2))
+        total = len(self.recipes.get("recipes", []))
+        note = (f"Crafts you can make, each capped at what the market buys: sold/day × your "
+                f"{share:.0%} share × {days:g} days to sell. For each, the plan picks whether to "
+                f"buy reagents or craft them yourself (e.g. smelt bars), whichever makes more in "
+                f"the time. Time = cast times + {float(self.settings.get('post_seconds', 5)):g} s "
+                f"posting per auction. Cast times known for {self.casts_known} of {total} "
+                f"recipes. Change the assumptions in Settings.")
+        self.plan_note.configure(text=note)
+        for m, col in self.plan_cols.items():
+            for w in col.winfo_children():
+                w.destroy()
+            plan = self.plans.get(m) or {"gold": 0, "secs": 0, "steps": []}
+            ui.Section(col, f"{m} minutes", self.f,
+                       f"{plan['secs'] / 60:.0f} min used" if plan["steps"] else "",
+                       bg=PANEL_2).pack(fill="x", padx=10, pady=(10, 4))
+            tk.Label(col, text=engine.gold_short(plan["gold"]) if plan["steps"] else "—",
+                     bg=PANEL_2, fg=GOOD if plan["gold"] > 0 else DIM, font=self.f.title,
+                     anchor="w").pack(fill="x", padx=12)
+            tk.Label(col, text="expected profit", bg=PANEL_2, fg=DIM, font=self.f.small,
+                     anchor="w").pack(fill="x", padx=12, pady=(0, 8))
+            shown, rest = plan["steps"][:PLAN_STEPS], plan["steps"][PLAN_STEPS:]
+            for s in shown:
+                r, o = s["row"], s["option"]
+                rec = r["recipe"]
+                box = tk.Frame(col, bg=PANEL_2, cursor="hand2")
+                box.pack(fill="x", padx=10, pady=(0, 8))
+                name = tk.Label(box, text=f"{s['n']}× {rec['name']}", bg=PANEL_2,
+                                fg=self.quality_color(rec["item_id"]), font=self.f.body,
+                                anchor="w", justify="left", wraplength=220)
+                name.pack(fill="x")
+                info = tk.Label(box, text=f"{engine.gold_short(s['n'] * o['profit'])} · "
+                                          f"{s['n'] * o['secs'] / 60:.1f} min · "
+                                          f"{self._option_text(o, rec)}",
+                                bg=PANEL_2, fg=MUTED, font=self.f.small, anchor="w",
+                                justify="left", wraplength=220)
+                info.pack(fill="x")
+                for w in (box, name, info):
+                    w.bind("<Button-1>", lambda e, i=str(rec["item_id"]): self.show_detail(i))
+            if rest:
+                extra = sum(s["n"] * s["option"]["profit"] for s in rest)
+                tk.Label(col, text=f"+ {len(rest)} more crafts · {engine.gold_short(extra)}",
+                         bg=PANEL_2, fg=DIM, font=self.f.small, anchor="w").pack(
+                    fill="x", padx=12)
+            if not plan["steps"]:
+                tk.Label(col, text="Nothing profitable with a known cast time and sales data.",
+                         bg=PANEL_2, fg=DIM, font=self.f.small, anchor="w", justify="left",
+                         wraplength=220).pack(fill="x", padx=12)
+
     # ================================================================== detail panel
     def show_detail(self, iid):
         self.selected = iid
         for w in self.detail.winfo_children():
             w.destroy()
         r = self.row_by_id.get(str(iid))
-        d = self.detail
         if not r:
-            tk.Label(d, text="Select a craft to see its\ncost breakdown", bg=PANEL, fg=MUTED,
-                     font=self.f.body, justify="center").pack(expand=True)
+            tk.Label(self.detail, text="Select a craft to see its\ncost breakdown", bg=PANEL,
+                     fg=MUTED, font=self.f.body, justify="center").pack(expand=True)
             return
+        d = self._scrolling(self.detail)
         rec = r["recipe"]
         top = tk.Frame(d, bg=PANEL)
         top.pack(fill="x", padx=14, pady=(14, 4))
         tk.Label(top, text=rec["name"], bg=PANEL, fg=self.quality_color(rec["item_id"]),
-                 font=self.f.title, anchor="w", wraplength=320, justify="left").pack(fill="x")
+                 font=self.f.title, anchor="w", wraplength=DETAIL_WRAP, justify="left").pack(fill="x")
         sub = f"{rec['profession']}  ·  Requires {req_text(rec)}"
         if rec.get("required_estimated"):
             sub += " (trainer, est.)"
         tk.Label(top, text=sub, bg=PANEL, fg=MUTED, font=self.f.body, anchor="w").pack(fill="x")
         tk.Label(top, text=rec.get("source") or "", bg=PANEL, fg=DIM, font=self.f.small,
-                 anchor="w", wraplength=320, justify="left").pack(fill="x", pady=(2, 0))
+                 anchor="w", wraplength=DETAIL_WRAP, justify="left").pack(fill="x", pady=(2, 0))
 
         grid = tk.Frame(d, bg=PANEL)
         grid.pack(fill="x", padx=14, pady=8)
@@ -544,7 +709,8 @@ class App(tk.Tk):
             rate = ("No sale rate for this item yet: assumes 1 expired listing per sale. "
                     "Included in profit.")
         tk.Label(d, text=rate, bg=PANEL, fg=DIM, font=self.f.small, anchor="w", justify="left",
-                 wraplength=315).pack(fill="x", padx=16)
+                 wraplength=DETAIL_WRAP).pack(fill="x", padx=16)
+        self._time_section(d, r)
 
         ui.Section(d, "Reagents", self.f, f"{len(r['parts'])} needed").pack(fill="x", padx=14,
                                                                             pady=(6, 4))
@@ -603,13 +769,13 @@ class App(tk.Tk):
                           f"{engine.gold_short(wk['high'])} · ~{wk['avg_qty']:,} listed", MUTED))
         for line, color in lines:
             tk.Label(d, text=line, bg=PANEL, fg=color, font=self.f.body, anchor="w",
-                     justify="left", wraplength=315).pack(fill="x", padx=16)
+                     justify="left", wraplength=DETAIL_WRAP).pack(fill="x", padx=16)
         if wk and len(wk["series"]) >= 2:
             self._sparkline(d, [p[1] for p in wk["series"]])
         foot = tk.Label(d, text=f"Your-scan sales are estimates (a cancelled auction can look like "
                                 f"a sale). TSM sales, sale rates and daily history: "
                                 f"{umbral_mod.CREDIT} ↗", bg=PANEL, fg=DIM, font=self.f.small,
-                        justify="left", anchor="w", wraplength=315, cursor="hand2")
+                        justify="left", anchor="w", wraplength=DETAIL_WRAP, cursor="hand2")
         foot.pack(side="bottom", fill="x", padx=14, pady=10)
         foot.bind("<Button-1>", lambda e: webbrowser.open(umbral_mod.HOME))
 
@@ -618,8 +784,69 @@ class App(tk.Tk):
                   lambda: self.toggle_known(str(rec["item_id"])), self.f,
                   accent=not known).pack(side="bottom", fill="x", padx=14)
 
+    def _scrolling(self, parent):
+        """A frame inside `parent` that scrolls (mouse wheel or scrollbar) when it's too tall."""
+        canvas = tk.Canvas(parent, bg=PANEL, highlightthickness=0)
+        sb = ttk.Scrollbar(parent, orient="vertical", command=canvas.yview)
+        inner = tk.Frame(canvas, bg=PANEL)
+        win = canvas.create_window(0, 0, window=inner, anchor="nw")
+
+        def layout(_=None):
+            canvas.configure(scrollregion=(0, 0, inner.winfo_reqwidth(), inner.winfo_reqheight()))
+            canvas.itemconfigure(win, width=canvas.winfo_width())
+            if inner.winfo_reqheight() > canvas.winfo_height() > 1:
+                if not sb.winfo_ismapped():
+                    sb.pack(side="right", fill="y", before=canvas)
+            elif sb.winfo_ismapped():
+                sb.pack_forget()
+                canvas.yview_moveto(0)
+        inner.bind("<Configure>", layout)
+        canvas.bind("<Configure>", layout)
+        canvas.pack(side="left", fill="both", expand=True)
+
+        def wheel(e):
+            if sb.winfo_ismapped():
+                canvas.yview_scroll(int(-e.delta / 120) * 3, "units")
+        canvas.bind("<Enter>", lambda e: canvas.bind_all("<MouseWheel>", wheel))
+        canvas.bind("<Leave>", lambda e: canvas.unbind_all("<MouseWheel>"))
+        return inner
+
+    def _time_section(self, d, r):
+        rec = r["recipe"]
+        cast = rec.get("cast")
+        ui.Section(d, "Crafting time", self.f,
+                   f"{cast:g} s cast" if cast is not None else "cast time unknown").pack(
+            fill="x", padx=14, pady=(10, 4))
+        lines = []
+        if cast is None:
+            lines.append(("Zephras hasn't given this recipe's cast time yet, so it's left out "
+                          "of gold/hour and the time plans.", DIM))
+        for o in sorted(r.get("options") or [], key=lambda o: -o["profit"] / o["secs"]):
+            lines.append((f"{self._option_text(o, rec)}: {engine.gold_short(o['profit'])} "
+                          f"profit · {o['secs']:.0f} s · "
+                          f"{engine.gold_short(o['profit'] / o['secs'] * 3600)}/hr",
+                          money_color(o["profit"])))
+        cap = self.caps.get(rec["item_id"], 0)
+        if r.get("options"):
+            for m in engine.WINDOWS:
+                plan = engine.plan_window([r], m, self.caps)
+                if not plan["steps"]:
+                    lines.append((f"{m} min: —", DIM))
+                    continue
+                how = "; ".join(f"{s['n']}× {self._option_text(s['option'], rec)}"
+                                for s in plan["steps"])
+                lines.append((f"{m} min: {engine.gold_short(plan['gold'])} · {how}",
+                              GOOD if plan["gold"] > 0 else DIM))
+            lines.append((f"Capped at {cap} sold (sold/day × your "
+                          f"{float(self.settings.get('sales_share', 0.5)):.0%} share × "
+                          f"{float(self.settings.get('sell_days', 2)):g} days to sell)."
+                          if cap else "No sales data, so no time plan.", DIM))
+        for line, color in lines:
+            tk.Label(d, text=line, bg=PANEL, fg=color, font=self.f.small, anchor="w",
+                     justify="left", wraplength=DETAIL_WRAP).pack(fill="x", padx=16)
+
     def _sparkline(self, parent, values):
-        w, h = 318, 46
+        w, h = DETAIL_WRAP, 46
         c = tk.Canvas(parent, width=w, height=h, bg=PANEL_2, highlightthickness=0)
         c.pack(padx=16, pady=(6, 0), anchor="w")
         lo, hi = min(values), max(values)
@@ -849,6 +1076,21 @@ class App(tk.Tk):
                             "item's TSM sale rate.",
                  bg=PANEL, fg=DIM, font=self.f.small, anchor="w", justify="left",
                  wraplength=520).pack(fill="x", padx=(0, 0), pady=(2, 0))
+        self.v_post = tk.StringVar(value=f"{float(s.get('post_seconds', 5)):g}")
+        self.v_share = tk.StringVar(value=f"{float(s.get('sales_share', 0.5)) * 100:g}")
+        self.v_days = tk.StringVar(value=f"{float(s.get('sell_days', 2)):g}")
+        for text, var, hint in (("Posting (s/auction)", self.v_post,
+                                 "your time to post one auction; stacks count once per 20"),
+                                ("Your share of sales %", self.v_share,
+                                 "of an item's daily sales you expect to win"),
+                                ("Days to sell", self.v_days,
+                                 "how long you'll wait for a batch to sell")):
+            r = tk.Frame(left, bg=PANEL)
+            r.pack(fill="x", pady=(6, 0))
+            tk.Label(r, text=text, bg=PANEL, fg=MUTED, font=self.f.body, width=16,
+                     anchor="w").pack(side="left")
+            ttk.Entry(r, textvariable=var, width=8).pack(side="left")
+            tk.Label(r, text=hint, bg=PANEL, fg=DIM, font=self.f.small).pack(side="left", padx=8)
         r = tk.Frame(left, bg=PANEL)
         r.pack(fill="x", pady=3)
         tk.Label(r, text="Auto-refresh (min)", bg=PANEL, fg=MUTED, font=self.f.body, width=16,
@@ -929,6 +1171,15 @@ class App(tk.Tk):
             s["skills"][prof] = int(t) if t.isdigit() else None
         s["price_field"] = self.v_field.get()
         s["listing_hours"] = int(self.v_hours.get()) if self.v_hours.get().isdigit() else 24
+
+        def num(var, default, lo, hi):
+            try:
+                return min(hi, max(lo, float(var.get().replace(",", "."))))
+            except ValueError:
+                return default
+        s["post_seconds"] = num(self.v_post, 5.0, 0, 120)
+        s["sales_share"] = num(self.v_share, 50.0, 1, 100) / 100
+        s["sell_days"] = num(self.v_days, 2.0, 0.1, 30)
         s["auto_refresh_minutes"] = int(self.v_auto.get()) if self.v_auto.get().isdigit() else 0
         vendor = {}
         for line in self.v_vendor.get("1.0", "end").splitlines():
@@ -1026,6 +1277,26 @@ class App(tk.Tk):
             self.refresh_all()
         self.run("Loading Umbral Market data…", fn, done)
 
+    def _casts_if_due(self):
+        """Read craft times the recipe list doesn't have yet (once; cached in recipes.json)."""
+        if self.busy:
+            self.after(30_000, self._casts_if_due)
+            return
+        if not store.casts_missing(self.recipes):
+            return
+
+        def fn(progress):
+            try:
+                store.update_cast_times(progress)
+            except Exception:  # craft times are a bonus; try again at next start
+                pass
+            return store.load_recipes()
+
+        def done(db):
+            self.recipes = db
+            self.refresh_all()
+        self.run("Reading craft times…", fn, done)
+
     def _umbral_status(self) -> tuple[str, str]:
         """Why an item has no TSM sales line, in words."""
         if not self.settings.get("use_umbral", True):
@@ -1109,6 +1380,7 @@ class App(tk.Tk):
                 messagebox.showinfo(APP, "Recipes updated. Notes:\n\n" + "\n".join(db["notes"][:15]))
             if then_prices:
                 self.after(100, self.update_prices)
+            self.after(2000, self._casts_if_due)
         self.run("Updating recipes…", lambda pr: store.update_recipes(self.settings, pr), done)
 
     def load_houses(self):
@@ -1249,6 +1521,7 @@ class App(tk.Tk):
         self._header_text()
         self.compute()
         self.fill_crafts()
+        self.fill_plan()
         self.fill_recipes()
         if not self.selected:
             self.show_detail(None)

@@ -345,3 +345,175 @@ def demand(sales_log: list[list], observed_hours: float, now: float, days: int =
         "last_sale": max((s[0] for s in recent), default=None),
         "hours": hours,
     }
+
+
+# ------------------------------------------------------------------ time and liquidity
+# How much gold an hour of crafting makes, choosing for each reagent whether to buy it or craft
+# it yourself (e.g. smelt your own bars), and how much of it the market will actually buy.
+WINDOWS = (15, 30, 45, 60)  # minutes
+STACK_POST = 20  # stackable goods are posted in stacks of about this many units
+
+
+def _pareto(opts: list[dict], keep: int = 8) -> list[dict]:
+    """Options no other option beats on both cost and time, cheapest first."""
+    out = []
+    for o in sorted(opts, key=lambda o: (o["cost"], o["secs"])):
+        if not out or o["secs"] < out[-1]["secs"] - 1e-9:
+            out.append(o)
+    return out[:keep]
+
+
+def _scaled(d: dict, k: float) -> dict:
+    return {i: n * k for i, n in d.items()}
+
+
+def _merge(a: dict, b: dict) -> dict:
+    out = dict(a)
+    for i, n in b.items():
+        out[i] = out.get(i, 0) + n
+    return out
+
+
+class TimePlanner:
+    """Buy-or-craft options for each item, as (cost, crafting seconds) per unit.
+
+    buy_price(item) -> copper or None: what buying one costs (AH or vendor, no crafting).
+    casts: {crafted item id: cast seconds}; a recipe without one can't be crafted here.
+    """
+
+    def __init__(self, recipes_by_item, buy_price, can_craft, casts):
+        self.by_item = recipes_by_item
+        self.buy_price = buy_price
+        self.can_craft = can_craft
+        self.casts = casts
+        self._memo: dict[int, list] = {}
+
+    def unit_options(self, item_id, _stack=()) -> list[dict]:
+        if item_id in self._memo:
+            return self._memo[item_id]
+        opts = []
+        price = self.buy_price(item_id)
+        if price:
+            opts.append({"cost": price, "secs": 0.0, "buys": {item_id: 1}, "crafts": {}})
+        rec = self.by_item.get(item_id)
+        if rec and item_id not in _stack and self.can_craft(rec) and \
+                self.casts.get(item_id) is not None:
+            qty = rec.get("qty", 1) or 1
+            for o in self.recipe_options(rec, _stack + (item_id,)):
+                opts.append({"cost": o["cost"] / qty, "secs": o["secs"] / qty,
+                             "buys": _scaled(o["buys"], 1 / qty),
+                             "crafts": _merge(_scaled(o["crafts"], 1 / qty), {item_id: 1 / qty})})
+        opts = _pareto(opts)
+        if not _stack:
+            self._memo[item_id] = opts
+        return opts
+
+    def recipe_options(self, rec, _stack=()) -> list[dict]:
+        """Options for one craft of `rec` (its own cast included), cheapest first."""
+        combos = [{"cost": 0.0, "secs": float(self.casts.get(rec["item_id"]) or 0),
+                   "buys": {}, "crafts": {}}]
+        for rid, n, *_ in rec["reagents"]:
+            sub = self.unit_options(rid, _stack + (rec["item_id"],))
+            if not sub:
+                return []
+            combos = _pareto([{"cost": c["cost"] + n * s["cost"], "secs": c["secs"] + n * s["secs"],
+                               "buys": _merge(c["buys"], _scaled(s["buys"], n)),
+                               "crafts": _merge(c["crafts"], _scaled(s["crafts"], n))}
+                              for c in combos for s in sub])
+        return combos
+
+
+def attach_time_options(rows, planner: TimePlanner, post_secs: float, stackable) -> None:
+    """Adds to each evaluate() row: "options" (each with profit and secs per craft, one per
+    buy-or-craft choice worth considering) and "gph" (best gold per hour of crafting)."""
+    for r in rows:
+        rec = r["recipe"]
+        r["options"], r["gph"] = [], None
+        if r["revenue"] is None or planner.casts.get(rec["item_id"]) is None:
+            continue
+        qty = rec.get("qty", 1) or 1
+        post = post_secs * qty / (STACK_POST if stackable(rec["item_id"]) else 1)
+        for o in planner.recipe_options(rec):
+            secs = o["secs"] + post
+            profit = r["revenue"] - o["cost"] - r["deposit_loss"]
+            r["options"].append({**o, "secs": secs, "profit": profit})
+        best = max((o["profit"] / o["secs"] for o in r["options"] if o["secs"] > 0),
+                   default=None)
+        r["gph"] = best * 3600 if best is not None else None
+
+
+def _hull(options: list[dict]) -> list[dict]:
+    """Profitable options on the upper hull of (seconds, profit) from the origin: each next
+    one adds profit at a lower rate per extra second than the one before."""
+    pts = sorted((o for o in options if o["profit"] > 0 and o["secs"] > 0),
+                 key=lambda o: o["secs"])
+    hull: list[dict] = []
+    for o in pts:
+        while hull:
+            t0, p0 = (hull[-2]["secs"], hull[-2]["profit"]) if len(hull) > 1 else (0.0, 0.0)
+            t1, p1 = hull[-1]["secs"], hull[-1]["profit"]
+            if (p1 - p0) * (o["secs"] - t0) <= (o["profit"] - p0) * (t1 - t0):
+                hull.pop()  # o makes hull[-1] redundant
+            else:
+                break
+        if not hull or o["profit"] > hull[-1]["profit"]:
+            hull.append(o)
+    return hull
+
+
+def plan_window(rows, minutes: float, caps: dict) -> dict:
+    """Most gold from `minutes` of crafting, across recipes and their buy-or-craft options.
+
+    caps: {item id: units the market will take} (rows without one are left out).
+    Greedy over hull segments (best gold per second first): optimal for the continuous problem,
+    then whole crafts. Returns {"gold", "secs", "steps": [{row, option, n}]}.
+    """
+    segs = []
+    for r in rows:
+        cap = caps.get(r["recipe"]["item_id"]) or 0
+        hull = _hull(r.get("options") or [])
+        prev_t = prev_p = 0.0
+        for level, o in enumerate(hull):
+            dt, dp = o["secs"] - prev_t, o["profit"] - prev_p
+            segs.append((dp / dt, r, level, dt, cap, hull))
+            prev_t, prev_p = o["secs"], o["profit"]
+    segs.sort(key=lambda s: -s[0])
+    left = minutes * 60.0
+    units: dict[int, list[float]] = {}  # id(row) -> units that reached each hull level
+    for rate, r, level, dt, cap, hull in segs:
+        if left <= 0:
+            break
+        got = units.setdefault(id(r), [0.0] * len(hull))
+        limit = cap if level == 0 else got[level - 1]
+        n = min(limit, left / dt)
+        if n <= 0:
+            continue
+        got[level] = n
+        left -= n * dt
+    steps, gold, secs = [], 0.0, 0.0
+    rows_by_id = {id(r): r for r in rows}
+    for rid, got in units.items():
+        r = rows_by_id[rid]
+        hull = _hull(r["options"])
+        whole = [int(g + 1e-6) for g in got]
+        for level in range(len(hull)):
+            n = whole[level] - (whole[level + 1] if level + 1 < len(hull) else 0)
+            if n > 0:
+                o = hull[level]
+                steps.append({"row": r, "option": o, "n": n})
+                gold += n * o["profit"]
+                secs += n * o["secs"]
+    steps.sort(key=lambda s: -s["n"] * s["option"]["profit"])
+    return {"gold": gold, "secs": secs, "steps": steps}
+
+
+def demand_cap(per_day, share: float, days: float) -> int:
+    """Units of an item the market will take from you while you wait `days` to sell."""
+    if not per_day:
+        return 0
+    return int(per_day * share * days)
+
+
+def hours_to_sell(per_day):
+    """About how long until the next sale at market price (you're first in line)."""
+    return 24.0 / per_day if per_day else None

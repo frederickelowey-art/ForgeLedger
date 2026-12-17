@@ -220,6 +220,70 @@ class DepositAndAverageTests(unittest.TestCase):
         self.assertEqual(engine.blend({7: (700, "Umbral")}, 0), 700)  # weights renormalised
 
 
+class TimeTests(unittest.TestCase):
+    """Breastplate from 2 bars; a bar is bought (10s) or smelted from ore (4s, 3 s cast)."""
+
+    def setUp(self):
+        self.recs = [
+            {"profession": "Mining", "item_id": 1, "name": "Bar", "reagents": [[9, 1, "Ore"]],
+             "qty": 1},
+            {"profession": "Blacksmithing", "item_id": 2, "name": "Breastplate",
+             "reagents": [[1, 2, "Bar"]], "qty": 1}]
+        self.price = {1: 1000, 9: 400}
+        self.planner = engine.TimePlanner({r["item_id"]: r for r in self.recs},
+                                          self.price.get, lambda rec: True, {1: 3.0, 2: 30.0})
+
+    def test_options(self):
+        opts = self.planner.recipe_options(self.recs[1])
+        self.assertEqual([(o["cost"], o["secs"]) for o in opts], [(800, 36.0), (2000, 30.0)])
+        self.assertEqual(opts[0]["crafts"], {1: 2})  # smelt 2 bars
+
+    def _row(self, sell=3000):
+        row = {"recipe": self.recs[1], "revenue": sell, "deposit_loss": 0}
+        engine.attach_time_options([row], self.planner, 0, lambda i: False)
+        return row
+
+    def test_gold_per_hour_takes_the_faster_option(self):
+        row = self._row()  # buy: 1000 profit / 30 s; smelt: 2200 / 36 s
+        self.assertAlmostEqual(row["gph"], 2200 / 36 * 3600)
+
+    def test_capped_demand_prefers_smelting(self):
+        row = self._row(sell=2100)  # buy: 100 profit in 30 s; smelt: 1300 in 36 s
+        plan = engine.plan_window([row], 15, {2: 5})  # only 5 sell, plenty of time
+        self.assertEqual([(s["n"], s["option"]["cost"]) for s in plan["steps"]], [(5, 800)])
+        self.assertAlmostEqual(plan["gold"], 5 * 1300)
+
+    def test_time_limited_mixes_options(self):
+        # fast option is more gold per second, smelting adds profit for extra time
+        row = self._row(sell=3000)
+        fast = {"cost": 2000, "secs": 10.0, "buys": {}, "crafts": {}, "profit": 1000}
+        slow = {"cost": 800, "secs": 40.0, "buys": {}, "crafts": {}, "profit": 2200}
+        row["options"] = [slow, fast]
+        plan = engine.plan_window([row], 1, {2: 100})  # 60 s: hull = fast (100/s) then slow
+        self.assertEqual(sum(s["n"] for s in plan["steps"]), 6)
+        self.assertAlmostEqual(plan["gold"], 6000)
+        plan = engine.plan_window([row], 1, {2: 2})   # 2 units, 60 s: only 1 smelted fits
+        self.assertAlmostEqual(plan["gold"], 2200 + 1000)
+        plan = engine.plan_window([row], 2, {2: 2})   # 120 s: both smelted (80 s)
+        self.assertAlmostEqual(plan["gold"], 4400)
+
+    def test_demand_and_sell_time(self):
+        self.assertEqual(engine.demand_cap(6.2, 0.5, 2), 6)
+        self.assertEqual(engine.demand_cap(None, 0.5, 2), 0)
+        self.assertEqual(engine.hours_to_sell(4), 6)
+
+    def test_zephras_parsing(self):
+        from fl import zephras
+        page = ('<tr><td><a href="/forever/enUS/spell/9993/">Heavy Mithril Axe<span class="tip">'
+                '<span>1 min cast</span></span></a></td><td><a href="/forever/enUS/item/7941/">'
+                'x</a></td></tr><tr><td><a href="/forever/enUS/item/276955/">Plans</a></td>'
+                '<td><a href="/forever/enUS/item/277019/">y</a></td></tr>')
+        self.assertEqual(zephras.parse_profession(page), {7941: 60.0})
+        item = '<h2>Created by</h2><table><tr><td>Azure Skyforged Chain <span>3 sec cast</span>'
+        self.assertEqual(zephras.parse_item(item), 3.0)
+        self.assertIsNone(zephras.parse_item("<p>No recipe makes this</p>"))
+
+
 class SalesTests(unittest.TestCase):
     def test_detect_sales_rules(self):
         prev = [
