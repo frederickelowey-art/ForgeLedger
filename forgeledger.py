@@ -19,7 +19,7 @@ from tkinter import filedialog, messagebox, ttk
 import os
 import sys
 
-from fl import engine, shortcut, store, ui, updater
+from fl import engine, leveling, shortcut, store, ui, updater, whatstraining
 from fl import umbral as umbral_mod
 from fl import zephras as zephras_mod
 from fl.ui import (BAD, BG, BORDER, DIM, GOLD, GOLD_SOFT, GOOD, MUTED, PANEL, PANEL_2, QUALITY,
@@ -29,6 +29,7 @@ APP = "ForgeLedger"
 QUICK_HOURS = 6    # "Quick sale": the next sale at market price comes within this many hours
 QUICK_RATE = 0.6   # ...and at least this share of listings sell (TSM)
 SOURCE_ROWS = 5    # vendors/quests/drops listed per kind under "Where to get it"
+SKILL_ORANGE, SKILL_YELLOW, SKILL_GREEN, SKILL_GRAY = "#ff8040", "#ffff00", "#40c040", "#808080"
 DETAIL_WRAP = 296  # text width in the detail panel, leaving room for its scrollbar
 UPDATE_CHECK_MINUTES = 10  # GitHub allows 60 unauthenticated checks an hour; this uses 6
 
@@ -109,6 +110,9 @@ class App(tk.Tk):
         self.sort = {"crafts": ("profit", True), "recipes": ("req", False), "plan": ("gold", True)}
         self.selected = None
         self.remote_version = None
+        self.current_was, self.level = None, None
+        self.wt = whatstraining.load(self.settings)
+        self.leveling_data = store.load_leveling()
 
         self._build_header()
         main = tk.Frame(self, bg=BG)
@@ -125,11 +129,14 @@ class App(tk.Tk):
         self.pages = {}
         self.pages["crafts"] = self._build_crafts(self.center)
         self.pages["plan"] = self._build_plan(self.center)
+        self.pages["leveling"] = self._build_leveling(self.center)
         self.pages["recipes"] = self._build_recipes(self.center)
         self.pages["settings"] = self._build_settings(self.center)
         self.nav_buttons = {
             "crafts": ui.NavButton(self.nav, "⚒", "Crafts", self.f, lambda: self.show("crafts")),
             "plan": ui.NavButton(self.nav, "⏱", "Plan", self.f, lambda: self.show("plan")),
+            "leveling": ui.NavButton(self.nav, "⇧", "Leveling", self.f,
+                                     lambda: self.show("leveling")),
             "recipes": ui.NavButton(self.nav, "☰", "Recipes", self.f, lambda: self.show("recipes")),
             "settings": ui.NavButton(self.nav, "⚙", "Settings", self.f, lambda: self.show("settings")),
         }
@@ -260,6 +267,11 @@ class App(tk.Tk):
             self.detail.pack_forget()
         elif not self.detail.winfo_ismapped():
             self.detail.pack(side="left", fill="y", padx=(0, 8), before=self.center)
+        if name == "leveling":
+            self._level_detail(None)
+        elif self.current_was == "leveling":
+            self.show_detail(self.selected)
+        self.current_was = name
 
     # ================================================================== crafts page
     def _prof_chips(self, page, refill):
@@ -663,6 +675,260 @@ class App(tk.Tk):
         credit.bind("<Button-1>", lambda e: webbrowser.open(zephras_mod.HOME))
         self.pt.pack(fill="both", expand=True, padx=12, pady=(0, 6))
         return page
+
+    # ================================================================== leveling
+    def _build_leveling(self, parent):
+        page = tk.Frame(parent, bg=PANEL)
+        head = tk.Frame(page, bg=PANEL)
+        head.pack(fill="x", padx=16, pady=(14, 4))
+        self.lv_title = tk.Label(head, text="Cheapest way to level", bg=PANEL, fg=TITLE,
+                                 font=self.f.title, anchor="w")
+        self.lv_title.pack(fill="x")
+        self.lv_note = tk.Label(head, text="", bg=PANEL, fg=DIM, font=self.f.small, anchor="w",
+                                justify="left", wraplength=900)
+        self.lv_note.pack(fill="x", pady=(2, 0))
+        head.bind("<Configure>", lambda e: self.lv_note.configure(wraplength=max(300, e.width - 10)))
+
+        chips = ui.Flow(page)
+        chips.pack(fill="x", padx=12, pady=(8, 0))
+        crafting = [p for p in store.PROFESSIONS if p != "Mining"]
+        first = self.settings.get("level_profession")
+        if first not in crafting:
+            first = next((p for p in crafting if self.settings["skills"].get(p) is not None),
+                         crafting[0])
+        self.lv_prof = {}
+
+        def pick(prof):
+            def go():
+                for p, v in self.lv_prof.items():
+                    v.set(p == prof)
+                self.settings["level_profession"] = prof
+                self.lv_from.set(str(self._level_start(prof)))
+                self.fill_leveling()
+            return go
+        for prof in crafting:
+            self.lv_prof[prof] = tk.BooleanVar(value=prof == first)
+            chips.add(ui.Chip(chips, prof, ui.CHIP.get(prof, GOLD), self.lv_prof[prof], self.f,
+                              pick(prof)))
+
+        bar = tk.Frame(page, bg=PANEL)
+        bar.pack(fill="x", padx=12, pady=(8, 0))
+        self.lv_from = tk.StringVar(value=str(self._level_start(first)))
+        self.lv_to = tk.StringVar(value=str(self.settings.get("level_target", 300)))
+        for text, var in (("From skill", self.lv_from), ("to", self.lv_to)):
+            tk.Label(bar, text=text, bg=PANEL, fg=MUTED, font=self.f.body).pack(side="left",
+                                                                                 padx=(0, 6))
+            sb = ttk.Spinbox(bar, from_=1, to=300, textvariable=var, width=5,
+                             command=self.fill_leveling)
+            sb.pack(side="left", padx=(0, 12))
+            sb.bind("<Return>", lambda e: self.fill_leveling())
+            sb.bind("<FocusOut>", lambda e: self.fill_leveling())
+        self.lv_trainer = tk.BooleanVar(value=self.settings.get("level_trainer_only", False))
+        ui.Chip(bar, "Trainer recipes only", ui.CHIP.get("known", GOLD), self.lv_trainer, self.f,
+                self.fill_leveling).pack(side="left", padx=(6, 0))
+
+        tiles = tk.Frame(page, bg=PANEL)
+        tiles.pack(fill="x", padx=12, pady=10)
+        self.lv_tiles = [ui.Tile(tiles, l, self.f) for l in
+                         ("Total cost", "Reagents", "Training, plans and ranks", "Crafts")]
+        for i, t in enumerate(self.lv_tiles):
+            t.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 8, 0))
+            tiles.columnconfigure(i, weight=1)
+
+        cols = [("skill", "Skill", 74, "w", False), ("item", "Recipe", 200, "w", True),
+                ("n", "Crafts", 56, "e", False),
+                ("orange", "Or.", 38, "e", False), ("yellow", "Ye.", 38, "e", False),
+                ("green", "Gr.", 38, "e", False), ("gray", "Gy.", 38, "e", False),
+                ("learn", "Learn from", 190, "w", False), ("cost", "Reagents", 84, "e", False),
+                ("sells", "Sells for", 76, "e", False)]
+        self.lt = ui.Table(page, cols, self.f, on_select=self._level_detail)
+        credit = tk.Label(page, text=f"Skill-up levels: Zephras  ·  {whatstraining.CREDIT}  ↗",
+                          bg=PANEL, fg=DIM, font=self.f.small, cursor="hand2")
+        credit.pack(side="bottom", anchor="e", padx=14, pady=(0, 8))
+        credit.bind("<Button-1>", lambda e: webbrowser.open(zephras_mod.HOME))
+        self.lt.pack(fill="both", expand=True, padx=12, pady=(0, 6))
+        return page
+
+    def _level_start(self, prof):
+        v = self.settings["skills"].get(prof)
+        return max(1, int(v)) if v is not None else 1
+
+    def _level_prof(self):
+        return next((p for p, v in self.lv_prof.items() if v.get()), None)
+
+    def _spin(self, var, default):
+        try:
+            return max(1, min(300, int(float(var.get()))))
+        except (TypeError, ValueError):
+            return default
+
+    def fill_leveling(self):
+        if not hasattr(self, "lt"):
+            return
+        prof = self._level_prof()
+        start, target = self._spin(self.lv_from, 1), self._spin(self.lv_to, 300)
+        self.settings["level_target"] = target
+        self.settings["level_trainer_only"] = self.lv_trainer.get()
+        rows = (self.leveling_data.get("recipes") or {}).get(prof)
+        self.level = None
+        if not rows or not getattr(self, "priced", None):
+            self.lv_note.configure(text=(
+                "Reading every recipe's skill-up levels from Zephras (once a week, a few "
+                "minutes in the background). The route appears here when it's done."
+                if not rows else "Waiting for prices…"))
+            self.lt.set_rows([])
+            for t in self.lv_tiles:
+                t.set("—", MUTED)
+            return
+        if target <= start:
+            target = min(300, start + 1)
+        items = self.recipes.get("items", {})
+        recs = self.recipes.get("recipes", [])
+        vendor = store.vendor_prices(self.settings, items)
+        skills = self._skills()
+        by_item = leveling.craft_recipes(self.leveling_data.get("recipes", {}), recs)
+
+        def can_craft(r):  # make a reagent yourself only with a profession you have
+            return bool(skills) and (skills.get(r["profession"]) or 0) >= \
+                (r.get("required_skill") or 0)
+        pricer = engine.Pricer(self.priced, by_item, vendor,
+                               self.settings.get("price_field", "recent"), can_craft)
+        names = set((self.settings.get("known_names") or {}).get(prof, []))
+        known = set(self.settings.get("known", [])) if (names or self.settings.get("known")) \
+            else set()
+        cds = frozenset(r["item_id"] for r in recs if r.get("cooldown"))
+        self.level = lv = leveling.plan(
+            prof, rows, self.wt, pricer, items, self.priced, known, names, start, target,
+            faction=self.settings.get("faction", "Horde"), trainer_only=self.lv_trainer.get(),
+            cooldown_items=cds)
+        route = lv["route"]
+        wt_note = ("Trainer fees, plan items and rank training from your What's Training "
+                   "addon." if self.wt.get("path") else
+                   "Install the What's Training addon in Forever for trainer fees and rank "
+                   "costs (not found, so trainer fees count as 0).")
+        self.lv_note.configure(text=(
+            f"The cheapest route from {start} to {target} at today's prices: each step crafts "
+            f"one recipe for a run of skill points. Orange always gives a point; from yellow "
+            f"to gray the chance falls, (gray − skill) ÷ (gray − yellow), so Crafts counts "
+            f"the expected misses. Reagents use the cheapest of AH, vendor, or making them "
+            f"with a profession you have. Learning a recipe: known ones are free, else "
+            f"trainer fee or plan price (AH or vendor; Horde). Cooldown recipes are left out. "
+            f"{wt_note} Click a step for its reagents; the left panel shows the shopping list."))
+        self.lv_tiles[0].set(engine.gold_short(lv["total"]), GOLD_SOFT,
+                             f"{prof} {start}–{route['steps'][-1]['to'] if route['steps'] else start}")
+        self.lv_tiles[1].set(engine.gold_short(lv["reagents"]), TEXT,
+                             f"{len(lv['shopping'])} kinds of reagent")
+        self.lv_tiles[2].set(engine.gold_short(lv["learn"] + lv["rank_fees"]), TEXT,
+                             f"recipes {engine.gold_short(lv['learn'])} · ranks "
+                             f"{engine.gold_short(lv['rank_fees'])}")
+        self.lv_tiles[3].set(f"{lv['crafts']:,}", TEXT,
+                             f"{len(route['steps'])} steps · {lv['candidates']} usable recipes")
+        table = []
+        ranks = list(lv["ranks"])
+        for i, st in enumerate(route["steps"]):
+            while ranks and st["to"] > ranks[0]["prev_cap"]:  # train it before passing its cap
+                table.append(self._rank_row(ranks.pop(0)))
+            rec = st["rec"]
+            colors = (("orange", SKILL_ORANGE), ("yellow", SKILL_YELLOW),
+                      ("green", SKILL_GREEN), ("gray", SKILL_GRAY))
+            learn = rec["how"] + (f" · {engine.gold_short(st['learn'])}" if st["learn"] else "")
+            sells = None
+            if rec.get("item"):
+                p = self.priced.get(rec["item"])
+                sells = p.get("recent") or p.get("market") if p else None
+            table.append({"iid": f"lv:{i}", "stripe": i % 2 == 1, "cells": [
+                (f"{st['from']}–{st['to']}", TEXT),
+                (rec["name"], self.quality_color(rec["item"]) if rec.get("item") else
+                 QUALITY.get("UNCOMMON", TEXT) if rec["name"].startswith("Enchant") else TEXT),
+                (f"×{st['n']}", TEXT)] + [
+                (str(rec[k]) if rec.get(k) is not None else "—", c) for k, c in colors] + [
+                (learn, GOOD if st["learn"] == 0 else MUTED),
+                (engine.gold_short(st["reagents_cost"]), TEXT),
+                (engine.gold_short(sells) if sells else "—", MUTED)]})
+        for r in ranks:
+            table.append(self._rank_row(r))
+        if route["stuck_at"] is not None:
+            table.append({"section": f"Stops at {route['stuck_at']}", "color": BAD,
+                          "sub": "no recipe you can get raises the skill further (plans not "
+                                 "on the AH or a vendor, or reagents with no price)"})
+        self.lt.set_rows(table, keep_selection=False)
+        if getattr(self, "current", None) == "leveling":
+            self._level_detail(None)
+
+    def _rank_row(self, r):
+        fee = engine.gold_short(r["cost"]) if r.get("cost") else \
+            ("from a quest" if r.get("how") == "quest" else "fee not listed")
+        return {"section": f"{r['rank']}", "color": GOLD,
+                "sub": f"train at {r['at']}, raises the cap from {r['prev_cap']} to {r['cap']} "
+                       f"· {fee}"}
+
+    def _level_detail(self, iid):
+        """Left panel on the Leveling page: a step's reagents, or the whole shopping list."""
+        for w in self.detail.winfo_children():
+            w.destroy()
+        lv = self.level
+        if not lv or not lv["route"]["steps"]:
+            tk.Label(self.detail, text="The shopping list for the\nroute appears here",
+                     bg=PANEL, fg=MUTED, font=self.f.body, justify="center").pack(expand=True)
+            return
+        d = self._scrolling(self.detail)
+        step = None
+        if iid and str(iid).startswith("lv:"):
+            step = lv["route"]["steps"][int(str(iid)[3:])]
+        top = tk.Frame(d, bg=PANEL)
+        top.pack(fill="x", padx=14, pady=(14, 4))
+        if step:
+            rec = step["rec"]
+            tk.Label(top, text=rec["name"], bg=PANEL, font=self.f.title, anchor="w",
+                     fg=self.quality_color(rec["item"]) if rec.get("item") else TEXT,
+                     wraplength=DETAIL_WRAP, justify="left").pack(fill="x")
+            tk.Label(top, text=f"Skill {step['from']}–{step['to']}  ·  ×{step['n']} crafts  ·  "
+                               f"{rec['how']}", bg=PANEL, fg=MUTED, font=self.f.body,
+                     anchor="w", wraplength=DETAIL_WRAP, justify="left").pack(fill="x")
+            src = rec.get("source")
+            if src and src not in ("-", "Trainer", "With the skill"):
+                tk.Label(top, text=f"Zephras: {src}", bg=PANEL, fg=DIM, font=self.f.small,
+                         anchor="w", wraplength=DETAIL_WRAP, justify="left").pack(fill="x")
+            per = []
+            for s in range(step["from"], step["to"]):
+                per.append(engine.skillup_chance(s, rec["yellow"], rec["gray"]))
+            tk.Label(top, text=(f"Skill-up chance {per[0]:.0%} at {step['from']}, "
+                                f"{per[-1]:.0%} at {step['to'] - 1}. Expected "
+                                f"{step['crafts']:.1f} crafts; buy for {step['n']}."),
+                     bg=PANEL, fg=DIM, font=self.f.small, anchor="w", wraplength=DETAIL_WRAP,
+                     justify="left").pack(fill="x", pady=(4, 0))
+            lines = [(rid, name, per_ * step["n"], unit, how)
+                     for rid, name, per_, unit, how in rec["parts"]]
+            title, sub = "Reagents", f"for {step['n']} crafts"
+        else:
+            tk.Label(top, text="Shopping list", bg=PANEL, fg=TITLE, font=self.f.title,
+                     anchor="w").pack(fill="x")
+            tk.Label(top, text=f"Everything for the route · {engine.gold_short(lv['reagents'])}",
+                     bg=PANEL, fg=MUTED, font=self.f.body, anchor="w").pack(fill="x")
+            lines = [(s["id"], s["name"], s["qty"], s["unit"], s["how"]) for s in lv["shopping"]]
+            title, sub = "Reagents", "click a step for its own list"
+        ui.Section(d, title, self.f, sub).pack(fill="x", padx=14, pady=(8, 4))
+        box = tk.Frame(d, bg=PANEL)
+        box.pack(fill="x", padx=14)
+        for rid, name, qty, unit, how in lines:
+            row = tk.Frame(box, bg=PANEL_2)
+            row.pack(fill="x", pady=1)
+            tk.Label(row, text=f"{qty:g}×", bg=PANEL_2, fg=MUTED, font=self.f.bold, width=5,
+                     anchor="e").pack(side="left")
+            tk.Label(row, text=self.item_name(rid, name), bg=PANEL_2, fg=self.quality_color(rid),
+                     font=self.f.body, anchor="w").pack(side="left", padx=4)
+            tk.Label(row, text=engine.gold_short(unit * qty) if unit else "—", bg=PANEL_2,
+                     fg=TEXT, font=self.f.body).pack(side="right", padx=6)
+            tk.Label(row, text={"AH": "AH", "vendor": "vendor", "craft": "make"}.get(how, how),
+                     bg=PANEL_2, fg=DIM, font=self.f.small).pack(side="right", padx=4)
+        if not step and lv["skipped"]:
+            reasons = {}
+            for _, why in lv["skipped"]:
+                reasons[why] = reasons.get(why, 0) + 1
+            tk.Label(d, text="Left out: " + ", ".join(f"{n} {w}" for w, n in
+                                                      sorted(reasons.items(), key=lambda x: -x[1])),
+                     bg=PANEL, fg=DIM, font=self.f.small, anchor="w", justify="left",
+                     wraplength=DETAIL_WRAP).pack(fill="x", padx=16, pady=(8, 12))
 
     def _plan_how(self, plan, rec):
         """How the reagents are got in a plan, in words ("buy all reagents", or a split)."""
@@ -1399,8 +1665,16 @@ class App(tk.Tk):
     def _house_label(h):
         return f"{h['name']} (#{h['id']}, {h['faction']} group {h['group']})"
 
+    def report_callback_exception(self, exc, val, tb):
+        """A bug in a button or redraw: log it and say so (pythonw has no console)."""
+        store.log_error("UI", "".join(traceback.format_exception(exc, val, tb)))
+        messagebox.showerror(APP, f"Something went wrong: {val}\n\n(Details saved to errors.log "
+                                  "in the data folder.)")
+
     # ================================================================== background work
-    def run(self, label, fn, done=None):
+    def run(self, label, fn, done=None, quiet=False):
+        """Run fn in the background. Errors go to errors.log; a job you started shows them in a
+        dialog, an automatic one (quiet) only in the header, so it never interrupts you."""
         if self.busy:
             return
         self.busy = True
@@ -1411,8 +1685,9 @@ class App(tk.Tk):
                 result = fn(lambda m: self.msgs.put(("progress", m)))
                 self.msgs.put(("done", (done, result)))
             except Exception as e:  # show the message, keep the app alive
-                traceback.print_exc()
-                self.msgs.put(("error", str(e)))
+                store.log_error(label, traceback.format_exc())
+                self.msgs.put(("error", (str(e) or type(e).__name__, quiet,
+                                         isinstance(e, store.Busy))))
         threading.Thread(target=work, daemon=True).start()
 
     def _poll(self):
@@ -1423,12 +1698,24 @@ class App(tk.Tk):
                     payload()
                     continue
                 if kind == "progress":
-                    self.progress.configure(text=payload)
+                    self.progress.configure(text=payload, fg=GOLD_SOFT)
                     continue
                 self.busy = False
                 self.progress.configure(text="")
                 if kind == "error":
-                    messagebox.showerror(APP, payload)
+                    text, quiet, busy = payload
+                    if busy:  # the background collector is scanning; its prices load shortly
+                        self.progress.configure(text="The background collector is updating "
+                                                     "prices; they'll appear in a moment.")
+                        self.after(20_000, lambda: self.progress.configure(text=""))
+                    elif quiet:
+                        self.progress.configure(text=f"Automatic update failed: {text[:90]} "
+                                                     "(will retry; details in errors.log)",
+                                                fg=BAD)
+                        self.after(60_000, lambda: self.progress.configure(text="", fg=GOLD_SOFT))
+                    else:
+                        messagebox.showerror(APP, text + "\n\n(Details saved to errors.log in "
+                                             "the data folder.)")
                 else:
                     done, result = payload
                     if done:
@@ -1447,7 +1734,7 @@ class App(tk.Tk):
         mins = self.settings.get("auto_refresh_minutes") or 0
         upd = self.prices.get("updated") or 0
         if mins and not self.busy and self.settings.get("house_id") and time.time() - upd >= mins * 60:
-            self.update_prices()
+            self.update_prices(auto=True)
         else:
             self._umbral_if_due()
         self._header_text()
@@ -1493,21 +1780,29 @@ class App(tk.Tk):
         if self.busy:
             self.after(30_000, self._casts_if_due)
             return
-        if not store.casts_missing(self.recipes) and not store.vendor_due(self.recipes):
+        if not store.casts_missing(self.recipes) and not store.vendor_due(self.recipes) \
+                and not store.leveling_due():
             return
 
         def fn(progress):
-            for job in (store.update_cast_times, store.update_vendor_flags):
+            jobs = [store.update_cast_times]
+            if store.leveling_due():  # skill-up levels for the Leveling tab, weekly
+                jobs.append(lambda pr: store.update_leveling(self.settings, pr))
+            jobs.append(store.update_vendor_flags)
+            for job in jobs:
                 try:
                     job(progress)
                 except Exception:  # a bonus; try again at next start
-                    pass
+                    store.log_error("background data", traceback.format_exc())
             return store.load_recipes()
 
         def done(db):
             self.recipes = db
+            self.leveling_data = store.load_leveling()
+            self.wt = whatstraining.load(self.settings)
             self.refresh_all()
-        self.run("Reading craft times and vendor reagents…", fn, done)
+        self.run("Reading craft times, skill-up levels and vendor reagents…", fn, done,
+                 quiet=True)
 
     def _umbral_status(self) -> tuple[str, str]:
         """Why an item has no TSM sales line, in words."""
@@ -1606,10 +1901,11 @@ class App(tk.Tk):
                 raise
         self.run("Syncing character…", fn, done)
 
-    def update_prices(self, synced=False):
+    def update_prices(self, synced=False, auto=False):
         self.save_settings(quiet=True)
         if not synced and store.characters(self.settings) and self.recipes.get("recipes"):
-            self.sync_character(quiet=True, then=lambda: self.update_prices(synced=True))
+            self.sync_character(quiet=True,
+                                then=lambda: self.update_prices(synced=True, auto=auto))
             return
         if not self.recipes.get("recipes"):
             if messagebox.askyesno(APP, "There's no recipe list yet. Download it first?"):
@@ -1620,7 +1916,8 @@ class App(tk.Tk):
             self.prices = p
             self.umbral = store.load_umbral()
             self.refresh_all()
-        self.run("Updating prices…", lambda pr: store.update_prices(self.settings, pr), done)
+        self.run("Updating prices…", lambda pr: store.update_prices(self.settings, pr), done,
+                 quiet=auto)
 
     def update_recipes(self, then_prices=False, label="Updating recipes…", quiet=False):
         self.save_settings(quiet=True)
@@ -1774,8 +2071,11 @@ class App(tk.Tk):
         self.compute()
         self.fill_crafts()
         self.fill_plan()
+        self.fill_leveling()
         self.fill_recipes()
-        if not self.selected:
+        if getattr(self, "current", None) == "leveling":
+            self._level_detail(None)
+        elif not self.selected:
             self.show_detail(None)
 
 

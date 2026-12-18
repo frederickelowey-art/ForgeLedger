@@ -97,6 +97,65 @@ def parse_profession(html: str) -> dict[int, dict]:
     return out
 
 
+LEVEL_ROW_RE = re.compile(r'<tr data-category="[^"]*" data-src="([^"]*)"[^>]*>(.*?)</tr>', re.S)
+STEP_RE = re.compile(r'class="skill-(orange|yellow|green|gray)( is-classic)?"><span '
+                     r'class="visually-hidden">\w+ </span>(\d+)')
+REAGENT_RE = re.compile(r'<a href="/forever/enUS/item/(\d+)/" class="reagent[^"]*">(.*?)</a>', re.S)
+COUNT_RE = re.compile(r'class="reagent-count"[^>]*>(\d+)<')
+HIDDEN_RE = re.compile(r'class="visually-hidden">([^<]*)<')
+PLAN_PREFIX_RE = re.compile(r"^(Plans|Pattern|Formula|Recipe|Schematic|Manual|Design)\s*:\s*")
+MAKES_RE = re.compile(r'class="(?:item-count|loot-count|reagent-count)"[^>]*>(\d+)<')
+
+
+def parse_leveling(page: str) -> list[dict]:
+    """Every recipe row on a profession page, enchants included, for skill leveling:
+    {"spell", "name", "item" (None for enchants), "makes", "reagents": [[id, n, name]],
+     "orange", "yellow", "green", "gray" (skill levels; orange None when the recipe is learned
+     already yellow), "orange_classic" (Zephras's orange is estimated from Classic),
+     "src" (trainer, with-the-skill, vendor, quest, drop, world-drop, not-recorded-yet),
+     "source" (e.g. "Trainer", "Vendor: Happy Camper (Durotar)"), "cast" (seconds)}."""
+    out = []
+    for src, row in LEVEL_ROW_RE.findall(page):
+        cells = CELL_RE.findall(row)
+        if len(cells) < 5:
+            continue
+        spell = SPELL_RE.search(cells[0])
+        plan = None if spell else ITEM_RE.search(cells[0])  # plan recipes link the plan item
+        if not spell and not plan:
+            continue
+        name = _text(re.sub(r'<span class="tip".*', "", cells[0], flags=re.S))
+        name = PLAN_PREFIX_RE.sub("", name)
+        item = ITEM_RE.search(cells[1])
+        makes = MAKES_RE.search(re.sub(r'<span class="tip".*', "", cells[1], flags=re.S))
+        reagents = []
+        for rid, body in REAGENT_RE.findall(cells[2]):
+            count = COUNT_RE.search(body)
+            hidden = HIDDEN_RE.search(body)
+            rname = html.unescape(hidden.group(1)).split(" \u00d7")[0].split(" \ufffd")[0] \
+                if hidden else rid
+            rname = re.sub(r"\s*[^\w)'\s-]\d+$", "", rname).strip()
+            reagents.append([int(rid), int(count.group(1)) if count else 1, rname])
+        steps = {k: int(v) for k, _, v in STEP_RE.findall(cells[3])}
+        if "gray" not in steps:
+            continue
+        classic = any(k == "orange" and c for k, c, _ in STEP_RE.findall(cells[3]))
+        src_text = _text(cells[4])
+        out.append({
+            "spell": int(spell.group(1)) if spell else None,
+            "plan": int(plan.group(1)) if plan else None, "name": name,
+            "item": int(item.group(1)) if item else None,
+            "makes": int(makes.group(1)) if makes else 1,
+            "reagents": reagents,
+            "orange": steps.get("orange"), "yellow": steps.get("yellow", steps["gray"]),
+            "green": steps.get("green", steps["gray"]), "gray": steps["gray"],
+            "orange_classic": classic, "src": src,
+            "source": src_text.replace(" (Classic-based)", ""),
+            "cast": cast_seconds(cells[0]),
+            "cooldown": cooldown_seconds(cells[0]),
+        })
+    return out
+
+
 def parse_item(html: str):
     """{"cast", "cooldown"} of the recipe in an item page's "Created by" table, or None. The
     cooldown is read from the same table row as the cast time."""
@@ -160,6 +219,9 @@ class ZephrasClient:
 
     def profession(self, name: str) -> dict[int, dict]:
         return parse_profession(self._get(f"{BASE}/profession/{PROFESSIONS[name]}/"))
+
+    def leveling(self, name: str) -> list[dict]:
+        return parse_leveling(self._get(f"{BASE}/profession/{PROFESSIONS[name]}/"))
 
     def item_cast(self, item_id: int):
         if self.pause:

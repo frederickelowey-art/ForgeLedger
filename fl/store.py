@@ -8,7 +8,7 @@ import os
 import time
 from pathlib import Path
 
-from . import engine, seemeta, umbral, zephras
+from . import engine, seemeta, umbral, whatstraining, zephras
 from .blizzard import BlizzardClient
 
 PROFESSIONS = dict(zephras.PROFESSIONS)  # name -> skill line id (Blizzard, Zephras)
@@ -256,9 +256,11 @@ VENDOR_RETRY = 14 * 24 * 3600  # re-check whether base reagents are sold by vend
 
 
 def base_reagents(db: dict) -> set[int]:
-    """Reagents no recipe in the list makes: bought from the AH or a vendor, or gathered."""
-    made = {r["item_id"] for r in db.get("recipes", [])}
-    return {x[0] for r in db.get("recipes", []) for x in r["reagents"]} - made
+    """Reagents no recipe in the list makes: bought from the AH or a vendor, or gathered.
+    Includes the reagents of leveling-only recipes (enchants), saved as "level_reagents"."""
+    made = {r["item_id"] for r in db.get("recipes", [])} | set(db.get("level_made", []))
+    used = {x[0] for r in db.get("recipes", []) for x in r["reagents"]}
+    return (used | set(db.get("level_reagents", []))) - made
 
 
 def vendor_due(db: dict | None = None, now: float | None = None) -> list[int]:
@@ -305,6 +307,74 @@ def vendor_prices(settings: dict, items: dict) -> dict[int, int]:
             if items.get(str(i), {}).get("buy_price")}
 
 
+LEVELING_RETRY = 7 * 24 * 3600  # Zephras's recipe pages change with game patches
+
+
+def load_leveling() -> dict:
+    """{"updated", "recipes": {profession: [zephras.parse_leveling rows]}}"""
+    return _load("leveling.json", {})
+
+
+def leveling_due(now: float | None = None) -> bool:
+    lv = load_leveling()
+    have = set(lv.get("recipes", {}))
+    return bool(set(PROFESSIONS) - have) or \
+        (now or time.time()) - (lv.get("updated") or 0) >= LEVELING_RETRY
+
+
+def update_leveling(settings, progress=print, client=None, bz=None) -> dict:
+    """Read every profession's recipes with their skill-up levels from Zephras (one page each,
+    enchants included), then Blizzard's item details for reagents and vendor-sold plans the
+    recipe list doesn't have yet (names, quality, vendor price). Saves leveling.json."""
+    zc = client or zephras.ZephrasClient()
+    old = load_leveling()
+    lv = {"updated": time.time(), "recipes": dict(old.get("recipes", {}))}
+    for prof in PROFESSIONS:
+        progress(f"Reading {prof} skill-up levels (Zephras)…")
+        try:
+            rows = zc.leveling(prof)
+        except zephras.ZephrasError as e:
+            progress(f"{prof}: {e}; keeping what was read before")
+            continue
+        if rows:
+            lv["recipes"][prof] = rows
+    _save("leveling.json", lv)
+
+    db = load_recipes()
+    items = db.setdefault("items", {})
+    rows = [r for v in lv["recipes"].values() for r in v]
+    reagents = {x[0] for r in rows for x in r["reagents"]}
+    made = {r["item"] for r in rows if r["item"]}
+    db["level_reagents"], db["level_made"] = sorted(reagents), sorted(made)
+    wt = whatstraining.load(settings)
+    plans = {r["plan"] for r in rows if r.get("plan")} | \
+        {e["teach"] for e in wt["spells"].values() if e.get("teach")}
+    want = [i for i in sorted(reagents | made | plans) if str(i) not in items]
+    if want:
+        bz = bz or client_or_none(settings)
+    if want and bz:
+        progress(f"Item details for {len(want)} leveling reagents and plans (Blizzard)…")
+        for n, iid in enumerate(want, 1):
+            if n % 50 == 0:
+                progress(f"Item details {n}/{len(want)}…")
+                _save("recipes.json", db)
+            try:
+                it = bz.item(iid)
+            except Exception:
+                continue
+            if it:
+                items[str(iid)] = it
+    _save("recipes.json", db)
+    return lv
+
+
+def client_or_none(settings):
+    try:
+        return client(settings) if settings.get("client_id") else None
+    except Exception:
+        return None
+
+
 SOURCE_RETRY = 3 * 24 * 3600  # Zephras's vendor/drop records grow as players upload
 
 
@@ -335,6 +405,18 @@ def load_prices() -> dict:
 
 class Busy(Exception):
     pass
+
+
+def log_error(what: str, trace: str):
+    """Append an error with its traceback to errors.log (the app runs without a console)."""
+    try:
+        path = data_dir() / "errors.log"
+        if path.exists() and path.stat().st_size > 500_000:
+            path.replace(data_dir() / "errors.old.log")
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {what}\n{trace}\n")
+    except OSError:
+        pass
 
 
 class _Lock:
@@ -560,10 +642,13 @@ def sync_character(settings, progress=print, bz=None) -> dict:
 
     summary = {"skills": {}, "known": 0, "unmatched": [], "professions": sorted(profs)}
     known = set(settings.get("known", []))
+    names = dict(settings.get("known_names") or {})
     for prof in PROFESSIONS:
         p = profs.get(prof)
         if not p:
             continue
+        if p["known"]:  # by name too, for leveling (enchants make no item)
+            names[prof] = sorted({n.lower() for _, n in p["known"] if n})
         if p["skill"] is not None:
             settings["skills"][prof] = int(p["skill"])
             summary["skills"][prof] = int(p["skill"])
@@ -583,6 +668,7 @@ def sync_character(settings, progress=print, bz=None) -> dict:
         known = (known - mine) | found
         summary["known"] += len(found)
     settings["known"] = sorted(known)
+    settings["known_names"] = names
     settings["character_synced"] = time.time()
     save_settings(settings)
     progress(f"Synced {summary['known']} known recipes")

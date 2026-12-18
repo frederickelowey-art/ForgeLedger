@@ -559,5 +559,126 @@ class ParserTests(unittest.TestCase):
         self.assertTrue(wheel["new_in_forever"])
 
 
+# Two rows copied (trimmed) from zephras.com/forever/enUS/profession/164/ and /333/.
+ZEPHRAS_LEVEL_ROWS = (
+    '<tr data-category="mail-belts" data-src="trainer" data-low="70" data-high="110"><td>'
+    '<a class="link has-tip" href="/forever/enUS/spell/2661/">Copper Chain Belt<span class="tip"'
+    ' aria-hidden="true"><span class="tip-pair"><span>8 sec cast</span><span></span></span>'
+    '</span></a></td><td><a class="loot-item has-tip" href="/forever/enUS/item/2851/"><span '
+    'class="q2">Copper Chain Belt</span></a></td><td><span class="reagents"><a href="/forever/'
+    'enUS/item/2840/" class="reagent has-tip"><span class="reagent-count" aria-hidden="true">6'
+    '</span><span class="visually-hidden">Copper Bar \u00d76</span></a></span></td><td><span '
+    'class="skill-steps"><span class="skill-orange is-classic"><span class="visually-hidden">'
+    'orange </span>30<span class="visually-hidden"> (Classic-based)</span></span><span class='
+    '"skill-yellow"><span class="visually-hidden">yellow </span>70</span><span class="skill-'
+    'green"><span class="visually-hidden">green </span>90</span><span class="skill-gray"><span'
+    ' class="visually-hidden">gray </span>110</span></span></td><td><span>Trainer</span><span '
+    'class="cell-sub"> Ug&#39;thok</span></td><td>Belts</td></tr>'
+    '<tr data-category="bracer-enchants" data-src="with-the-skill" data-low="20"><td><a class='
+    '"link has-tip" href="/forever/enUS/spell/7418/">Enchant Bracer - Inferior Stamina</a></td>'
+    '<td>-</td><td><span class="reagents"><a href="/forever/enUS/item/247786/" class="reagent '
+    'has-tip"><span class="visually-hidden">Mote of Magic</span></a></span></td><td><span class='
+    '"skill-steps"><span class="skill-yellow"><span class="visually-hidden">yellow </span>20'
+    '</span><span class="skill-green"><span class="visually-hidden">green </span>22</span><span'
+    ' class="skill-gray"><span class="visually-hidden">gray </span>25</span></span></td><td>'
+    '<span>With the skill</span></td><td>Bracer Enchants</td></tr>'
+    '<tr data-category="mail-boots" data-src="not-recorded-yet"><td><a class="loot-item has-tip"'
+    ' href="/forever/enUS/item/251332/"><span class="q3">Plans: Gemmed Copper Boots</span></a>'
+    '</td><td><a class="loot-item has-tip" href="/forever/enUS/item/250620/">Gemmed Copper Boots'
+    '</a></td><td><span class="reagents"><a href="/forever/enUS/item/2840/" class="reagent has-'
+    'tip"><span class="reagent-count" aria-hidden="true">2</span><span class="visually-hidden">'
+    'Copper Bar \u00d72</span></a></span></td><td><span class="skill-steps"><span class="skill-'
+    'orange"><span class="visually-hidden">orange </span>35</span><span class="skill-yellow">'
+    '<span class="visually-hidden">yellow </span>40</span><span class="skill-green"><span class='
+    '"visually-hidden">green </span>40</span><span class="skill-gray"><span class="visually-'
+    'hidden">gray </span>40</span></span></td><td>-</td><td>Boots</td></tr>')
+
+# Lines copied from What's Training's Crafting/Recipes/Camelot/Blacksmithing.lua
+WT_LUA = """local _, ns = ...
+ns.Recipes = ns.Recipes or {}
+ns.Recipes[164] = {
+    { spell = 2661, skill = 30, creates = 2851, source = { "trainer" }, cost = 100 },
+    { spell = 3100, skill = 50, rank = "Journeyman", source = { "trainer" }, cost = 500, level = 10 },
+    { spell = 3321, skill = 30, creates = 3471, teach = 3609, source = { "drop", "quest", "fishing", "pickpocket" }, bound = false, questFaction = "Alliance" },
+    { spell = 1252229, skill = 35, creates = 250620, teach = 251332, source = { "trainer" }, cost = 100, bound = true },
+}
+"""
+
+
+class LevelingTests(unittest.TestCase):
+    def test_parse_rows(self):
+        from fl import zephras
+        rows = zephras.parse_leveling(ZEPHRAS_LEVEL_ROWS)
+        belt, enchant, boots = rows
+        self.assertEqual((belt["spell"], belt["item"], belt["orange"], belt["yellow"],
+                          belt["green"], belt["gray"]), (2661, 2851, 30, 70, 90, 110))
+        self.assertTrue(belt["orange_classic"])
+        self.assertEqual(belt["reagents"], [[2840, 6, "Copper Bar"]])
+        self.assertEqual(belt["cast"], 8.0)
+        self.assertIsNone(enchant["item"])  # enchants make no item
+        self.assertIsNone(enchant["orange"])
+        self.assertEqual(enchant["reagents"], [[247786, 1, "Mote of Magic"]])
+        self.assertEqual((boots["plan"], boots["name"], boots["spell"]),
+                         (251332, "Gemmed Copper Boots", None))
+
+    def test_whatstraining(self):
+        from fl import whatstraining
+        spells = whatstraining.parse_file(WT_LUA)
+        self.assertEqual(spells[2661]["cost"], 100)
+        self.assertEqual(spells[2661]["profession"], 164)
+        self.assertEqual(spells[3321]["faction"], "Alliance")
+        self.assertTrue(spells[1252229]["bound"])
+        self.assertEqual(spells[3100]["rank"], "Journeyman")
+
+    def test_chance_and_route(self):
+        self.assertEqual(engine.skillup_chance(60, 70, 110), 1.0)
+        self.assertAlmostEqual(engine.skillup_chance(90, 70, 110), 0.5)
+        self.assertEqual(engine.skillup_chance(110, 70, 110), 0.0)
+        recs = [{"key": "a", "learn_at": 1, "orange": None, "yellow": 10, "gray": 30, "each": 10,
+                 "learn": 0},
+                {"key": "b", "orange": 20, "yellow": 40, "gray": 60, "each": 30, "learn": 100},
+                {"key": "c", "orange": 25, "yellow": 45, "gray": 65, "each": 25, "learn": 5000}]
+        r = engine.level_route(recs, 1, 60)
+        self.assertEqual([(s["rec"]["key"], s["from"], s["to"]) for s in r["steps"]],
+                         [("a", 1, 24), ("b", 24, 60)])
+        # 1-9 orange (9 crafts), 10-23 at 20/(30-s); then 16 orange crafts of b + 20*H(20)
+        h = lambda n: sum(1 / k for k in range(1, n + 1))
+        self.assertAlmostEqual(r["steps"][0]["crafts"], 9 + 20 * (h(20) - h(6)))
+        self.assertAlmostEqual(r["steps"][1]["crafts"], 16 + 20 * h(20))
+        self.assertIsNone(r["stuck_at"])
+        self.assertEqual(engine.level_route(recs, 1, 70)["stuck_at"], 65)
+
+    def test_ranks_needed(self):
+        from fl import leveling
+        ranks = [{"rank": "Journeyman", "at": 50, "cap": 150, "cost": 500},
+                 {"rank": "Expert", "at": 125, "cap": 225, "cost": 5000},
+                 {"rank": "Artisan", "at": 200, "cap": 300, "cost": 50000}]
+        self.assertEqual([r["rank"] for r in leveling.ranks_needed(ranks, 1, 300)],
+                         ["Journeyman", "Expert", "Artisan"])
+        self.assertEqual([r["rank"] for r in leveling.ranks_needed(ranks, 150, 300)],
+                         ["Expert", "Artisan"])
+        self.assertEqual(leveling.ranks_needed(ranks, 100, 140), [])
+
+    def test_candidates(self):
+        from fl import leveling, whatstraining, zephras
+        rows = zephras.parse_leveling(ZEPHRAS_LEVEL_ROWS)
+        spells = whatstraining.parse_file(WT_LUA)
+        wt = {"spells": spells, "by_teach": {e["teach"]: dict(e, spell=s) for s, e in
+                                             spells.items() if e["teach"]}}
+        prices = {2840: {"market": 50}, 247786: {"market": 7}}
+        pricer = engine.Pricer(prices, {}, {}, "market")
+        recs, skipped = leveling.candidates("Blacksmithing", rows, wt, pricer, {}, prices,
+                                            set(), set())
+        by = {r["name"]: r for r in recs}
+        self.assertEqual(by["Copper Chain Belt"]["learn"], 100)  # trainer fee from the addon
+        self.assertEqual(by["Copper Chain Belt"]["each"], 300)
+        self.assertEqual(by["Enchant Bracer - Inferior Stamina"]["learn"], 0)
+        self.assertEqual(by["Gemmed Copper Boots"]["how"], "Trainer")  # bound plan, trainer
+        self.assertEqual(by["Gemmed Copper Boots"]["learn_at"], 35)
+        recs, _ = leveling.candidates("Blacksmithing", rows, wt, pricer, {}, prices, {2851},
+                                      set())
+        self.assertEqual({r["name"]: r["how"] for r in recs}["Copper Chain Belt"], "Known")
+
+
 if __name__ == "__main__":
     unittest.main()

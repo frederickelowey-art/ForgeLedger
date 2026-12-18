@@ -12,8 +12,9 @@ that context.
 - WoW Forever data only, never Classic or other editions. US PvP Horde prices only.
 - Back claims with live AH prices and measured data, not guesses or memory.
 - Desktop app only. No in-game addon for now; they may want a companion addon later.
-- Only the **required skill** of a recipe matters. Don't show the orange/yellow/green/grey
-  skill-up colors.
+- On the Crafts/Plan/Recipes tabs only the **required skill** of a recipe matters (no skill-up
+  colors there). The **Leveling** tab (owner's ask, inspired by timesaver.gg's Forever leveling
+  tool) does show orange/yellow/green/gray.
 - A plan's AH price counts as a one-time **start-up cost**, shown separately from profit per
   craft together with the number of crafts needed to pay it off.
 - UI style: dark panels with gold accents, matching a BiS gear addon they use. That means filter
@@ -82,6 +83,20 @@ that context.
   expected profit, crafting minutes and reagents. The Crafts "Gold/hr" column is the capped 1-hour
   profit (owner: an uncapped rate on items nobody buys is meaningless). Liquidity: Profit/day = profit × sold/day ×
   share; "Sells in" = 24 h / sold per day; "Quick sale" = ≤6 h and ≥60% of listings sell.
+- `fl/leveling.py` + `engine.level_route`: the Leveling tab, cheapest route between two skills.
+  Recipes and skill-up levels from Zephras profession pages (`zephras.parse_leveling`, every row
+  incl. enchants and plan rows, which link the plan item instead of the spell), cached weekly in
+  leveling.json by `store.update_leveling` (also fetches Blizzard item details for new reagents
+  and plans). Chance per craft = 1 below yellow, (gray − skill)/(gray − yellow) after. DP over skill
+  points; one-time cost per recipe (known 0, trainer fee, plan on AH or vendor buy_price; Horde).
+  Transmutes and cooldown recipes are excluded (Iron to Gold has a 1 h cooldown per Zephras).
+- `fl/whatstraining.py`: reads the What's Training addon (MIT) from the owner's Forever install
+  (registry InstallPath, D:\Battlenet\World of Warcraft\_forever_ on their PC): its
+  `Crafting/Recipes/Camelot` files ("camelot" = Forever's game type) give per spell the learn
+  skill, trainer fee, plan item (`teach`), bound plans, faction limits, and rank fees
+  (Journeyman 5s @50, Expert 50s @125, Artisan 5g @200). Local files only, nothing downloaded.
+  Other addons the owner has (AtlasLootClassic_Crafting, TradeSkillMaster, Auctionator, Questie)
+  are in the same AddOns folder if more data is needed.
 - `fl/store.py`: settings and data files in `%APPDATA%\ForgeLedger` (`settings.json`,
   `recipes.json`, `prices.json`, `snapshot.json`, `umbral.json`, `collector.log`). There's a
   lock file so the app and the collector never update at the same time.
@@ -108,6 +123,9 @@ that context.
   the terms. Links that open Wowhead in the owner's browser are fine (the detail panel has one per
   plan). SeeMeta has no item pages of its own (it links to Wowhead), so Zephras is the plan-source
   data.
+- Errors: background jobs log tracebacks to errors.log in the data folder (pythonw has no
+  console); automatic jobs (auto-refresh, background data) show failures in the header, not a
+  dialog. Check errors.log first when the owner reports an error.
 - Recipe data and some endpoint shapes are unofficial for Forever. Fail with a clear message,
   never with silently wrong numbers.
 

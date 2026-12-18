@@ -525,3 +525,86 @@ def craft_cap(per_day, share: float, hours: float, qty: float = 1, cooldown=None
 def hours_to_sell(per_day):
     """About how long until the next sale at market price (you're first in line)."""
     return 24.0 / per_day if per_day else None
+
+
+# ---------------------------------------------------------------- profession leveling
+def skillup_chance(skill: int, yellow: int, gray: int) -> float:
+    """Chance one craft raises the skill: certain while orange (below yellow), then falling in
+    a straight line to nothing at gray, (gray - skill) / (gray - yellow), the formula players
+    measured in Classic."""
+    if skill >= gray:
+        return 0.0
+    if skill < yellow or gray <= yellow:
+        return 1.0
+    return (gray - skill) / (gray - yellow)
+
+
+def learn_level(rec: dict) -> int:
+    """Skill a recipe can be learned at: "learn_at" when known (What's Training, or 1 for
+    recipes that come with the profession), else its orange level, else its yellow one."""
+    for k in ("learn_at", "orange", "yellow"):
+        if rec.get(k) is not None:
+            return rec[k]
+    return 1
+
+
+def level_route(recipes: list[dict], start: int, target: int) -> dict:
+    """The cheapest way from skill `start` to `target`.
+
+    recipes: {"key", "orange", "yellow", "gray", "each": copper per craft, "learn": one-time
+    copper (trainer fee, plan price; 0 if known)}; recipes with each=None are skipped.
+    Each step uses one recipe for a run of skill points; a point at skill s takes 1/chance(s)
+    crafts on average. Dynamic programming over skill points; a recipe's one-time cost is paid
+    once per run (a route that comes back to a recipe pays again, which rarely matters).
+    Returns {"steps": [{"rec", "from", "to", "crafts", "reagents_cost", "learn"}], "total",
+    "crafts", "stuck_at": skill no recipe can raise, or None}.
+    """
+    usable = [r for r in recipes if r.get("each") is not None and r["gray"] > start
+              and learn_level(r) < target]
+    INF = float("inf")
+    best = {start: 0.0}
+    back = {}
+    # per recipe: running prefix cost P (sum of each/chance) and best (best[a] - P[a], a)
+    run = {id(r): [0.0, None] for r in usable}
+    reached = start
+    for b in range(start + 1, target + 1):
+        s = b - 1  # the point gained by going s -> b
+        if s not in best:
+            break
+        cand = (INF, None, None)
+        for r in usable:
+            st = run[id(r)]
+            if s < learn_level(r) or s >= r["gray"]:
+                st[1] = None  # the run is broken; it must restart later
+                continue
+            here = best[s] - st[0]
+            if st[1] is None or here < st[1][0]:
+                st[1] = (here, s)
+            st[0] += r["each"] / skillup_chance(s, r["yellow"], r["gray"])
+            total = st[1][0] + st[0] + (r.get("learn") or 0)
+            if total < cand[0]:
+                cand = (total, r, st[1][1])
+        if cand[1] is None:
+            break
+        best[b] = cand[0]
+        back[b] = (cand[1], cand[2])
+        reached = b
+    steps, b = [], reached
+    while b > start:
+        r, a = back[b]
+        crafts = sum(1 / skillup_chance(s, r["yellow"], r["gray"]) for s in range(a, b))
+        steps.append({"rec": r, "from": a, "to": b, "crafts": crafts,
+                      "reagents_cost": crafts * r["each"], "learn": r.get("learn") or 0})
+        b = a
+    steps.reverse()
+    merged = []
+    for st in steps:  # the same recipe in back-to-back runs is one step
+        if merged and merged[-1]["rec"] is st["rec"] and merged[-1]["to"] == st["from"]:
+            m = merged[-1]
+            m["to"], m["crafts"] = st["to"], m["crafts"] + st["crafts"]
+            m["reagents_cost"] += st["reagents_cost"]
+        else:
+            merged.append(st)
+    steps = merged
+    return {"steps": steps, "total": best[reached], "crafts": sum(s["crafts"] for s in steps),
+            "stuck_at": reached if reached < target else None}
