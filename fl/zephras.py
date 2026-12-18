@@ -24,7 +24,11 @@ import urllib.request
 BASE = "https://zephras.com/forever/enUS"
 HOME = "https://zephras.com/forever/enUS/"
 CREDIT = "Craft times: Zephras"
-PROFESSIONS = {"Blacksmithing": 164, "Mining": 186}
+# every Forever profession with crafts (skill line ids, the same in Blizzard's API)
+PROFESSIONS = {
+    "Alchemy": 171, "Blacksmithing": 164, "Enchanting": 333, "Engineering": 202,
+    "Leatherworking": 165, "Tailoring": 197, "Mining": 186, "Cooking": 185, "First Aid": 129,
+}
 USER_AGENT = "ForgeLedger (personal WoW Forever crafting tool)"
 PAUSE = 0.4  # seconds between item pages, to be gentle
 
@@ -33,6 +37,8 @@ CELL_RE = re.compile(r"<td[^>]*>(.*?)</td>", re.S)
 SPELL_RE = re.compile(r'href="/forever/enUS/spell/(\d+)/"')
 ITEM_RE = re.compile(r'href="/forever/enUS/item/(\d+)/"')
 CAST_RE = re.compile(r">\s*(\d+(?:\.\d+)?)\s+(sec|min)\s+cast\s*<")
+COOLDOWN_RE = re.compile(r">\s*(\d+(?:\.\d+)?)\s+(sec|min|hours?|days?)\s+cooldown\s*<")
+UNIT = {"sec": 1, "min": 60, "hour": 3600, "hours": 3600, "day": 86400, "days": 86400}
 PANEL_RE = re.compile(r'<section[^>]*\bid="([\w-]+)"[^>]*role="tabpanel"[^>]*>(.*?)</section>', re.S)
 H2_RE = re.compile(r"<h2[^>]*>(.*?)</h2>", re.S)
 P_RE = re.compile(r"<p[^>]*>(.*?)</p>", re.S)
@@ -69,8 +75,15 @@ def cast_seconds(html: str):
     return float(m.group(1)) * (60 if m.group(2) == "min" else 1)
 
 
-def parse_profession(html: str) -> dict[int, float]:
-    """{crafted item id: cast seconds} for recipe rows that show their spell (trainer recipes)."""
+def cooldown_seconds(fragment: str):
+    """A recipe's cooldown ("95 hours cooldown", e.g. Mooncloth, transmutes), or None."""
+    m = COOLDOWN_RE.search(fragment)
+    return float(m.group(1)) * UNIT[m.group(2)] if m else None
+
+
+def parse_profession(html: str) -> dict[int, dict]:
+    """{crafted item id: {"cast": seconds, "cooldown": seconds or None}} for recipe rows that
+    show their spell (trainer recipes)."""
     out = {}
     for row in ROW_RE.finditer(html):
         cells = CELL_RE.findall(row.group(1))
@@ -79,17 +92,24 @@ def parse_profession(html: str) -> dict[int, float]:
         item = ITEM_RE.search(cells[1])
         secs = cast_seconds(cells[0])
         if item and secs is not None:
-            out.setdefault(int(item.group(1)), secs)
+            out.setdefault(int(item.group(1)), {"cast": secs,
+                                                "cooldown": cooldown_seconds(cells[0])})
     return out
 
 
 def parse_item(html: str):
-    """Cast time of the recipe in an item page's "Created by" table, or None."""
+    """{"cast", "cooldown"} of the recipe in an item page's "Created by" table, or None. The
+    cooldown is read from the same table row as the cast time."""
     i = html.find("Created by")
     while i != -1:
-        secs = cast_seconds(html[i:i + 20000])
+        part = html[i:i + 20000]
+        for row in ROW_RE.finditer(part):
+            secs = cast_seconds(row.group(1))
+            if secs is not None:
+                return {"cast": secs, "cooldown": cooldown_seconds(row.group(1))}
+        secs = cast_seconds(part)  # no table rows: the cast time anywhere in the section
         if secs is not None:
-            return secs
+            return {"cast": secs, "cooldown": None}
         i = html.find("Created by", i + 10)
     return None
 
@@ -138,7 +158,7 @@ class ZephrasClient:
         self._get = opener or _http
         self.pause = pause
 
-    def profession(self, name: str) -> dict[int, float]:
+    def profession(self, name: str) -> dict[int, dict]:
         return parse_profession(self._get(f"{BASE}/profession/{PROFESSIONS[name]}/"))
 
     def item_cast(self, item_id: int):
@@ -151,10 +171,27 @@ class ZephrasClient:
 
     def item_sources(self, item_id: int):
         """parse_sources() for an item, or None if Zephras has no page for it."""
+        if self.pause:
+            time.sleep(self.pause)
         try:
             return parse_sources(self._get(f"{BASE}/item/{item_id}/"))
         except NotFound:
             return None
+
+
+def vendor_seller(sources) -> str | None:
+    """The first vendor that sells an item without limited stock (e.g. "Sumi (Blacksmithing
+    Supplier)"), from parse_sources() output, or None."""
+    if not sources:
+        return None
+    limited = {row[0].split(" (")[0] for lst in sources["lists"]
+               if lst["title"].lower().startswith("sold in limited") for row in lst["rows"]}
+    for lst in sources["lists"]:
+        if lst["title"].lower() == "sold by":
+            for row in lst["rows"]:
+                if row and row[0].split(" (")[0] not in limited:
+                    return row[0]
+    return None
 
 
 def item_url(item_id: int) -> str:

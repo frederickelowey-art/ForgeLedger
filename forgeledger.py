@@ -1,4 +1,4 @@
-"""ForgeLedger: which Blacksmithing and Mining crafts make money on your WoW Forever auction house.
+"""ForgeLedger: which crafts make money on your WoW Forever auction house.
 
 Run:  python forgeledger.py   (or double-click "Start ForgeLedger.bat" on Windows)
 Needs Python 3.10+ (tkinter comes with the python.org installer on Windows).
@@ -143,7 +143,7 @@ class App(tk.Tk):
         self.after(1500, self._periodic_update_check)
         self.after(2500, self._offer_shortcut)
         self.after(3500, self._umbral_if_due)
-        self.after(8000, self._casts_if_due)
+        self.after(8000, self._new_professions_if_due)
 
     # ================================================================== icon & shortcut
     def _set_icon(self):
@@ -262,12 +262,49 @@ class App(tk.Tk):
             self.detail.pack(side="left", fill="y", padx=(0, 8), before=self.center)
 
     # ================================================================== crafts page
+    def _prof_chips(self, page, refill):
+        """A row of profession chips. Starts with the professions you have a skill in (all of
+        them if none is set); your choice is remembered."""
+        row = tk.Frame(page, bg=PANEL)
+        row.pack(fill="x", padx=12, pady=(12, 0))
+        saved = self.settings.get("show_professions")
+        if saved is None:
+            mine = [p for p, v in self.settings.get("skills", {}).items() if v is not None]
+            saved = mine or list(store.PROFESSIONS)
+        out = {}
+
+        def changed():
+            self.settings["show_professions"] = [p for p, v in out.items() if v.get()]
+            store.save_settings(self.settings)
+            refill()
+        chips = []
+        for prof in store.PROFESSIONS:
+            out[prof] = tk.BooleanVar(value=prof in saved)
+            chips.append(ui.Chip(row, prof, ui.CHIP.get(prof, GOLD), out[prof], self.f, changed))
+
+        def flow(_=None):
+            """Lay the chips out left to right, wrapping to a new line when the row is full."""
+            width = max(row.winfo_width(), 200)
+            x = y = 0
+            h = max(c.winfo_reqheight() for c in chips) + 6
+            for c in chips:
+                w = c.winfo_reqwidth() + 6
+                if x and x + w > width:
+                    x, y = 0, y + h
+                c.place(x=x, y=y)
+                x += w
+            if int(row.cget("height")) != y + h:
+                row.configure(height=y + h)
+        row.bind("<Configure>", flow)
+        row.after_idle(flow)
+        return out
+
+
     def _build_crafts(self, parent):
         page = tk.Frame(parent, bg=PANEL)
+        self.v_prof = self._prof_chips(page, lambda: (self.fill_crafts(), self.fill_plan()))
         bar = tk.Frame(page, bg=PANEL)
-        bar.pack(fill="x", padx=12, pady=(12, 8))
-        self.v_bs = tk.BooleanVar(value=True)
-        self.v_mn = tk.BooleanVar(value=True)
+        bar.pack(fill="x", padx=12, pady=(0, 8))
         self.v_known = tk.BooleanVar(value=self.settings.get("use_known_recipes", False))
         self.v_skill = tk.BooleanVar(value=True)
         self.v_profit = tk.BooleanVar(value=False)
@@ -279,15 +316,13 @@ class App(tk.Tk):
         tk.Label(bar, text="🔍", bg=PANEL, fg=MUTED, font=self.f.body).pack(side="right", padx=4)
         self.v_search.trace_add("write", lambda *_: self.fill_crafts())
         for text, color, var, cmd in (
-                ("Blacksmithing", ui.CHIP["Blacksmithing"], self.v_bs, self.fill_crafts),
-                ("Mining", ui.CHIP["Mining"], self.v_mn, self.fill_crafts),
                 ("Known recipes", ui.CHIP["known"], self.v_known, self._known_toggled),
                 ("At my skill", ui.CHIP["skill"], self.v_skill, self.fill_crafts),
                 ("Profitable", ui.CHIP["profit"], self.v_profit, self.fill_crafts),
                 ("Selling", ui.CHIP["selling"], self.v_selling, self.fill_crafts),
                 ("Quick sale", ui.CHIP["profit"],
                  self.v_quick, self.fill_crafts),
-                ("Grindable", ui.CHIP["Mining"], self.v_grind, self.fill_crafts)):
+                ("Grindable", ui.CHIP["grind"], self.v_grind, self.fill_crafts)):
             ui.Chip(bar, text, color, var, self.f, cmd).pack(side="left", padx=(0, 6))
 
         tiles = tk.Frame(page, bg=PANEL)
@@ -319,11 +354,7 @@ class App(tk.Tk):
     def compute(self):
         recs = self.recipes.get("recipes", [])
         items = self.recipes.get("items", {})
-        vendor = {}
-        for k in self.settings.get("vendor_items", {}):
-            it = items.get(str(k))
-            if it and it.get("buy_price"):
-                vendor[int(k)] = it["buy_price"]
+        vendor = store.vendor_prices(self.settings, items)
         prices = {int(k): dict(v) for k, v in self.prices.get("items", {}).items()}
         now = time.time()
         self.demand = {}
@@ -352,7 +383,7 @@ class App(tk.Tk):
             p["recent"] = engine.blend(avgs, p["market"])
         self.priced = prices
         known = set(self.settings.get("known", [])) if self.v_known.get() else None
-        skills = {k: v for k, v in self.settings.get("skills", {}).items() if v is not None}
+        skills = self._skills()
         vendor_sell = {int(k): it["vendor_sell"] for k, it in items.items() if it.get("vendor_sell")}
         sale_rates = {int(k): t["sale_rate"] for k, t in self.tsm.items()
                       if t.get("sale_rate") is not None}
@@ -384,9 +415,10 @@ class App(tk.Tk):
         planner = engine.TimePlanner({r["item_id"]: r for r in recs}, buy_price, can_craft, casts)
         engine.attach_time_options(self.rows, planner)
         share = float(self.settings.get("sales_share", 0.5))
-        days = self._sell_hours() / 24
-        self.caps = {r["recipe"]["item_id"]: engine.demand_cap(self._per_day(r), share, days)
-                     for r in self.rows}
+        hours = self._sell_hours()
+        self.caps = {r["recipe"]["item_id"]: engine.craft_cap(
+            self._per_day(r), share, hours, r["recipe"].get("qty", 1), r["recipe"].get("cooldown"))
+            for r in self.rows}
         pool = [r for r in self.rows if r["options"]]
         # each recipe on its own: the whole window spent crafting only that recipe, stopping at
         # what will sell. Gold/hr is that hour's profit, not the uncapped crafting speed.
@@ -526,7 +558,7 @@ class App(tk.Tk):
 
     def fill_crafts(self):
         q = self.v_search.get().strip().lower()
-        profs = [p for p, v in (("Blacksmithing", self.v_bs), ("Mining", self.v_mn)) if v.get()]
+        profs = [p for p, v in self.v_prof.items() if v.get()]
         shown = []
         for r in self.rows:
             rec = r["recipe"]
@@ -613,6 +645,14 @@ class App(tk.Tk):
             self.show_detail(self.selected)
 
     # ================================================================== plan page
+    def _skills(self):
+        """Skill per profession for "can I craft it". Once any skill is filled in, a blank one
+        means you don't have that profession (0); with none filled in, everything counts."""
+        raw = self.settings.get("skills", {})
+        if all(v is None for v in raw.values()):
+            return {}
+        return {p: (v if v is not None else 0) for p, v in raw.items()}
+
     def _sell_hours(self):
         return float(self.settings.get("sell_hours", 8))
 
@@ -627,7 +667,7 @@ class App(tk.Tk):
                                   justify="left", wraplength=900)
         self.plan_note.pack(fill="x", pady=(2, 0))
         cols = [("rank", "#", 34, "e", False), ("item", "Item", 180, "w", True),
-                ("make", "Make", 56, "e", False), ("gold", "Expected profit", 110, "e", False),
+                ("make", "Make", 84, "e", False), ("gold", "Expected profit", 116, "e", False),
                 ("each", "Profit each", 86, "e", False), ("time", "Crafting", 70, "e", False),
                 ("sold", "Sold/day", 66, "e", False), ("how", "Reagents", 260, "w", False)]
         self.pt = ui.Table(page, cols, self.f, on_select=self.show_detail,
@@ -660,7 +700,8 @@ class App(tk.Tk):
         rows = []
         for r in self.rows:
             plan = self.session.get(r["recipe"]["item_id"])
-            if r["craftable"] and plan and plan["gold"] > 0:
+            if r["craftable"] and plan and plan["gold"] > 0 and \
+                    self.v_prof[r["recipe"]["profession"]].get():
                 rows.append((r, plan))
         n_of = lambda p: sum(s["n"] for s in p["steps"])
         key, desc = self.sort["plan"]
@@ -685,7 +726,9 @@ class App(tk.Tk):
             per_day = self._per_day(r)
             mins_ = plan["secs"] / 60
             cells = [(f"{n}.", DIM), (rec["name"], self.quality_color(rec["item_id"])),
-                     (str(made), TEXT), (engine.gold_short(plan["gold"]), GOOD),
+                     (str(made) if (rec.get("qty", 1) or 1) == 1
+                      else f"{made} ({made * rec['qty']:g})", TEXT),
+                     (engine.gold_short(plan["gold"]), GOOD),
                      (engine.gold_short(plan["gold"] / made), money_color(plan["gold"])),
                      (f"{mins_:.1f} min" if mins_ < 10 else f"{mins_:.0f} min", TEXT),
                      (f"{per_day:.1f}" if per_day is not None else "—", MUTED),
@@ -777,6 +820,10 @@ class App(tk.Tk):
                          font=self.f.body).pack(side="right", padx=8, pady=5)
                 tag_color = {"craft": ui.CHIP["Mining"], "vendor": ui.CHIP["Blacksmithing"]}.get(how, MUTED)
                 tk.Label(row, text=how, bg=PANEL_2, fg=tag_color, font=self.f.small).pack(side="right")
+            seller = (self.recipes.get("items", {}).get(str(rid)) or {}).get("vendor_from")
+            if how == "vendor" and seller:
+                tk.Label(box, text=f"      sold by {seller} (Zephras)", bg=PANEL, fg=DIM,
+                         font=self.f.small, anchor="w").pack(fill="x")
 
         ui.Section(d, "Demand", self.f, "last 7 days").pack(fill="x", padx=14, pady=(12, 4))
         dm, tsm = self._d(r), self._t(r)
@@ -983,10 +1030,18 @@ class App(tk.Tk):
                                 for s in plan["steps"])
                 lines.append((f"{m} min: {engine.gold_short(plan['gold'])} · {how}",
                               GOOD if plan["gold"] > 0 else DIM))
-            lines.append((f"Capped at {cap} sold (sold/day × your "
+            qty = rec.get("qty", 1) or 1
+            per = f", {qty:g} per craft" if qty != 1 else ""
+            lines.append((f"Capped at {cap} crafts: what sells (sold/day × your "
                           f"{float(self.settings.get('sales_share', 0.5)):.0%} share × "
-                          f"{self._sell_hours():g} h trade window)."
-                          if cap else "No sales data, so no time plan.", DIM))
+                          f"{self._sell_hours():g} h trade window{per})."
+                          if cap else "Fewer than one craft's worth sells in your trade window, "
+                                      "so no time plan.", DIM))
+        cd = rec.get("cooldown")
+        if cd:
+            span = f"{cd / 86400:g} days" if cd >= 86400 else f"{cd / 3600:g} h"
+            lines.append((f"{span} cooldown (Zephras): at most "
+                          f"{max(1, int(self._sell_hours() * 3600 // cd))} per session.", GOLD_SOFT))
         for line, color in lines:
             tk.Label(d, text=line, bg=PANEL, fg=color, font=self.f.small, anchor="w",
                      justify="left", wraplength=DETAIL_WRAP).pack(fill="x", padx=16)
@@ -1010,14 +1065,11 @@ class App(tk.Tk):
     # ================================================================== recipes page
     def _build_recipes(self, parent):
         page = tk.Frame(parent, bg=PANEL)
+        self.rv_prof = self._prof_chips(page, lambda: self.fill_recipes())
         bar = tk.Frame(page, bg=PANEL)
-        bar.pack(fill="x", padx=12, pady=(12, 8))
-        self.rv_bs = tk.BooleanVar(value=True)
-        self.rv_mn = tk.BooleanVar(value=True)
+        bar.pack(fill="x", padx=12, pady=(0, 8))
         self.rv_known = tk.BooleanVar(value=False)
-        for text, color, var in (("Blacksmithing", ui.CHIP["Blacksmithing"], self.rv_bs),
-                                 ("Mining", ui.CHIP["Mining"], self.rv_mn),
-                                 ("Known only", ui.CHIP["known"], self.rv_known)):
+        for text, color, var in (("Known only", ui.CHIP["known"], self.rv_known),):
             ui.Chip(bar, text, color, var, self.f, self.fill_recipes).pack(side="left", padx=(0, 6))
         ui.Button(bar, "Export CSV", self.export_csv, self.f).pack(side="right")
         self.rv_search = tk.StringVar()
@@ -1047,7 +1099,7 @@ class App(tk.Tk):
     def fill_recipes(self):
         q = self.rv_search.get().strip().lower()
         known = set(self.settings.get("known", []))
-        profs = [p for p, v in (("Blacksmithing", self.rv_bs), ("Mining", self.rv_mn)) if v.get()]
+        profs = [p for p, v in self.rv_prof.items() if v.get()]
         key, desc = self.sort["recipes"]
         keyf = {"known": lambda r: r["item_id"] in known, "item": lambda r: r["name"],
                 "req": lambda r: r.get("required_skill") or 0,
@@ -1179,13 +1231,18 @@ class App(tk.Tk):
         self.sync_lbl.pack(fill="x", pady=(2, 6))
         self._sync_text()
         self.v_skills = {}
-        for prof in store.PROFESSIONS:
-            r = tk.Frame(left, bg=PANEL)
-            r.pack(fill="x", pady=3)
-            tk.Label(r, text=f"{prof} skill", bg=PANEL, fg=MUTED, font=self.f.body, width=16,
-                     anchor="w").pack(side="left")
+        tk.Label(left, text="Skills (blank = you don't have it)", bg=PANEL, fg=MUTED,
+                 font=self.f.body, anchor="w").pack(fill="x", pady=(4, 2))
+        grid = tk.Frame(left, bg=PANEL)
+        grid.pack(fill="x")
+        for i, prof in enumerate(store.PROFESSIONS):
+            r, c = divmod(i, 2)
+            tk.Label(grid, text=prof, bg=PANEL, fg=MUTED, font=self.f.body, width=13,
+                     anchor="w").grid(row=r, column=c * 2, sticky="w", pady=2,
+                                      padx=(0 if c == 0 else 14, 4))
             v = tk.StringVar(value="" if s["skills"].get(prof) is None else str(s["skills"][prof]))
-            ttk.Spinbox(r, from_=0, to=300, textvariable=v, width=8).pack(side="left")
+            ttk.Spinbox(grid, from_=0, to=300, textvariable=v, width=6).grid(
+                row=r, column=c * 2 + 1, sticky="w", pady=2)
             self.v_skills[prof] = v
         r = tk.Frame(left, bg=PANEL)
         r.pack(fill="x", pady=(8, 3))
@@ -1419,25 +1476,44 @@ class App(tk.Tk):
             self.refresh_all()
         self.run("Loading Umbral Market data…", fn, done)
 
+    def _new_professions_if_due(self):
+        """After an update adds professions, read their recipes once by itself (the recipe list
+        was built for fewer). Otherwise go on to craft times and vendor reagents."""
+        have = {r["profession"] for r in self.recipes.get("recipes", [])}
+        missing = sorted(set(store.PROFESSIONS) - have)
+        if not have or not missing or self.settings.get("professions_added") == sorted(
+                store.PROFESSIONS) or not self.settings.get("client_id"):
+            self._casts_if_due()
+            return
+        if self.busy:
+            self.after(30_000, self._new_professions_if_due)
+            return
+        self.settings["professions_added"] = sorted(store.PROFESSIONS)
+        store.save_settings(self.settings)
+        self.update_recipes(label=f"Adding {', '.join(missing)}: reading their recipes once "
+                                  f"(about 20 minutes)…", quiet=True)
+
     def _casts_if_due(self):
-        """Read craft times the recipe list doesn't have yet (once; cached in recipes.json)."""
+        """Read craft times and which reagents vendors sell, where the recipe list doesn't have
+        them yet (Zephras; cached in recipes.json)."""
         if self.busy:
             self.after(30_000, self._casts_if_due)
             return
-        if not store.casts_missing(self.recipes):
+        if not store.casts_missing(self.recipes) and not store.vendor_due(self.recipes):
             return
 
         def fn(progress):
-            try:
-                store.update_cast_times(progress)
-            except Exception:  # craft times are a bonus; try again at next start
-                pass
+            for job in (store.update_cast_times, store.update_vendor_flags):
+                try:
+                    job(progress)
+                except Exception:  # a bonus; try again at next start
+                    pass
             return store.load_recipes()
 
         def done(db):
             self.recipes = db
             self.refresh_all()
-        self.run("Reading craft times…", fn, done)
+        self.run("Reading craft times and vendor reagents…", fn, done)
 
     def _umbral_status(self) -> tuple[str, str]:
         """Why an item has no TSM sales line, in words."""
@@ -1454,9 +1530,10 @@ class App(tk.Tk):
 
     def _sync_text(self):
         when = self.settings.get("character_synced")
-        txt = ("Name and surname as shown in game, e.g. Hamilcar Valka. Sync reads your "
-               "Blacksmithing and Mining skill and every recipe you know. It also runs on "
-               "each price update.")
+        txt = ("Name and surname as shown in game, e.g. Hamilcar Valka. For alts, list them all "
+               "separated by commas. Sync reads every profession's skill (the highest across "
+               "your characters) and every recipe any of them knows. It also runs on each "
+               "price update.")
         if when:
             txt = f"Last synced {ago(when)}. " + txt
         self.sync_lbl.configure(text=txt)
@@ -1478,7 +1555,7 @@ class App(tk.Tk):
                 skills = ", ".join(f"{k} {v}" for k, v in summary["skills"].items()) or "none found"
                 msg = f"Skills: {skills}\nKnown recipes found: {summary['known']}"
                 if not summary["skills"]:
-                    msg += ("\n\nBlizzard returned no Blacksmithing or Mining for this character "
+                    msg += ("\n\nBlizzard returned no crafting profession for these characters "
                             f"(it listed: {', '.join(summary['professions']) or 'nothing'}).")
                 if summary["unmatched"]:
                     msg += (f"\n\n{len(summary['unmatched'])} recipes didn't match the recipe list "
@@ -1512,18 +1589,18 @@ class App(tk.Tk):
             self.refresh_all()
         self.run("Updating prices…", lambda pr: store.update_prices(self.settings, pr), done)
 
-    def update_recipes(self, then_prices=False):
+    def update_recipes(self, then_prices=False, label="Updating recipes…", quiet=False):
         self.save_settings(quiet=True)
 
         def done(db):
             self.recipes = db
             self.refresh_all()
-            if db.get("notes"):
+            if db.get("notes") and not quiet:
                 messagebox.showinfo(APP, "Recipes updated. Notes:\n\n" + "\n".join(db["notes"][:15]))
             if then_prices:
                 self.after(100, self.update_prices)
             self.after(2000, self._casts_if_due)
-        self.run("Updating recipes…", lambda pr: store.update_recipes(self.settings, pr), done)
+        self.run(label, lambda pr: store.update_recipes(self.settings, pr), done)
 
     def load_houses(self):
         self.save_settings(quiet=True)

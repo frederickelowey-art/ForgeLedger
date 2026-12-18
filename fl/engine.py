@@ -511,6 +511,17 @@ def demand_cap(per_day, share: float, days: float) -> int:
     return int(per_day * share * days)
 
 
+def craft_cap(per_day, share: float, hours: float, qty: float = 1, cooldown=None) -> int:
+    """Crafts worth making in a session: the items that sell in the trade window (sold/day x
+    your share x hours/24) divided by items per craft (a bronze smelt makes 2 bars, ammo 200),
+    and no more than a cooldown allows (Mooncloth, transmutes: one per cooldown, at least 1)."""
+    units = demand_cap(per_day, share, hours / 24)
+    n = int(units // (qty or 1))
+    if cooldown:
+        n = min(n, max(1, int(hours * 3600 // cooldown)))
+    return n
+
+
 def hours_to_sell(per_day):
     """About how long until the next sale at market price (you're first in line)."""
     return 24.0 / per_day if per_day else None

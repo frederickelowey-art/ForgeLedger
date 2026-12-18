@@ -93,8 +93,10 @@ def fake_blizzard(url, headers, data):
 
 
 def fake_seemeta(url):
-    name = "blacksmithing" if "blacksmithing" in url else "mining"
-    return (HERE / "fixtures" / f"seemeta_{name}.html").read_text()
+    for name in ("blacksmithing", "mining"):
+        if url.rstrip("/").split("/")[-1] == name:
+            return (HERE / "fixtures" / f"seemeta_{name}.html").read_text()
+    return "<html><body><p>No recipes</p></body></html>"  # the other professions
 
 
 class EngineTests(unittest.TestCase):
@@ -268,6 +270,12 @@ class TimeTests(unittest.TestCase):
         plan = engine.plan_window([row], 2, {2: 2})   # 120 s: both smelted (80 s)
         self.assertAlmostEqual(plan["gold"], 4400)
 
+    def test_craft_cap(self):
+        self.assertEqual(engine.craft_cap(2917, 0.5, 8, qty=2), 243)        # bronze: 486 bars
+        self.assertEqual(engine.craft_cap(8028, 0.5, 8, qty=200), 6)        # arrows: 1338
+        self.assertEqual(engine.craft_cap(33, 0.5, 8, cooldown=95 * 3600), 1)  # Mooncloth
+        self.assertEqual(engine.craft_cap(0.2, 0.5, 8, cooldown=95 * 3600), 0)  # nothing sells
+
     def test_demand_and_sell_time(self):
         self.assertEqual(engine.demand_cap(6.2, 0.5, 2), 6)
         self.assertEqual(engine.demand_cap(None, 0.5, 2), 0)
@@ -279,9 +287,13 @@ class TimeTests(unittest.TestCase):
                 '<span>1 min cast</span></span></a></td><td><a href="/forever/enUS/item/7941/">'
                 'x</a></td></tr><tr><td><a href="/forever/enUS/item/276955/">Plans</a></td>'
                 '<td><a href="/forever/enUS/item/277019/">y</a></td></tr>')
-        self.assertEqual(zephras.parse_profession(page), {7941: 60.0})
+        self.assertEqual(zephras.parse_profession(page), {7941: {"cast": 60.0, "cooldown": None}})
         item = '<h2>Created by</h2><table><tr><td>Azure Skyforged Chain <span>3 sec cast</span>'
-        self.assertEqual(zephras.parse_item(item), 3.0)
+        self.assertEqual(zephras.parse_item(item), {"cast": 3.0, "cooldown": None})
+        moon = ('<h2>Created by <span>1</span></h2><table><tbody><tr><td><a href="/forever/enUS/'
+                'spell/18560/">Mooncloth<span><span>1 min cast</span><span>95 hours cooldown'
+                '</span></span></a></td><td>Tailoring</td></tr></tbody></table>')
+        self.assertEqual(zephras.parse_item(moon), {"cast": 60.0, "cooldown": 95 * 3600.0})
         self.assertIsNone(zephras.parse_item("<p>No recipe makes this</p>"))
 
 
@@ -330,6 +342,35 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(store.cached_sources(12162)["lists"], hit["lists"])
         self.assertIsNone(store.cached_sources(12162, now=time.time() + store.SOURCE_RETRY + 1))
         self.assertTrue(store.fetch_sources(404, client)["missing"])
+
+
+class AltsAndVendorTests(unittest.TestCase):
+    def test_alts_combine_highest_skill(self):
+        class Bz:
+            def character_professions(self, name):
+                return {"Hamilcar Valka": {"Blacksmithing": {"skill": 262, "known": []},
+                                           "Mining": {"skill": 300, "known": []}},
+                        "Alt Person": {"Alchemy": {"skill": 150, "known": []},
+                                       "Mining": {"skill": 120, "known": []}}}[name]
+        settings = store.load_settings()
+        settings["character"] = "Hamilcar Valka, Alt Person"
+        self.assertEqual(store.characters(settings), ["Hamilcar Valka", "Alt Person"])
+        summary = store.sync_character(settings, progress=lambda m: None, bz=Bz())
+        self.assertEqual(summary["skills"], {"Alchemy": 150, "Blacksmithing": 262, "Mining": 300})
+        self.assertIn("First Aid", store.load_settings()["skills"])  # every profession has a slot
+
+    def test_vendor_seller(self):
+        from fl import zephras
+        src = zephras.parse_sources(SourceTests.VENDOR)
+        self.assertEqual(zephras.vendor_seller(src), "Sumi (Blacksmithing Supplier)")
+        only_limited = {"lists": [{"title": "Sold by", "rows": [["Jutak", "Orgrimmar", "1s"]]},
+                                  {"title": "Sold in limited stock", "rows": [["Jutak", "1"]]}]}
+        self.assertIsNone(zephras.vendor_seller(only_limited))
+        self.assertIsNone(zephras.vendor_seller({"lists": [], "notes": []}))
+        items = {"3371": {"vendor": True, "buy_price": 4}, "2880": {"buy_price": 100},
+                 "2589": {"vendor": False, "buy_price": 13}}
+        self.assertEqual(store.vendor_prices({"vendor_items": {"2880": "Weak Flux"}}, items),
+                         {3371: 4, 2880: 100})
 
 
 class SalesTests(unittest.TestCase):

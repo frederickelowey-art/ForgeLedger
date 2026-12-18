@@ -23,8 +23,16 @@ GOOD = "#4cd964"
 BAD = "#ff5a5a"
 
 CHIP = {  # filter chip accent squares
+    "Alchemy": "#9b59f0",
     "Blacksmithing": "#f08c00",
+    "Enchanting": "#c77dff",
+    "Engineering": "#a0a0a0",
+    "Leatherworking": "#b07040",
+    "Tailoring": "#ff7eb6",
     "Mining": "#22b8cf",
+    "Cooking": "#e0c040",
+    "First Aid": "#e05050",
+    "grind": "#22b8cf",
     "known": "#3fbf5f",
     "skill": "#3b82f6",
     "profit": "#f5c400",

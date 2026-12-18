@@ -122,8 +122,11 @@ class BlizzardClient:
         return []
 
     # ---------------------------------------------------------------- game data
-    def profession_recipes(self, profession_id: int, progress=None) -> list[dict]:
-        """Every recipe of one profession: id, name, crafted item, quantity, reagents."""
+    def profession_recipes(self, profession_id: int, progress=None, cache=None) -> list[dict]:
+        """Every recipe of one profession: id, name, crafted item, quantity, reagents.
+        cache: {str(recipe id): entry} from an earlier run; only recipes not in it are fetched
+        (one request each), and new ones are added to it."""
+        cache = {} if cache is None else cache
         prof = self.get(f"/data/wow/profession/{profession_id}", self.static) or {}
         out = []
         for tier in prof.get("skill_tiers") or []:
@@ -131,6 +134,10 @@ class BlizzardClient:
                          self.static) or {}
             for cat in t.get("categories") or []:
                 for rc in cat.get("recipes") or []:
+                    hit = cache.get(str(rc["id"]))
+                    if hit:
+                        out.append({**hit, "category": cat.get("name")})
+                        continue
                     r = self.get(f"/data/wow/recipe/{rc['id']}", self.static)
                     if not r:
                         continue
@@ -148,6 +155,7 @@ class BlizzardClient:
                         "reagents": [[x["reagent"]["id"], x["quantity"]]
                                      for x in r.get("reagents") or []],
                     })
+                    cache[str(r["id"])] = {k: v for k, v in out[-1].items() if k != "category"}
                     if progress:
                         progress(f"Blizzard recipes: {len(out)}")
         return out

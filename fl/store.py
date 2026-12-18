@@ -11,7 +11,7 @@ from pathlib import Path
 from . import engine, seemeta, umbral, zephras
 from .blizzard import BlizzardClient
 
-PROFESSIONS = {"Blacksmithing": 164, "Mining": 186}
+PROFESSIONS = dict(zephras.PROFESSIONS)  # name -> skill line id (Blizzard, Zephras)
 
 # Reagents usually bought from a trade-supplies vendor. Their price comes from Blizzard's
 # item data (purchase_price). Edit this list in Settings if Forever sells them differently.
@@ -58,7 +58,7 @@ DEFAULT_SETTINGS = {
     "house_id": None,
     "house_name": "",
     "faction": "Horde",
-    "skills": {"Blacksmithing": None, "Mining": 300},
+    "skills": {p: None for p in zephras.PROFESSIONS},
     "use_known_recipes": False,
     "known": [],
     "price_field": "recent",
@@ -82,6 +82,7 @@ def load_settings() -> dict:
         if s.get("price_field") in (None, "market"):
             s["price_field"] = "recent"
         s["pricing_v2"] = True
+    s["skills"] = {**{p: None for p in PROFESSIONS}, **(s.get("skills") or {})}
     if not s.get("update_repo"):
         s["update_repo"] = DEFAULT_SETTINGS["update_repo"]
     return s
@@ -105,22 +106,34 @@ def update_recipes(settings, progress=print, bz=None, seemeta_opener=None) -> di
     crafted quantity, official reagent lists and item names/vendor prices."""
     notes = []
     recipes = []
+    previous = load_recipes().get("recipes", [])
     for prof in PROFESSIONS:
         progress(f"Reading {prof} recipes and skill levels from SeeMeta…")
-        got = seemeta.fetch(prof, opener=seemeta_opener)
+        try:
+            got = seemeta.fetch(prof, opener=seemeta_opener)
+        except Exception as e:  # one profession's page failing shouldn't lose the others
+            got, why = [], f"{type(e).__name__}: {e}"
+        else:
+            why = "the page layout may have changed"
         progress(f"{prof}: {len(got)} recipes from SeeMeta")
         if not got:
-            raise RuntimeError(f"Couldn't read any {prof} recipes from SeeMeta. "
-                               "The page layout may have changed.")
+            old = [r for r in previous if r["profession"] == prof]
+            notes.append(f"Couldn't read {prof} recipes from SeeMeta ({why}); "
+                         + (f"kept the {len(old)} from last time." if old else "none loaded."))
+            got = old
         recipes.extend(got)
+    if not recipes:
+        raise RuntimeError("Couldn't read any recipes from SeeMeta. The page layout may have "
+                           "changed.")
 
     bz = bz or client(settings)
+    bz_cache = load_recipes().get("bz_recipes", {})  # Blizzard recipe details, by recipe id
     by_item = {r["item_id"]: r for r in recipes}
     matched = 0
     for prof, pid in PROFESSIONS.items():
         progress(f"Reading {prof} recipes from Blizzard's API…")
         try:
-            official = bz.profession_recipes(pid, progress)
+            official = bz.profession_recipes(pid, progress, cache=bz_cache)
         except Exception as e:  # keep SeeMeta data if Blizzard's recipe API is down
             notes.append(f"Blizzard {prof} recipes unavailable: {e}")
             continue
@@ -169,13 +182,15 @@ def update_recipes(settings, progress=print, bz=None, seemeta_opener=None) -> di
                 else:
                     x.append(ri["name"])
 
-    old_casts = {r["item_id"]: (r.get("cast"), r.get("cast_checked"))
+    keep = ("cast", "cast_checked", "cooldown", "cd_checked")
+    old_casts = {(r["profession"], r["item_id"]): {k: r.get(k) for k in keep}
                  for r in load_recipes().get("recipes", [])}
     for r in recipes:  # keep craft times already read; update_cast_times fills the rest
-        cast, checked = old_casts.get(r["item_id"], (None, None))
-        if cast is not None or checked:
-            r["cast"], r["cast_checked"] = cast, checked
-    db = {"updated": time.time(), "recipes": recipes, "items": items, "notes": notes}
+        old = old_casts.get((r["profession"], r["item_id"]))
+        if old and (old["cast"] is not None or old["cast_checked"]):
+            r.update(old)
+    db = {"updated": time.time(), "recipes": recipes, "items": items, "notes": notes,
+          "bz_recipes": bz_cache}
     _save("recipes.json", db)
     progress(f"Saved {len(recipes)} recipes")
     return db
@@ -185,11 +200,12 @@ CAST_RETRY = 7 * 86400  # look again for a craft time Zephras didn't have, after
 
 
 def casts_missing(db: dict | None = None, now: float | None = None) -> list[dict]:
-    """Recipes with no craft time yet that are due a look."""
+    """Recipes with no craft time yet that are due a look, and recipes whose cooldown hasn't
+    been read (cooldowns were added in 1.10; "cd_checked" marks a recipe read since)."""
     db = db or load_recipes()
     now = now or time.time()
-    return [r for r in db.get("recipes", []) if r.get("cast") is None
-            and now - (r.get("cast_checked") or 0) >= CAST_RETRY]
+    return [r for r in db.get("recipes", []) if not r.get("cd_checked") or (
+        r.get("cast") is None and now - (r.get("cast_checked") or 0) >= CAST_RETRY)]
 
 
 def update_cast_times(progress=print, client=None) -> int:
@@ -205,26 +221,85 @@ def update_cast_times(progress=print, client=None) -> int:
     table = {}
     for prof in sorted({r["profession"] for r in todo} & set(zephras.PROFESSIONS)):
         table.update(zc.profession(prof))
+    def put(r, got):
+        r["cast"] = got["cast"] if got else r.get("cast")
+        r["cooldown"] = got["cooldown"] if got else None
+        r["cast_checked"] = r["cd_checked"] = time.time()
+
     for r in todo:
         if r["item_id"] in table:
-            r["cast"], r["cast_checked"] = table[r["item_id"]], time.time()
+            put(r, table[r["item_id"]])
             found += 1
     _save("recipes.json", db)
-    rest = [r for r in todo if r.get("cast") is None]
+    rest = [r for r in todo if not r.get("cd_checked")
+            or (r.get("cast") is None and r["item_id"] not in table)]
     for n, r in enumerate(rest, 1):
         try:
-            r["cast"] = zc.item_cast(r["item_id"])
+            got = zc.item_cast(r["item_id"])
         except zephras.ZephrasError as e:
             progress(f"Craft times paused: {e}")
             break
-        r["cast_checked"] = time.time()
-        found += r["cast"] is not None
+        put(r, got)
+        found += got is not None
         if n % 20 == 0 or n == len(rest):
             _save("recipes.json", db)
             progress(f"Craft times {n}/{len(rest)}…")
     _save("recipes.json", db)
     progress(f"Craft times: {found} found, {len(casts_missing(db))} still missing")
     return found
+
+
+VENDOR_RETRY = 14 * 24 * 3600  # re-check whether base reagents are sold by vendors
+
+
+def base_reagents(db: dict) -> set[int]:
+    """Reagents no recipe in the list makes: bought from the AH or a vendor, or gathered."""
+    made = {r["item_id"] for r in db.get("recipes", [])}
+    return {x[0] for r in db.get("recipes", []) for x in r["reagents"]} - made
+
+
+def vendor_due(db: dict | None = None, now: float | None = None) -> list[int]:
+    """Base reagents whose vendor status (from Zephras) is unknown or stale."""
+    db = db or load_recipes()
+    now = now or time.time()
+    items = db.get("items", {})
+    return sorted(i for i in base_reagents(db)
+                  if now - (items.get(str(i), {}).get("vendor_checked") or 0) >= VENDOR_RETRY)
+
+
+def update_vendor_flags(progress=print, client=None) -> int:
+    """Mark base reagents a vendor sells without limited stock (Zephras's player-recorded
+    "Sold by" lists), e.g. vials, thread, dye, salt, spices, flux. Their cost is then the
+    vendor price from Blizzard's item data. Saves as it goes; returns how many are sold."""
+    db = load_recipes()
+    todo = vendor_due(db)
+    if not todo:
+        return 0
+    zc = client or zephras.ZephrasClient()
+    items = db.setdefault("items", {})
+    progress(f"Checking which of {len(todo)} reagents vendors sell (Zephras)…")
+    for n, iid in enumerate(todo, 1):
+        try:
+            seller = zephras.vendor_seller(zc.item_sources(iid))
+        except zephras.ZephrasError as e:
+            progress(f"Vendor check paused: {e}")
+            break
+        it = items.setdefault(str(iid), {})
+        it["vendor"], it["vendor_from"], it["vendor_checked"] = bool(seller), seller, time.time()
+        if n % 20 == 0:
+            _save("recipes.json", db)
+            progress(f"Vendor check {n}/{len(todo)}…")
+    _save("recipes.json", db)
+    return sum(1 for i in base_reagents(db) if items.get(str(i), {}).get("vendor"))
+
+
+def vendor_prices(settings: dict, items: dict) -> dict[int, int]:
+    """{item id: vendor price in copper}: the Settings list plus reagents Zephras shows a vendor
+    selling, priced from Blizzard's item data."""
+    ids = {int(k) for k in settings.get("vendor_items", {})}
+    ids |= {int(k) for k, it in items.items() if it.get("vendor")}
+    return {i: items[str(i)]["buy_price"] for i in ids
+            if items.get(str(i), {}).get("buy_price")}
 
 
 SOURCE_RETRY = 3 * 24 * 3600  # Zephras's vendor/drop records grow as players upload
@@ -444,15 +519,30 @@ def demand_for(prices: dict, item_id, now: float | None = None, days: int = 7) -
                          observed_hours(prices, now, days), now, days)
 
 
+def characters(settings) -> list[str]:
+    """The characters in Settings: one or more, separated by commas (main and alts)."""
+    return [c.strip() for c in re.split(r"[,;]", settings.get("character") or "") if c.strip()]
+
+
 def sync_character(settings, progress=print, bz=None) -> dict:
-    """Read skill levels and known recipes for the character in Settings from Blizzard.
+    """Read skill levels and known recipes for every character in Settings from Blizzard and
+    combine them: each profession's highest skill, and every recipe any of them knows.
     Updates settings (skills, known) and returns a summary."""
-    character = (settings.get("character") or "").strip()
-    if not character:
+    chars = characters(settings)
+    if not chars:
         raise RuntimeError("Enter your character as name-surname in Settings first.")
     bz = bz or client(settings)
-    progress(f"Reading {character}'s professions from Blizzard…")
-    profs = bz.character_professions(character)
+    profs = {}
+    for character in chars:
+        progress(f"Reading {character}'s professions from Blizzard…")
+        for prof, p in bz.character_professions(character).items():
+            have = profs.get(prof)
+            if have is None:
+                profs[prof] = {"skill": p["skill"], "known": list(p["known"] or [])}
+                continue
+            if p["skill"] is not None and (have["skill"] is None or p["skill"] > have["skill"]):
+                have["skill"] = p["skill"]
+            have["known"] += list(p["known"] or [])
     recipes = load_recipes().get("recipes", [])
     by_recipe_id = {r.get("recipe_id"): r["item_id"] for r in recipes if r.get("recipe_id")}
     by_name = {}

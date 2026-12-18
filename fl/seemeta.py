@@ -20,10 +20,12 @@ import re
 import urllib.request
 from html.parser import HTMLParser
 
-PAGES = {
-    "Blacksmithing": "https://seemeta.com/en/wow-forever/professions/blacksmithing",
-    "Mining": "https://seemeta.com/en/wow-forever/professions/mining",
-}
+PROFESSIONS = ("Alchemy", "Blacksmithing", "Enchanting", "Engineering", "Leatherworking",
+               "Tailoring", "Mining", "Cooking", "First Aid")
+# Enchanting's page also lists enchants cast onto gear (spell links, no item): they can't be
+# sold on the AH, so only its item crafts (rods, wands, oils) are read.
+PAGES = {p: "https://seemeta.com/en/wow-forever/professions/" + p.lower().replace(" ", "-")
+         for p in PROFESSIONS}
 ITEM_RE = re.compile(r"wowhead\.com/forever/item=(\d+)")
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
         "source", "track", "wbr"}

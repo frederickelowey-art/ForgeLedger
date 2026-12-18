@@ -1,8 +1,10 @@
 # ForgeLedger: notes for Claude
 
 A personal Windows desktop app (Python + tkinter, standard library only) that finds profitable
-**Blacksmithing and Mining** crafts on the **WoW Forever** auction house. Built for one player:
-a Horde character on the **US PvP** ruleset (auction house **#113**). It's a free alternative to
+crafts in **every Forever crafting profession** (Alchemy, Blacksmithing, Enchanting, Engineering,
+Leatherworking, Tailoring, Mining, Cooking, First Aid) on the **WoW Forever** auction house. Built
+for one player with a Horde main (Blacksmithing/Mining) and alts for other professions, on the
+**US PvP** ruleset (auction house **#113**). It's a free alternative to
 TSM and Gold Capped. It began in a claude.ai chat in December 2026, and this file carries over
 that context.
 
@@ -18,6 +20,26 @@ that context.
   chips with colored squares, section headers with a gold left bar, item names colored by
   quality, stat tiles, a detail panel on the left and icon navigation on the right.
 - Updates arrive in place from GitHub. Never make them reinstall.
+
+## Professions and alts
+- One table, `zephras.PROFESSIONS` (name -> skill line id, the same in Blizzard's API), drives
+  SeeMeta pages, Blizzard recipe lists, Zephras cast times, Settings skill fields and the profession
+  chip rows (their on/off state is `show_professions` in settings). Jewelcrafting and Inscription
+  pages exist on SeeMeta but are empty; gathering professions have no crafts.
+- Enchanting: only item crafts (rods, wands, oils). Its ~160 enchants are cast onto gear, can't
+  be sold on the AH, and are skipped by the parser (spell links, no item link).
+- The Character setting takes several names separated by commas. Sync combines them: each
+  profession's highest skill, and every recipe any of them knows.
+- If one profession's SeeMeta page fails, update_recipes keeps that profession's previous recipes
+  and adds a note, rather than failing.
+- Blizzard recipe details are cached by recipe id in recipes.json (`bz_recipes`): the first full
+  update of all nine professions takes ~20 min (one request per recipe), later ones are quick. After
+  an app update adds professions, the app runs that update once by itself (`professions_added`).
+- Caps are in crafts (`engine.craft_cap`): items that sell in the window ÷ items per craft (bronze
+  smelt = 2, ammo = 200), and at most one per cooldown (Mooncloth 95 h, transmutes). Cooldowns
+  come from Zephras's "N hours cooldown" next to the cast time (`cooldown`, `cd_checked`).
+- Forever changed some classic recipes (e.g. Minor Healing Potion uses Mild Spices). Blizzard's
+  API is the authority for reagents; don't "correct" them from memory.
 
 ## Layout
 - `forgeledger.py`: the tkinter app (Crafts / Recipes / Settings pages, header, detail panel).
@@ -75,6 +97,9 @@ that context.
   x.y.z". Commits that don't change `VERSION` aren't offered to the app.
 - Run the tests before every push: `python -m unittest discover tests`. They're offline, with fake
   Blizzard, SeeMeta and Umbral responses copied from real ones.
+- To try the app on real data without touching the owner's, copy `%APPDATA%\ForgeLedger` to a
+  scratch folder and set `FORGELEDGER_HOME` to it. Set `use_umbral` to false in that copy first:
+  the owner's app already fetches Umbral hourly, and a second copy would break their terms.
 - Keep it to the standard library (no pip installs on the owner's PC).
 - Don't scrape **wowfah.com**: its terms forbid automated collection. Linking to it is fine.
 - Don't fetch from **Wowhead** either: ZAM's EULA (Section 8, corp.fanbyte.com/legal/terms) bans
@@ -89,7 +114,9 @@ that context.
 - Whether Forever's character professions endpoint returns `known_recipes` or only skill levels.
 - Whether the scheduled task and the pinned taskbar icon behave on Windows 11 (they were
   written blind).
-- The vendor reagent list (Weak/Strong/Elemental Flux, Coal) is a guess; it can be edited in
+- Vendor reagents are detected from Zephras's player-recorded "Sold by" lists (base reagents only,
+  unlimited-stock sellers, re-checked every 14 days; `store.update_vendor_flags`), priced at
+  Blizzard's purchase_price. The Settings list adds to that. The old manual list (Weak/Strong/Elemental Flux, Coal) can be edited in
   Settings.
 - Deposits use the classic duration factors (2/8/24 h = ×1/×4/×12 of 5% of vendor price, 5× on
   Blackwater), which players measured but Blizzard hasn't published. Items with no TSM sale rate
