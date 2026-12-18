@@ -114,3 +114,21 @@ def compare(recipes, prices, vendor_prices, name_of, faction="Horde", price_fiel
     rows.sort(key=lambda r: (r["group"], r["recipe"]["profession"] != "Mining",
                              r["recipe"]["profession"], r["need"][1]))
     return rows
+
+
+def liquidity(row: dict, per_day) -> dict:
+    """How fast one craft's worth sells, refined vs raw. per_day(item id) -> units sold a day
+    or None. Raw side = the slowest raw input, in crafts' worth (units a day ÷ units per craft);
+    refined side = product units a day ÷ units a craft makes. ratio > 1: refining makes the
+    material easier to sell; < 1: harder."""
+    raw = [p for p in row["parts"] if p["kind"] == "raw"]
+    rates = [per_day(p["id"]) for p in raw]
+    raw_crafts = None if not raw or any(x is None for x in rates) else \
+        min(x / p["n"] for x, p in zip(rates, raw))
+    out = per_day(row["recipe"]["item_id"])
+    out_crafts = None if out is None else out / (row.get("qty") or 1)
+    ratio = None
+    if raw_crafts is not None and out_crafts is not None:
+        ratio = out_crafts / raw_crafts if raw_crafts > 0 else (float("inf") if out_crafts
+                                                                else None)
+    return {"raw_crafts": raw_crafts, "out_crafts": out_crafts, "ratio": ratio}

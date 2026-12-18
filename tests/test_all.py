@@ -761,6 +761,25 @@ class GatheringTests(unittest.TestCase):
         self.assertAlmostEqual(by[2319]["per_raw"], (150 - 200) * 0.95 / 4)
         self.assertNotIn(2309, by)
 
+    def test_liquidity(self):
+        from fl import gathering
+        row = {"recipe": {"item_id": 3470}, "qty": 1,
+               "parts": [{"id": 2835, "n": 2, "kind": "raw"}]}
+        # 100 stone a day = 50 crafts' worth; 25 grinding stones a day: half as liquid
+        lq = gathering.liquidity(row, {2835: 100, 3470: 25}.get)
+        self.assertAlmostEqual(lq["ratio"], 0.5)
+        steel = {"recipe": {"item_id": 3859}, "qty": 1,
+                 "parts": [{"id": 3575, "n": 1, "kind": "raw"},
+                           {"id": 3857, "n": 1, "kind": "buy"}]}
+        self.assertAlmostEqual(gathering.liquidity(steel, {3575: 10, 3859: 30}.get)["ratio"], 3)
+        self.assertIsNone(gathering.liquidity(steel, {3575: 10}.get)["ratio"])
+        bronze = {"recipe": {"item_id": 2841}, "qty": 2,
+                  "parts": [{"id": 2840, "n": 1, "kind": "raw"},
+                            {"id": 3576, "n": 1, "kind": "raw"}]}
+        # slowest input (tin, 20/day) against 40 bronze a day = 20 crafts' worth
+        self.assertAlmostEqual(
+            gathering.liquidity(bronze, {2840: 90, 3576: 20, 2841: 40}.get)["ratio"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

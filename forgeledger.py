@@ -803,7 +803,8 @@ class App(tk.Tk):
                 ("from", "From", 180, "w", False), ("raw", "Raw sells", 76, "e", False),
                 ("buy", "Buy", 58, "e", False), ("out", "Refined sells", 88, "e", False),
                 ("gain", "Gain / craft", 82, "e", False), ("per", "Per raw", 66, "e", False),
-                ("verdict", "Do", 64, "w", False), ("sold", "Sold/day", 96, "e", False)]
+                ("verdict", "Do", 64, "w", False), ("sold", "Sold/day", 96, "e", False),
+                ("liq", "Liquidity", 80, "e", False)]
         self.gt = ui.Table(page, cols, self.f, on_select=self._gather_detail,
                            on_sort=lambda k: self._sort_by("gathering", k, self.fill_gathering))
         credit = tk.Label(page, text=f"Sales data: {umbral_mod.CREDIT}  ↗", bg=PANEL, fg=DIM,
@@ -853,7 +854,10 @@ class App(tk.Tk):
             f"or coal, like sharpening stones (Blacksmithing) and blasting powder "
             f"(Engineering), which need that profession. Refining hides and leather uses Leatherworking "
             f"recipes, so it needs a Leatherworker. Sold/day is refined / raw: a gain on an "
-            f"item nobody buys won't turn into gold. Dimmed rows need more skill than your "
+            f"item nobody buys won't turn into gold. Liquidity compares one craft's worth: refined "
+            f"crafts sold a day ÷ raw crafts sold a day (the slowest raw input), so ▲ 2× means "
+            f"the refined item sells twice as fast as the raw it's made from, ▼ 0.5× half as "
+            f"fast. Dimmed rows need more skill than your "
             f"characters have. Click a row for the breakdown."))
         groups = [g for g, v in self.ga_groups.items() if v.get()]
         table, i = [], 0
@@ -872,7 +876,10 @@ class App(tk.Tk):
                 "buy": lambda r: r["bought"] or None, "out": lambda r: r["out_net"],
                 "gain": lambda r: r["gain"], "per": lambda r: r["per_raw"],
                 "verdict": verdict_rank,
-                "sold": lambda r: self._item_per_day(r["recipe"]["item_id"])}[key]
+                "sold": lambda r: self._item_per_day(r["recipe"]["item_id"]),
+                "liq": lambda r: r["liq"]["ratio"]}[key]
+        for r in rows:
+            r["liq"] = gathering.liquidity(r, self._item_per_day)
         self.gt.set_sort(key, desc)
         for g in groups:
             mine = [r for r in rows if r["group"] == g]
@@ -916,7 +923,7 @@ class App(tk.Tk):
                     (engine.gold_short(gain) if gain is not None else "—", money_color(gain)),
                     (engine.gold_short(r["per_raw"]) if r["per_raw"] is not None else "—",
                      money_color(r["per_raw"])),
-                    (verdict, vc), (sold, MUTED)]})
+                    (verdict, vc), (sold, MUTED), self._liq_cell(r["liq"]["ratio"])]})
                 i += 1
         self.gt.set_rows(table, keep_selection=False)
         shown = [r for r in rows if r["group"] in groups and r["gain"] is not None]
@@ -939,6 +946,19 @@ class App(tk.Tk):
             self.ga_tiles[3].set("—", MUTED)
         if getattr(self, "current", None) == "gathering":
             self._gather_detail(None)
+
+    @staticmethod
+    def _liq_cell(ratio):
+        """Liquidity ratio as a table cell: ▲ refined sells faster, ▼ slower."""
+        if ratio is None:
+            return ("—", DIM)
+        if ratio == float("inf"):
+            return ("▲ raw unsold", GOOD)
+        if ratio >= 1.1:
+            return (f"▲ {ratio:.1f}×" if ratio < 10 else f"▲ {ratio:.0f}×", GOOD)
+        if ratio <= 0.9:
+            return (f"▼ {ratio:.2f}×" if round(ratio, 1) < 0.1 else f"▼ {ratio:.1f}×", BAD)
+        return (f"≈ {ratio:.1f}×", MUTED)
 
     def _gather_detail(self, iid):
         """Left panel on the Gathering page: one refine's breakdown."""
@@ -995,6 +1015,17 @@ class App(tk.Tk):
                                                                                 padx=4)
         ui.Section(d, "Demand", self.f, "units sold per day").pack(fill="x", padx=14,
                                                                    pady=(10, 4))
+        lq = r.get("liq") or gathering.liquidity(r, self._item_per_day)
+        text, color = self._liq_cell(lq["ratio"])
+        if lq["ratio"] is not None:
+            verdict = ("refining makes it easier to sell" if lq["ratio"] >= 1.1 else
+                       "refining makes it harder to sell" if lq["ratio"] <= 0.9 else
+                       "about the same either way")
+            tk.Label(d, text=f"Liquidity {text}: {verdict}. Per day the AH takes "
+                             f"{lq['out_crafts']:,.1f} crafts' worth refined vs "
+                             f"{lq['raw_crafts']:,.1f} raw.",
+                     bg=PANEL, fg=color, font=self.f.small, anchor="w", justify="left",
+                     wraplength=DETAIL_WRAP).pack(fill="x", padx=16, pady=(0, 4))
         for rid, name in [(p["id"], p["name"]) for p in r["parts"] if p["kind"] == "raw"] + \
                 [(rec["item_id"], rec.get("name", ""))]:
             per = self._item_per_day(rid)

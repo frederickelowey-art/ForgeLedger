@@ -97,7 +97,9 @@ that context.
   Pitchblende, e.g. sharpening stones and blasting powder) and Skinning (Leatherworking recipes curing hides or combining leather).
   Per craft: product's net sale - raw inputs' net sale - bought reagents (vendor-sold ones:
   Coal, Salt, Flux; cheaper of vendor and AH). Net sale = after the cut and expected lost
-  deposits, as on the Crafts tab.
+  deposits, as on the Crafts tab. Liquidity (`gathering.liquidity`, owner's ask): one craft's worth
+  sold a day, refined (units ÷ qty) ÷ raw (slowest raw input, units ÷ per craft); ▲ > 1 means
+  refining makes it easier to sell.
 - `fl/whatstraining.py`: reads the What's Training addon (MIT) from the owner's Forever install
   (registry InstallPath, D:\Battlenet\World of Warcraft\_forever_ on their PC): its
   `Crafting/Recipes/Camelot` files ("camelot" = Forever's game type) give per spell the learn
