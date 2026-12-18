@@ -64,7 +64,7 @@ DEFAULT_SETTINGS = {
     "price_field": "recent",
     "listing_hours": 24,
     "sales_share": 0.5,  # share of an item's daily sales you expect to win
-    "sell_days": 2,      # how long you'll wait for a batch to sell
+    "sell_hours": 8,     # the trade window: how long you'll wait for a session's crafts to sell
     "auto_refresh_minutes": 0,
     "update_repo": "frederickelowey-art/ForgeLedger",
     "character": "",

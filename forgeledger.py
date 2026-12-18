@@ -102,11 +102,11 @@ class App(tk.Tk):
         self.prices = store.load_prices()
         self.umbral = store.load_umbral()
         self.rows, self.row_by_id, self.houses = [], {}, []
-        self.caps, self.solo, self.casts_known = {}, {}, 0
+        self.caps, self.solo, self.session, self.casts_known = {}, {}, {}, 0
         self._source_fetching, self._source_errors = set(), {}
         self.msgs: queue.Queue = queue.Queue()
         self.busy = False
-        self.sort = {"crafts": ("profit", True), "recipes": ("req", False), "plan": ("w60", True)}
+        self.sort = {"crafts": ("profit", True), "recipes": ("req", False), "plan": ("gold", True)}
         self.selected = None
         self.remote_version = None
 
@@ -383,7 +383,7 @@ class App(tk.Tk):
         planner = engine.TimePlanner({r["item_id"]: r for r in recs}, buy_price, can_craft, casts)
         engine.attach_time_options(self.rows, planner)
         share = float(self.settings.get("sales_share", 0.5))
-        days = float(self.settings.get("sell_days", 2))
+        days = self._sell_hours() / 24
         self.caps = {r["recipe"]["item_id"]: engine.demand_cap(self._per_day(r), share, days)
                      for r in self.rows}
         pool = [r for r in self.rows if r["options"]]
@@ -391,6 +391,10 @@ class App(tk.Tk):
         # what will sell. Gold/hr is that hour's profit, not the uncapped crafting speed.
         self.solo = {r["recipe"]["item_id"]: {m: engine.plan_window([r], m, self.caps)
                                               for m in engine.WINDOWS} for r in pool}
+        # a session: make only what sells in the trade window, the most profitable way (time
+        # doesn't bind, so each craft takes its cheapest buy-or-craft option)
+        self.session = {iid: engine.plan_window([r], 10 ** 7, self.caps)
+                        for iid, r in ((r["recipe"]["item_id"], r) for r in pool)}
         for r in self.rows:
             r["speed"] = r["gph"]  # uncapped: profit per hour if every craft sold
             plans = self.solo.get(r["recipe"]["item_id"])
@@ -429,7 +433,7 @@ class App(tk.Tk):
 
     def _sort_by(self, table, key, refill):
         cur, desc = self.sort[table]
-        text_cols = ("item", "source", "known", "reagents", "req", "rank", "limit", "how")
+        text_cols = ("item", "source", "known", "reagents", "req", "rank", "how")
         self.sort[table] = (key, not desc if cur == key else key not in text_cols)
         refill()
 
@@ -597,20 +601,23 @@ class App(tk.Tk):
             self.show_detail(self.selected)
 
     # ================================================================== plan page
+    def _sell_hours(self):
+        return float(self.settings.get("sell_hours", 8))
+
     def _build_plan(self, parent):
         page = tk.Frame(parent, bg=PANEL)
         head = tk.Frame(page, bg=PANEL)
         head.pack(fill="x", padx=16, pady=(14, 6))
-        tk.Label(head, text="Profit from an hour of crafting", bg=PANEL, fg=TITLE,
-                 font=self.f.title, anchor="w").pack(fill="x")
+        self.plan_title = tk.Label(head, text="", bg=PANEL, fg=TITLE, font=self.f.title,
+                                   anchor="w")
+        self.plan_title.pack(fill="x")
         self.plan_note = tk.Label(head, text="", bg=PANEL, fg=DIM, font=self.f.small, anchor="w",
                                   justify="left", wraplength=900)
         self.plan_note.pack(fill="x", pady=(2, 0))
-        cols = [("rank", "#", 34, "e", False), ("item", "Item", 170, "w", True),
-                ("w15", "15 min", 82, "e", False), ("w30", "30 min", 82, "e", False),
-                ("w45", "45 min", 82, "e", False), ("w60", "1 hour", 82, "e", False),
-                ("n60", "Crafts/hr", 70, "e", False), ("limit", "Limited by", 100, "w", False),
-                ("how", "Reagents (1 hour)", 230, "w", False)]
+        cols = [("rank", "#", 34, "e", False), ("item", "Item", 180, "w", True),
+                ("make", "Make", 56, "e", False), ("gold", "Expected profit", 110, "e", False),
+                ("each", "Profit each", 86, "e", False), ("time", "Crafting", 70, "e", False),
+                ("sold", "Sold/day", 66, "e", False), ("how", "Reagents", 260, "w", False)]
         self.pt = ui.Table(page, cols, self.f, on_select=self.show_detail,
                            on_sort=lambda k: self._sort_by("plan", k, self.fill_plan))
         credit = tk.Label(page, text=f"{zephras_mod.CREDIT}  ↗", bg=PANEL, fg=DIM,
@@ -629,51 +636,50 @@ class App(tk.Tk):
 
     def fill_plan(self):
         share = float(self.settings.get("sales_share", 0.5))
-        days = float(self.settings.get("sell_days", 2))
+        hours = self._sell_hours()
+        self.plan_title.configure(text=f"What to craft this session ({hours:g} h trade window)")
         self.plan_note.configure(text=(
-            f"Your expected profit if you spend the whole time crafting just that recipe. Each "
-            f"recipe picks whether to buy its reagents or make them yourself (e.g. smelt bars), "
-            f"whichever earns more in the time, and stops at what will sell: sold/day × your "
-            f"{share:.0%} share × {days:g} days. Time = the cast times of the craft and of anything "
-            f"you make for it. Recipes you can craft now; click one for the details. Change the assumptions in Settings."))
+            f"For each craft: how many will sell in your {hours:g} h window (sold/day × your "
+            f"{share:.0%} share × {hours:g} h), so making more just ties up materials. Expected "
+            f"profit = that many × profit each, after the AH cut and expected lost deposits. "
+            f"Each craft uses its cheapest way to get the reagents (buy them, or make them, "
+            f"e.g. smelt bars); Crafting = cast time for the batch. Recipes you can craft now; "
+            f"click one for details. Change the window and your share in Settings."))
         rows = []
         for r in self.rows:
-            plans = self.solo.get(r["recipe"]["item_id"])
-            if r["craftable"] and plans and plans[60]["gold"] > 0:
-                rows.append((r, plans))
+            plan = self.session.get(r["recipe"]["item_id"])
+            if r["craftable"] and plan and plan["gold"] > 0:
+                rows.append((r, plan))
+        n_of = lambda p: sum(s["n"] for s in p["steps"])
         key, desc = self.sort["plan"]
-        keyf = {"rank": lambda x: x[1][60]["gold"], "item": lambda x: x[0]["recipe"]["name"],
-                "w15": lambda x: x[1][15]["gold"], "w30": lambda x: x[1][30]["gold"],
-                "w45": lambda x: x[1][45]["gold"], "w60": lambda x: x[1][60]["gold"],
-                "n60": lambda x: sum(s["n"] for s in x[1][60]["steps"]),
-                "limit": lambda x: self._plan_limit(x[0], x[1][60])[0],
-                "how": lambda x: self._plan_how(x[1][60], x[0]["recipe"])}[key]
+        keyf = {"rank": lambda x: x[1]["gold"], "item": lambda x: x[0]["recipe"]["name"],
+                "make": lambda x: n_of(x[1]), "gold": lambda x: x[1]["gold"],
+                "each": lambda x: x[1]["gold"] / max(n_of(x[1]), 1),
+                "time": lambda x: x[1]["secs"], "sold": lambda x: self._per_day(x[0]) or 0,
+                "how": lambda x: self._plan_how(x[1], x[0]["recipe"])}.get(key)
+        if keyf is None:
+            key, desc = "gold", True
+            keyf = lambda x: x[1]["gold"]
         self.pt.set_sort(key, desc)
         rows.sort(key=keyf, reverse=desc)
-        hidden = sum(1 for r in self.rows if r["craftable"]) - len(rows)
-        table = [{"section": "Crafts you can make", "color": GOLD,
-                  "sub": f"{len(rows)} make a profit" + (f" · {hidden} more don't, or have no "
-                                                         f"sales data or cast time" if hidden else "")}]
-        for n, (r, plans) in enumerate(rows, 1):
+        total = sum(p["gold"] for _, p in rows)
+        mins = sum(p["secs"] for _, p in rows) / 60
+        table = [{"section": "Crafts that will sell", "color": GOLD,
+                  "sub": f"{len(rows)} crafts · {engine.gold_short(total)} if you make them all "
+                         f"· {mins:.0f} min of crafting"}]
+        for n, (r, plan) in enumerate(rows, 1):
             rec = r["recipe"]
-            p60 = plans[60]
-            limit, color = self._plan_limit(r, p60)
-            cells = [(f"{n}.", DIM), (rec["name"], self.quality_color(rec["item_id"]))]
-            for m in engine.WINDOWS:
-                g = plans[m]["gold"]
-                cells.append((engine.gold_short(g) if g > 0 else "—", GOOD if g > 0 else DIM))
-            cells += [(str(sum(s["n"] for s in p60["steps"])), TEXT), (limit, color),
-                      (self._plan_how(p60, rec), MUTED)]
+            made = n_of(plan)
+            per_day = self._per_day(r)
+            mins_ = plan["secs"] / 60
+            cells = [(f"{n}.", DIM), (rec["name"], self.quality_color(rec["item_id"])),
+                     (str(made), TEXT), (engine.gold_short(plan["gold"]), GOOD),
+                     (engine.gold_short(plan["gold"] / made), money_color(plan["gold"])),
+                     (f"{mins_:.1f} min" if mins_ < 10 else f"{mins_:.0f} min", TEXT),
+                     (f"{per_day:.1f}" if per_day is not None else "—", MUTED),
+                     (self._plan_how(plan, rec), MUTED)]
             table.append({"iid": str(rec["item_id"]), "stripe": n % 2 == 0, "cells": cells})
         self.pt.set_rows(table)
-
-    def _plan_limit(self, r, plan):
-        """What stops you making more in the time: the time itself, or what will sell."""
-        cap = self.caps.get(r["recipe"]["item_id"], 0)
-        made = sum(s["n"] for s in plan["steps"])
-        if cap and made >= cap:
-            return (f"sales: {cap}", GOLD_SOFT)
-        return ("time", TEXT)
 
     # ================================================================== detail panel
     def show_detail(self, iid):
@@ -945,6 +951,12 @@ class App(tk.Tk):
             lines.append((f"{self._option_text(o, rec)}: {engine.gold_short(o['profit'])} "
                           f"profit · {o['secs']:.0f} s each", money_color(o["profit"])))
         cap = self.caps.get(rec["item_id"], 0)
+        sess = self.session.get(rec["item_id"])
+        if sess and sess["gold"] > 0:
+            made = sum(x["n"] for x in sess["steps"])
+            lines.append((f"This session: make {made} → {engine.gold_short(sess['gold'])} "
+                          f"profit, {sess['secs'] / 60:.1f} min of crafting "
+                          f"({self._sell_hours():g} h trade window)", GOOD))
         if r.get("speed"):
             lines.append((f"Gold/hr counts only what sells: {engine.gold_short(r['gph'] or 0)} "
                           f"from an hour, vs {engine.gold_short(r['speed'])} if every craft "
@@ -961,7 +973,7 @@ class App(tk.Tk):
                               GOOD if plan["gold"] > 0 else DIM))
             lines.append((f"Capped at {cap} sold (sold/day × your "
                           f"{float(self.settings.get('sales_share', 0.5)):.0%} share × "
-                          f"{float(self.settings.get('sell_days', 2)):g} days to sell)."
+                          f"{self._sell_hours():g} h trade window)."
                           if cap else "No sales data, so no time plan.", DIM))
         for line, color in lines:
             tk.Label(d, text=line, bg=PANEL, fg=color, font=self.f.small, anchor="w",
@@ -1199,11 +1211,11 @@ class App(tk.Tk):
                  bg=PANEL, fg=DIM, font=self.f.small, anchor="w", justify="left",
                  wraplength=520).pack(fill="x", padx=(0, 0), pady=(2, 0))
         self.v_share = tk.StringVar(value=f"{float(s.get('sales_share', 0.5)) * 100:g}")
-        self.v_days = tk.StringVar(value=f"{float(s.get('sell_days', 2)):g}")
+        self.v_days = tk.StringVar(value=f"{float(s.get('sell_hours', 8)):g}")
         for text, var, hint in (("Your share of sales %", self.v_share,
                                  "of an item's daily sales you expect to win"),
-                                ("Days to sell", self.v_days,
-                                 "how long you'll wait for a batch to sell")):
+                                ("Trade window (h)", self.v_days,
+                                 "how long you'll wait for a session's crafts to sell")):
             r = tk.Frame(left, bg=PANEL)
             r.pack(fill="x", pady=(6, 0))
             tk.Label(r, text=text, bg=PANEL, fg=MUTED, font=self.f.body, width=16,
@@ -1297,7 +1309,7 @@ class App(tk.Tk):
             except ValueError:
                 return default
         s["sales_share"] = num(self.v_share, 50.0, 1, 100) / 100
-        s["sell_days"] = num(self.v_days, 2.0, 0.1, 30)
+        s["sell_hours"] = num(self.v_days, 8.0, 1, 24 * 14)
         s["auto_refresh_minutes"] = int(self.v_auto.get()) if self.v_auto.get().isdigit() else 0
         vendor = {}
         for line in self.v_vendor.get("1.0", "end").splitlines():

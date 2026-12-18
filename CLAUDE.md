@@ -53,8 +53,10 @@ that context.
   its reagents (e.g. smelt your own bars) as Pareto options of (cost, seconds); seconds = cast
   times only (the owner asked to leave posting time out). Each window (15/30/45/60 min) is filled
   greedily along each recipe's upper hull of (seconds, profit), capped by demand: sold/day ×
-  your share × days to sell (Settings). When demand caps a craft, the slower but cheaper option
-  (smelting) wins; the owner asked for exactly that. The Crafts "Gold/hr" column is the same capped 1-hour
+  your share × trade window hours (Settings, default 8 h). When demand caps a craft, the slower but cheaper option
+  (smelting) wins; the owner asked for exactly that. The Plan page is a session plan (owner's ask): per craft, make only
+  what sells in the trade window (cap), its most profitable option with time unlimited, giving
+  expected profit, crafting minutes and reagents. The Crafts "Gold/hr" column is the capped 1-hour
   profit (owner: an uncapped rate on items nobody buys is meaningless). Liquidity: Profit/day = profit × sold/day ×
   share; "Sells in" = 24 h / sold per day; "Quick sale" = ≤6 h and ≥60% of listings sell.
 - `fl/store.py`: settings and data files in `%APPDATA%\ForgeLedger` (`settings.json`,
