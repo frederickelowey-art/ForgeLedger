@@ -1013,6 +1013,31 @@ class App(tk.Tk):
                      font=self.f.body).pack(side="right", padx=6)
             tk.Label(row, text=how, bg=PANEL_2, fg=DIM, font=self.f.small).pack(side="right",
                                                                                 padx=4)
+        cut = engine.AH_CUT.get(self.settings.get("faction", "Horde"), 0.05)
+        hours = int(self.settings.get("listing_hours", 24))
+        ui.Section(d, "Lost deposits", self.f, "already in the sale values above").pack(
+            fill="x", padx=14, pady=(10, 4))
+        tk.Label(d, text=f"Same math as the Crafts tab: each sale price is after the {cut:.0%} "
+                         f"cut and the {hours} h listing deposits expected to expire before it "
+                         f"sells, deposit × (1 − p) ÷ p, p = share of listings that sell "
+                         f"(TSM; 50% when unknown).",
+                 bg=PANEL, fg=DIM, font=self.f.small, anchor="w", justify="left",
+                 wraplength=DETAIL_WRAP).pack(fill="x", padx=16, pady=(0, 4))
+        dep_lines = [(p["id"], p["name"], p.get("rate"), p.get("dep_loss"))
+                     for p in r["parts"] if p["kind"] == "raw"]
+        dep_lines.append((rec["item_id"], rec.get("name", ""), r.get("out_rate"),
+                          r.get("out_loss")))
+        for rid, name, rate, loss in dep_lines:
+            row = tk.Frame(d, bg=PANEL_2)
+            row.pack(fill="x", padx=14, pady=1)
+            tk.Label(row, text=self.item_name(rid, name), bg=PANEL_2,
+                     fg=self.quality_color(rid), font=self.f.body, anchor="w").pack(
+                side="left", padx=(8, 4))
+            tk.Label(row, text=engine.gold_short(loss) if loss is not None else "—",
+                     bg=PANEL_2, fg=BAD if loss and loss >= 1 else TEXT,
+                     font=self.f.body).pack(side="right", padx=6)
+            tk.Label(row, text=(f"{rate:.0%} sell" if rate is not None else "50% assumed"),
+                     bg=PANEL_2, fg=DIM, font=self.f.small).pack(side="right", padx=4)
         ui.Section(d, "Demand", self.f, "units sold per day").pack(fill="x", padx=14,
                                                                    pady=(10, 4))
         lq = r.get("liq") or gathering.liquidity(r, self._item_per_day)

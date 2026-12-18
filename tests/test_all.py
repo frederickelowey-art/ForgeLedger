@@ -760,6 +760,19 @@ class GatheringTests(unittest.TestCase):
         self.assertAlmostEqual(by[4231]["gain"], 200 * 0.95 - 100 * 0.95 - 50)
         self.assertAlmostEqual(by[2319]["per_raw"], (150 - 200) * 0.95 / 4)
         self.assertNotIn(2309, by)
+        # lost deposits: same formula as the Crafts tab (engine.evaluate)
+        rows = gathering.compare(self.RECIPES[:1], {2770: {"recent": 200}, 2840: {"recent": 300}},
+                                 {}, self.NAMES.get, vendor_sell={2770: 10, 2840: 40},
+                                 sale_rates={2770: 0.5, 2840: 0.25})
+        full = {i: {"recent": v, "market": v, "qty": 1, "listings": 1}
+                for i, v in ((2770, 200), (2840, 300))}
+        ev = engine.evaluate(self.RECIPES[:1], full,
+                             {}, price_field="recent", vendor_sell={2840: 40},
+                             sale_rates={2840: 0.25})[0]
+        self.assertAlmostEqual(rows[0]["out_loss"], ev["deposit_loss"])
+        self.assertAlmostEqual(rows[0]["out_net"], ev["revenue"] - ev["deposit_loss"])
+        self.assertAlmostEqual(rows[0]["parts"][0]["dep_loss"],
+                               engine.deposit_loss(engine.deposit(10), 0.5))
 
     def test_liquidity(self):
         from fl import gathering

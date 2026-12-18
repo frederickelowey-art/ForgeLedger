@@ -46,9 +46,14 @@ def net_sale(unit, qty, vendor_sell, sale_rate, faction="Horde", hours=24):
     deposits expected to be lost before it sells."""
     if not unit:
         return None
-    cut = engine.AH_CUT.get(faction, 0.05)
-    dep = engine.deposit(vendor_sell, qty, faction, hours)
-    return unit * qty * (1 - cut) - engine.deposit_loss(dep, sale_rate)
+    return unit * qty * (1 - engine.AH_CUT.get(faction, 0.05)) - \
+        lost_deposits(qty, vendor_sell, sale_rate, faction, hours)
+
+
+def lost_deposits(qty, vendor_sell, sale_rate, faction="Horde", hours=24) -> float:
+    """Listing deposits expected to be lost per sale of qty units (engine.deposit_loss, the
+    same figure the Crafts tab subtracts from profit)."""
+    return engine.deposit_loss(engine.deposit(vendor_sell, qty, faction, hours), sale_rate)
 
 
 def compare(recipes, prices, vendor_prices, name_of, faction="Horde", price_field="recent",
@@ -91,11 +96,15 @@ def compare(recipes, prices, vendor_prices, name_of, faction="Horde", price_fiel
             else:
                 raw_net += v
             parts.append({"id": rid, "name": name, "n": n, "kind": "raw", "unit": ah,
-                          "value": v})
+                          "value": v, "rate": sale_rates.get(rid),
+                          "dep_loss": lost_deposits(n, vendor_sell.get(rid), sale_rates.get(rid),
+                                                    faction, listing_hours)})
         qty = rec.get("qty") or 1
         out_unit = price(rec["item_id"])
         out_net = net_sale(out_unit, qty, vendor_sell.get(rec["item_id"]),
                            sale_rates.get(rec["item_id"]), faction, listing_hours)
+        out_loss = lost_deposits(qty, vendor_sell.get(rec["item_id"]),
+                                 sale_rates.get(rec["item_id"]), faction, listing_hours)
         if out_net is None:
             missing.append(name_of(rec["item_id"]) or rec.get("name"))
         gain = None if missing else out_net - raw_net - bought
@@ -105,7 +114,8 @@ def compare(recipes, prices, vendor_prices, name_of, faction="Horde", price_fiel
         rows.append({
             "recipe": rec, "group": group, "parts": parts, "missing": missing,
             "raw_net": raw_net, "bought": bought, "out_unit": out_unit, "out_net": out_net,
-            "qty": qty, "gain": gain, "per_raw": None if gain is None else gain / raw_units,
+            "qty": qty, "gain": gain, "out_loss": out_loss,
+            "out_rate": sale_rates.get(rec["item_id"]), "per_raw": None if gain is None else gain / raw_units,
             "margin": (gain / (raw_net + bought)) if gain is not None and raw_net + bought
             else None,
             "need": (prof, rec.get("required_skill") or 1),
