@@ -1,0 +1,10 @@
+## Interface: 16001
+## Title: ForgeLedger
+## Notes: Reads the whole auction house when you visit it and hands the prices to the ForgeLedger desktop app.
+## Author: ForgeLedger
+## Version: 1.0.0
+## SavedVariables: ForgeLedgerDB
+## SavedVariablesPerCharacter: ForgeLedgerOptions
+
+Collected.lua
+ForgeLedger.lua

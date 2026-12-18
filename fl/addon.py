@@ -1,0 +1,402 @@
+"""The ForgeLedger in-game addon: installing it, and collecting the auction house scans it saves.
+
+The addon (addon/ForgeLedger in this repo) reads every auction on the house with the game's
+whole-house read and keeps, per item, the price ladder "unit:units:auctions,...". The game writes
+that to WTF/Account/<account>/SavedVariables/ForgeLedger.lua only on /reload, logout or quit; an
+addon has no other way to write a file. The app watches that file. When the game has written it:
+
+  1. read the scans (a file that doesn't parse, or is still being written, is left alone),
+  2. fold scans of the user's auction house into prices.json (current prices and price history),
+  3. delete the file and its .bak copy, so the scans only live on in the app's folder,
+  4. write the newest scan time it took into the addon's Collected.lua, so the addon drops those
+     scans from memory at its next load (it would otherwise write them again at logout).
+
+Nothing here is downloaded; the addon is copied from the app's own folder.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import statistics
+import time
+from pathlib import Path
+
+from . import engine, store, whatstraining
+from .updater import APP_DIR
+
+NAME = "ForgeLedger"
+SOURCE = APP_DIR / "addon" / NAME
+COLLECTED = "Collected.lua"
+SAVED = f"{NAME}.lua"
+SETTLE = 3  # seconds a saved file must stay unchanged before it's read (the game may still be writing)
+
+
+# ------------------------------------------------------------------ reading Lua saved variables
+class LuaError(ValueError):
+    pass
+
+
+_TOKEN = re.compile(r"""
+    \s+ | --\[\[.*?\]\] | --[^\n]* |
+    (?P<str>"(?:\\.|[^"\\])*") |
+    (?P<num>-?(?:0[xX][0-9a-fA-F]+|\d+\.?\d*(?:[eE][-+]?\d+)?|\.\d+(?:[eE][-+]?\d+)?)) |
+    (?P<name>[A-Za-z_][A-Za-z0-9_]*) |
+    (?P<sym>[{}\[\]=,;])
+""", re.S | re.X)
+
+_ESC = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", '"': '"', "'": "'", "\n": "\n",
+        "a": "\a", "b": "\b", "f": "\f", "v": "\v"}
+
+
+def _unquote(s: str) -> str:
+    out, i = [], 1
+    while i < len(s) - 1:
+        c = s[i]
+        if c != "\\":
+            out.append(c)
+            i += 1
+            continue
+        nxt = s[i + 1]
+        if nxt.isdigit():
+            m = re.match(r"\d{1,3}", s[i + 1:])
+            out.append(chr(int(m.group())))
+            i += 1 + len(m.group())
+        else:
+            out.append(_ESC.get(nxt, nxt))
+            i += 2
+    return "".join(out)
+
+
+def _tokens(text: str):
+    pos = 0
+    for m in _TOKEN.finditer(text):
+        if m.start() != pos:
+            raise LuaError(f"unexpected text at {pos}")
+        pos = m.end()
+        kind = m.lastgroup
+        if kind:
+            yield kind, m.group(kind)
+    if pos != len(text):
+        raise LuaError(f"unexpected text at {pos}")
+
+
+def parse_saved(text: str) -> dict:
+    """The globals in a WoW SavedVariables file: NAME = value lines, where a value is a string,
+    number, true/false/nil or a table. Tables with only keys 1..n come back as lists."""
+    toks = list(_tokens(text))
+    i = 0
+
+    def value():
+        nonlocal i
+        kind, v = toks[i]
+        i += 1
+        if kind == "str":
+            return _unquote(v)
+        if kind == "num":
+            return int(v, 16) if v.lower().startswith(("0x", "-0x")) else (
+                float(v) if any(c in v for c in ".eE") else int(v))
+        if kind == "name" and v in ("true", "false", "nil"):
+            return {"true": True, "false": False, "nil": None}[v]
+        if (kind, v) == ("sym", "{"):
+            return table()
+        raise LuaError(f"unexpected {v!r}")
+
+    def table():
+        nonlocal i
+        out, n = {}, 0
+        while True:
+            kind, v = toks[i]
+            if (kind, v) == ("sym", "}"):
+                i += 1
+                break
+            if (kind, v) == ("sym", "["):
+                i += 1
+                key = value()
+                if toks[i] != ("sym", "]") or toks[i + 1] != ("sym", "="):
+                    raise LuaError("bad table key")
+                i += 2
+                out[key] = value()
+            elif kind == "name" and toks[i + 1] == ("sym", "="):
+                i += 2
+                out[v] = value()
+            else:
+                n += 1
+                out[n] = value()
+            if toks[i] in (("sym", ","), ("sym", ";")):
+                i += 1
+        if out and all(isinstance(k, int) for k in out) and sorted(out) == list(
+                range(1, len(out) + 1)):
+            return [out[k] for k in range(1, len(out) + 1)]
+        return out
+
+    found = {}
+    try:
+        while i < len(toks):
+            kind, name = toks[i]
+            if kind != "name" or toks[i + 1] != ("sym", "="):
+                raise LuaError(f"expected NAME = at token {i}")
+            i += 2
+            found[name] = value()
+    except IndexError:
+        raise LuaError("the file ends in the middle of a value") from None
+    return found
+
+
+# ------------------------------------------------------------------ install
+_dirs = {"t": 0, "key": None, "dirs": []}
+
+
+def wow_dirs(settings=None) -> list[Path]:
+    """Forever installs (folders holding Interface/ and WTF/), looked up at most every 10 min
+    (the app checks for saved scans every few seconds)."""
+    key = (settings or {}).get("wow_dir")
+    if _dirs["key"] == key and time.time() - _dirs["t"] < 600:
+        return list(_dirs["dirs"])
+    out = _find_dirs(settings)
+    _dirs.update(t=time.time(), key=key, dirs=out)
+    return list(out)
+
+
+def _find_dirs(settings) -> list[Path]:
+    out = []
+    for p in whatstraining.forever_dirs(settings):
+        if p not in out:
+            out.append(p)
+    # forever_dirs only lists installs with the What's Training addon; look for plain ones too
+    for p in _candidates(settings):
+        if (p / "Interface" / "AddOns").is_dir() and p not in out:
+            out.append(p)
+    return out
+
+
+def _candidates(settings):
+    base = []
+    if settings and settings.get("wow_dir"):
+        base.append(Path(settings["wow_dir"]))
+    try:
+        import winreg
+        for key in (r"SOFTWARE\WOW6432Node\Blizzard Entertainment\World of Warcraft",
+                    r"SOFTWARE\Blizzard Entertainment\World of Warcraft"):
+            try:
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as k:
+                    base.append(Path(winreg.QueryValueEx(k, "InstallPath")[0]))
+            except OSError:
+                pass
+    except ImportError:
+        pass
+    for p in base:
+        yield from (p, p / "_forever_", p.parent / "_forever_")
+
+
+def install(settings=None, source: Path = SOURCE) -> list[Path]:
+    """Copy the addon into every Forever install, or update it in place. Collected.lua is the
+    app's note to the addon and is only written when missing. -> the folders written to."""
+    if not source.is_dir():
+        return []
+    done = []
+    for wow in wow_dirs(settings):
+        dest = wow / "Interface" / "AddOns" / NAME
+        dest.mkdir(parents=True, exist_ok=True)
+        for f in source.iterdir():
+            if not f.is_file():
+                continue
+            target = dest / f.name
+            if f.name == COLLECTED and target.exists():
+                continue
+            if not target.exists() or target.read_bytes() != f.read_bytes():
+                shutil.copyfile(f, target)
+        done.append(dest)
+    return done
+
+
+def addon_version(source: Path = SOURCE) -> str | None:
+    try:
+        m = re.search(r"^## Version:\s*(\S+)", (source / f"{NAME}.toc").read_text("utf-8"), re.M)
+        return m.group(1) if m else None
+    except OSError:
+        return None
+
+
+# ------------------------------------------------------------------ collect
+def saved_files(settings=None) -> list[Path]:
+    out = []
+    for wow in wow_dirs(settings):
+        out += sorted((wow / "WTF" / "Account").glob(f"*/SavedVariables/{SAVED}"))
+    return out
+
+
+def ladder_rows(text: str) -> list[tuple[int, int, int]]:
+    """"unit:units:auctions,..." -> [(unit, units, auctions)]."""
+    rows = []
+    for part in text.split(","):
+        bits = part.split(":")
+        if len(bits) != 3:
+            raise ValueError(f"bad ladder step {part!r}")
+        unit, units, n = (int(b) for b in bits)
+        if unit > 0 and units > 0 and n > 0:
+            rows.append((unit, units, n))
+    return rows
+
+
+def scan_listings(scan: dict) -> list[tuple[int, int, int]]:
+    """A scan's ladders as (item, unit, quantity) listings, the shape engine.aggregate takes.
+    A ladder step of k auctions becomes k listings sharing its units, so listing counts match."""
+    out = []
+    items = scan.get("items") or {}
+    for iid, text in (items.items() if isinstance(items, dict) else enumerate(items, 1)):
+        if not isinstance(text, str) or not text:
+            continue
+        for unit, units, n in ladder_rows(text):
+            each, extra = divmod(units, n)
+            for k in range(n):
+                q = each + (1 if k < extra else 0)
+                if q:
+                    out.append((int(iid), unit, q))
+    return out
+
+
+def load_state() -> dict:
+    return store._load("addon.json", {"collected": 0, "scans": []})
+
+
+def same_house(scan_items: dict, api_items: dict) -> tuple[bool, str]:
+    """Does a scan look like the auction house the API prices come from? Compares market values
+    of the items both have: most should agree within a few percent (prices drift, not jump)."""
+    common = [k for k in scan_items if str(k) in api_items and api_items[str(k)].get("market")]
+    if not api_items:
+        return True, "no API prices to compare with"
+    if len(common) < max(50, len(scan_items) * 0.3):
+        return False, f"only {len(common)} of its {len(scan_items)} items are on your auction house"
+    ratios = [scan_items[k]["market"] / api_items[str(k)]["market"] for k in common]
+    med = statistics.median(ratios)
+    close = sum(1 for r in ratios if 0.8 <= r <= 1.25) / len(ratios)
+    if not 0.85 <= med <= 1.18 or close < 0.5:
+        return False, (f"its prices don't match your auction house (median ×{med:.2f}, "
+                       f"{close:.0%} within 25%)")
+    return True, f"{len(common)} items, median ×{med:.2f} of the API price"
+
+
+def _stable(path: Path) -> os.stat_result | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return st if time.time() - st.st_mtime >= SETTLE else None
+
+
+def pending(settings=None) -> list[Path]:
+    """Saved files the game has finished writing, waiting to be collected."""
+    return [p for p in saved_files(settings) if _stable(p)]
+
+
+def collect(settings, progress=print) -> dict:
+    """Take every scan the addon saved into the app's data, then delete the saved files.
+    -> {"scans": taken, "skipped": [reasons], "auctions": n, "files": n}"""
+    result = {"scans": 0, "skipped": [], "auctions": 0, "files": 0, "latest": None}
+    files = pending(settings)
+    if not files:
+        return result
+    with store._Lock():
+        state = load_state()
+        prices = store.load_prices()
+        tracked = store.tracked_items()
+        faction = settings.get("faction", "Horde")
+        newest = state.get("collected", 0)
+        for path in files:
+            st = _stable(path)
+            if not st:
+                continue
+            try:
+                found = parse_saved(path.read_text("utf-8", errors="replace"))
+            except (OSError, LuaError) as e:
+                result["skipped"].append(f"{path.name}: couldn't read it yet ({e})")
+                continue
+            scans = (found.get("ForgeLedgerDB") or {}).get("scans") or []
+            if isinstance(scans, dict):
+                scans = list(scans.values())
+            for scan in sorted(scans, key=lambda s: s.get("t") or 0):
+                t = int(scan.get("t") or 0)
+                if t <= state.get("collected", 0):
+                    continue  # taken before; the game wrote it again from memory
+                newest = max(newest, t)
+                why = _take(scan, prices, tracked, faction, state, progress)
+                if why:
+                    result["skipped"].append(why)
+                else:
+                    result["scans"] += 1
+                    result["auctions"] += int(scan.get("read") or 0)
+                    result["latest"] = t
+            # gone from the game folder: only the app's copy is left. If the game rewrote the
+            # file while we read it, leave the new one for next time.
+            try:
+                now = path.stat()
+            except OSError:
+                now = None
+            if now and (now.st_mtime, now.st_size) == (st.st_mtime, st.st_size):
+                path.unlink(missing_ok=True)
+                Path(str(path) + ".bak").unlink(missing_ok=True)
+                result["files"] += 1
+        if newest > state.get("collected", 0):
+            state["collected"] = newest
+            for wow in wow_dirs(settings):
+                dest = wow / "Interface" / "AddOns" / NAME
+                if dest.is_dir():
+                    (dest / COLLECTED).write_text(
+                        "-- The ForgeLedger app rewrites this file after it collects scans: scans up "
+                        "to this time are in the app now.\n"
+                        f"ForgeLedgerCollected = {newest}\n", "utf-8")
+        state["scans"] = state.get("scans", [])[-200:]
+        store._save("addon.json", state)
+        if result["scans"]:
+            store._save("prices.json", prices)
+    return result
+
+
+def _take(scan, prices, tracked, faction, state, progress) -> str | None:
+    """Fold one scan into prices (in place). -> why it was skipped, or None."""
+    t = int(scan["t"])
+    when = time.strftime("%d %b %H:%M", time.localtime(t))
+    note = {"t": t, "realm": scan.get("realm"), "faction": scan.get("faction"),
+            "auctions": scan.get("read"), "taken": int(time.time())}
+    if scan.get("faction") and scan["faction"] != faction:
+        note["skipped"] = f"{scan['faction']} auction house; yours is {faction}"
+        state.setdefault("scans", []).append(note)
+        return f"scan of {when}: {note['skipped']}"
+    try:
+        listings = scan_listings(scan)
+    except ValueError as e:
+        note["skipped"] = f"unreadable ({e})"
+        state.setdefault("scans", []).append(note)
+        return f"scan of {when}: {note['skipped']}"
+    items = engine.aggregate(listings)
+    if not items:
+        note["skipped"] = "no buyout auctions"
+        state.setdefault("scans", []).append(note)
+        return f"scan of {when}: empty"
+    ok, how = same_house(items, prices.get("items", {}))
+    note["check"] = how
+    if not ok:
+        note["skipped"] = how
+        state.setdefault("scans", []).append(note)
+        return f"scan of {when}: {how}"
+    history = prices.setdefault("history", {})
+    cutoff = time.time() - 14 * 86400
+    for iid in tracked:
+        p = items.get(iid)
+        if not p:
+            continue
+        h = [x for x in history.get(str(iid), []) if x[0] >= cutoff]
+        h.append([t, p["min"], p["market"], p["qty"]])
+        h.sort(key=lambda x: x[0])
+        history[str(iid)] = h
+    # current prices: the newest reading wins, whether it came from the API or the game
+    if t > (prices.get("updated") or 0):
+        prices["items"] = {str(k): v for k, v in items.items()}
+        prices["updated"] = t
+        prices["source"] = "addon"
+    note["items"] = len(items)
+    state.setdefault("scans", []).append(note)
+    progress(f"In-game scan of {when}: {scan.get('read', 0):,} auctions, {len(items):,} items")
+    return None

@@ -11,7 +11,8 @@ that context.
 ## Owner's preferences (follow these)
 - WoW Forever data only, never Classic or other editions. US PvP Horde prices only.
 - Back claims with live AH prices and measured data, not guesses or memory.
-- Desktop app only. No in-game addon for now; they may want a companion addon later.
+- Desktop app plus the companion in-game addon "ForgeLedger" (owner's ask, 1.15.0), which only
+  reads the auction house; no other in-game features unless asked.
 - On the Crafts/Plan/Recipes tabs only the **required skill** of a recipe matters (no skill-up
   colors there). The **Leveling** tab (owner's ask, inspired by timesaver.gg's Forever leveling
   tool) does show orange/yellow/green/gray.
@@ -102,6 +103,22 @@ that context.
   deposits, as on the Crafts tab. Liquidity (`gathering.liquidity`, owner's ask): one craft's worth
   sold a day, refined (units ÷ qty) ÷ raw (slowest raw input, units ÷ per craft); ▲ > 1 means
   refining makes it easier to sell.
+- `addon/ForgeLedger/` + `fl/addon.py`: the companion addon. In game it reads the whole house
+  (`C_AuctionHouse.ReplicateItems`, once per 15 min; works on Forever, ~320k auctions). If wowfah
+  Ledger's auto-scan is on it never asks itself, only reads wowfah's answer (asking too would hang
+  wowfah's scan). Saves per item "unit:units:auctions,..." ladders (no sellers, no auction ids:
+  the game's replicate rows have none, so no sale detection from it) in `ForgeLedgerDB`, at most
+  4 scans. Addons can only write files via SavedVariables, which the game writes on /reload,
+  logout or quit; the addon's Send button is a /reload. Owner asked for no reload/logout; that's
+  impossible without pixel-reading tricks bots use (account risk), so we don't. The app installs
+  /updates the addon in the Forever folder at start (Collected.lua is never overwritten), polls
+  every 10 s for a settled SavedVariables/ForgeLedger.lua, folds scans into prices.json (history
+  points, and current prices if newer; `source: "addon"` keeps them over Blizzard's snapshot for
+  30 min, `store.ADDON_FRESH`), then deletes the file and .bak (owner's ask: scans only live in
+  the app folder) and writes the newest taken time into Collected.lua so the addon drops them at
+  its next load. Checks: faction, and prices must match the API's (no ruleset in-game). State in
+  addon.json. The collector also collects. Auctionator on Forever only does a browse scan and
+  saves one daily min per item (CBOR); wowfah keeps its scan in memory only.
 - `fl/whatstraining.py`: reads the What's Training addon (MIT) from the owner's Forever install
   (registry InstallPath, D:\Battlenet\World of Warcraft\_forever_ on their PC): its
   `Crafting/Recipes/Camelot` files ("camelot" = Forever's game type) give per spell the learn
@@ -142,6 +159,9 @@ that context.
   never with silently wrong numbers.
 
 ## Open questions / not yet verified on the real PC
+- The addon hasn't run in game yet (no Lua here; written against wowfah's working calls). Check
+  its first scan: panel placement on the AH window, and why the in-game read (319k) counts more
+  auctions than the API (237k).
 - Whether Forever's character professions endpoint returns `known_recipes` or only skill levels.
 - Whether the scheduled task and the pinned taskbar icon behave on Windows 11 (they were
   written blind).

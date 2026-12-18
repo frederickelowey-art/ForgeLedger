@@ -38,6 +38,7 @@ def run_once() -> int:
     if not store.load_recipes().get("recipes"):
         log("skipped: no recipe list yet (open the app and Update recipes)")
         return 0
+    collect_addon(settings)
     try:
         data = store.update_prices(settings, progress=log)
         log(f"ok: {len(data.get('items', {}))} items")
@@ -49,6 +50,19 @@ def run_once() -> int:
         log(f"error: {e}")
         log(traceback.format_exc().strip().splitlines()[-1])
         return 1
+
+
+def collect_addon(settings):
+    """Take the in-game addon's scans, if the game has saved any (logout or /reload)."""
+    from . import addon
+    try:
+        got = addon.collect(settings, progress=log)
+        for why in got["skipped"]:
+            log(f"in-game scan skipped: {why}")
+    except store.Busy:
+        pass  # the app is collecting them
+    except Exception as e:  # a bonus source; never fail the price scan over it
+        log(f"in-game scans: error: {e}")
 
 
 # ------------------------------------------------------------------ Windows scheduled task

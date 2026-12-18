@@ -19,6 +19,7 @@ from tkinter import filedialog, messagebox, ttk
 import os
 import sys
 
+from fl import addon as addon_mod
 from fl import engine, gathering, leveling, shortcut, store, ui, updater, whatstraining
 from fl import umbral as umbral_mod
 from fl import zephras as zephras_mod
@@ -31,6 +32,7 @@ QUICK_RATE = 0.6   # ...and at least this share of listings sell (TSM)
 SOURCE_ROWS = 5    # vendors/quests/drops listed per kind under "Where to get it"
 SKILL_ORANGE, SKILL_YELLOW, SKILL_GREEN, SKILL_GRAY = "#ff8040", "#ffff00", "#40c040", "#808080"
 DETAIL_WRAP = 296  # text width in the detail panel, leaving room for its scrollbar
+ADDON_POLL_MS = 10_000  # how often the app looks for scans the in-game addon saved
 UPDATE_CHECK_MINUTES = 10  # GitHub allows 60 unauthenticated checks an hour; this uses 6
 
 
@@ -160,6 +162,75 @@ class App(tk.Tk):
         self.after(2500, self._offer_shortcut)
         self.after(3500, self._umbral_if_due)
         self.after(8000, self._new_professions_if_due)
+        self.after(4000, self._addon_start)
+
+    # ================================================================== in-game addon
+    def _addon_start(self):
+        """Install or update the companion addon in the Forever folder, then keep watching for
+        scans it saved (the game writes them on logout or /reload)."""
+        def work():
+            try:
+                dirs = addon_mod.install(self.settings)
+            except Exception:
+                store.log_error("Installing the in-game addon", traceback.format_exc())
+                dirs = None
+            self.msgs.put(("call", lambda: self._addon_installed(dirs)))
+        threading.Thread(target=work, daemon=True).start()
+        self.after(ADDON_POLL_MS, self._addon_poll)
+
+    def _addon_installed(self, dirs):
+        self.addon_dirs = dirs
+        self._addon_text()
+
+    def _addon_poll(self):
+        if not self.busy and addon_mod.pending(self.settings):
+            self._collect_addon()
+        self.after(ADDON_POLL_MS, self._addon_poll)
+
+    def _collect_addon(self, manual=False):
+        def done(got):
+            if got["scans"]:
+                self.prices = store.load_prices()
+                self.refresh_all()
+                self._header_text()
+                when = time.strftime("%H:%M", time.localtime(got["latest"]))
+                self.progress.configure(
+                    text=f"In-game scan collected: {got['auctions']:,} auctions ({when})",
+                    fg=GOOD)
+                self.after(30_000, lambda: self.progress.configure(text="", fg=GOLD_SOFT))
+            elif got["skipped"]:
+                self.progress.configure(text=f"In-game scan not used: {got['skipped'][-1][:110]}",
+                                        fg=BAD)
+                self.after(60_000, lambda: self.progress.configure(text="", fg=GOLD_SOFT))
+            elif manual:
+                self.progress.configure(text="No in-game scans waiting.", fg=MUTED)
+                self.after(8_000, lambda: self.progress.configure(text="", fg=GOLD_SOFT))
+            self._addon_text()
+        self.run("Collecting your in-game auction house scan…",
+                 lambda progress: addon_mod.collect(self.settings, progress), done, quiet=not manual)
+
+    def _addon_text(self):
+        if not hasattr(self, "addon_lbl"):
+            return
+        dirs = getattr(self, "addon_dirs", None)
+        if dirs is None:
+            text, color = "Looking for your Forever folder…", MUTED
+        elif not dirs:
+            text, color = ("Couldn't find your WoW Forever folder (the _forever_ folder with "
+                           "Interface and WTF in it).", BAD)
+        else:
+            state = addon_mod.load_state()
+            took = [x for x in state.get("scans", []) if not x.get("skipped")]
+            last = took[-1] if took else None
+            text = (f"Installed (v{addon_mod.addon_version()}) in {dirs[0]}. "
+                    + (f"Last scan: {ago(last['t'])}, {last.get('auctions') or 0:,} auctions; "
+                       f"{len(took)} collected." if last else "No scans collected yet."))
+            color = TEXT
+            skipped = [x for x in state.get("scans", []) if x.get("skipped")]
+            if skipped and (not last or skipped[-1]["t"] > last["t"]):
+                text += f" Latest not used: {skipped[-1]['skipped']}."
+                color = GOLD_SOFT
+        self.addon_lbl.configure(text=text, fg=color)
 
     # ================================================================== icon & shortcut
     def _set_icon(self):
@@ -264,7 +335,8 @@ class App(tk.Tk):
         hid = self.settings.get("house_id")
         self.house_chip.configure(text=f"{house}" + (f"  #{hid}" if hid else ""),
                                   fg=TEXT if hid else BAD)
-        self.age_chip.configure(text=f"Prices {ago(self.prices.get('updated'))}")
+        self.age_chip.configure(text=f"Prices {ago(self.prices.get('updated'))}" + (
+            " · in-game" if self.prices.get("source") == "addon" else ""))
 
     def show(self, name):
         for k, page in self.pages.items():
@@ -1934,6 +2006,23 @@ class App(tk.Tk):
                          bg=PANEL, fg=MUTED, font=self.f.small, cursor="hand2")
         ulink.pack(side="left", padx=10)
         ulink.bind("<Button-1>", lambda e: webbrowser.open(umbral_mod.HOME))
+
+        ui.Section(right, "In-game addon", self.f, "ForgeLedger").pack(fill="x", pady=(14, 6))
+        label(right, "Reads the whole auction house each time you visit it (or reads wowfah "
+                     "Ledger's scan) and hands the prices to the app. The game saves them when "
+                     "you log out or press the addon's Send button (a quick /reload); the app "
+                     "then collects them by itself and deletes them from the game folder. "
+                     "Turn it on once in the game's AddOns list.",
+              muted=True).pack(fill="x", pady=(0, 6))
+        self.addon_lbl = tk.Label(right, text="", bg=PANEL, fg=MUTED, font=self.f.body,
+                                  justify="left", anchor="w", wraplength=380)
+        self.addon_lbl.pack(fill="x", pady=(0, 6))
+        arow = tk.Frame(right, bg=PANEL)
+        arow.pack(fill="x")
+        ui.Button(arow, "Collect now", lambda: self._collect_addon(manual=True), self.f).pack(
+            side="left")
+        ui.Button(arow, "Reinstall addon", self._addon_start, self.f).pack(side="left", padx=8)
+        self._addon_text()
 
         ui.Section(right, "Updates", self.f, f"installed {updater.current_version()}").pack(
             fill="x", pady=(14, 6))

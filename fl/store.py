@@ -444,6 +444,9 @@ class _Lock:
         self.path.unlink(missing_ok=True)
 
 
+ADDON_FRESH = 30 * 60  # how long an in-game scan's prices beat Blizzard's hourly snapshot
+
+
 def update_prices(settings, progress=print, bz=None) -> dict:
     with _Lock():
         return _update_prices(settings, progress, bz)
@@ -505,6 +508,11 @@ def _update_prices(settings, progress=print, bz=None) -> dict:
     data = {"updated": now, "house_id": settings["house_id"], "ruleset_id": ruleset_id,
             "items": {str(k): v for k, v in items.items()}, "history": history,
             "sales": sales, "observed": observed}
+    # an in-game scan from the addon is live; Blizzard's snapshot can be up to an hour old, so
+    # current prices stay the scan's for ADDON_FRESH (history and sales still take the snapshot)
+    if (old.get("source") == "addon" and old.get("house_id") == settings["house_id"]
+            and now - (old.get("updated") or 0) < ADDON_FRESH):
+        data.update(items=old["items"], updated=old["updated"], source="addon")
     _save("prices.json", data)
     progress(f"Prices saved: {len(items)} items, {len(raw)} listings, "
              f"{new_sales} units sold since the last scan")

@@ -1,0 +1,248 @@
+-- ForgeLedger: reads every auction on the house with the game's whole-house read and keeps, per item, the
+-- price ladder (each unit price with the units and auctions at it) for the ForgeLedger desktop app.
+--
+-- Never kept: sellers, bidders or auction ids. Only buyouts count; bid-only auctions are skipped.
+--
+-- The game writes an addon's saved data only on /reload, logout or quit. The app picks the file up then,
+-- deletes it, and writes the time of the newest scan it took into Collected.lua; at the next load this
+-- addon drops every scan up to that time, so the scans only live on in the app's folder.
+--
+-- Reading: when another addon (wowfah Ledger's auto-scan) asks for a whole-house read, this one reads the
+-- same answer, so the two never fight over the game's 15-minute limit. Without one, it asks for a read
+-- itself when the auction house opens and every 15 minutes while it stays open (/forgeledger auto off).
+
+local GAP = 15 * 60       -- the game allows one whole-house read every 15 minutes
+local STEP = 2500         -- auctions read per frame, so the game never stalls
+local KEEP = 4            -- scans kept until the app collects them (each is about 1-2 MB of text)
+local MIN_APART = 120     -- two answers closer than this are the same read seen twice
+
+local reading             -- the read in hand: { t, n, at, read, items = { [item id] = { [unit] = { units, auctions } } } }
+local lastRead = 0
+local open, turn = false, 0
+local panel
+
+local function say(msg) print("|cffd4a017ForgeLedger|r: " .. msg) end
+
+local function num(n)
+  if BreakUpLargeNumbers then return BreakUpLargeNumbers(n) end
+  return tostring(n)
+end
+
+local function opts()
+  ForgeLedgerOptions = ForgeLedgerOptions or {}
+  if ForgeLedgerOptions.autoScan == nil then ForgeLedgerOptions.autoScan = true end
+  return ForgeLedgerOptions
+end
+
+local function db()
+  ForgeLedgerDB = ForgeLedgerDB or {}
+  ForgeLedgerDB.v = 1
+  ForgeLedgerDB.scans = ForgeLedgerDB.scans or {}
+  return ForgeLedgerDB
+end
+
+-- wowfah Ledger reads the house by itself: read its answers instead of asking for our own
+local function othersScan()
+  return type(WowfahLedgerDB) == "table" and WowfahLedgerDB.autoScan == true
+end
+
+local function waiting()
+  local n = #db().scans
+  if n == 0 then return "" end
+  return string.format(" %d scan%s wait%s for the app: log out, or press Send.", n, n == 1 and "" or "s", n == 1 and "s" or "")
+end
+
+local function setStatus(text)
+  if panel then panel.status:SetText(text) end
+end
+
+local function idleStatus()
+  if reading then return end
+  local text
+  if lastRead > 0 then
+    text = "Read the house at " .. date("%H:%M", lastRead) .. "."
+  elseif othersScan() then
+    text = "Reads the house when wowfah Ledger scans."
+  elseif opts().autoScan then
+    text = "Reads the house in a moment."
+  else
+    text = "Press Scan to read the house."
+  end
+  setStatus(text .. waiting())
+end
+
+local function finish()
+  local r = reading
+  reading = nil
+  local items, kinds = {}, 0
+  for id, ladder in pairs(r.items) do
+    local prices = {}
+    for p in pairs(ladder) do prices[#prices + 1] = p end
+    table.sort(prices)
+    local parts = {}
+    for i, p in ipairs(prices) do
+      local s = ladder[p]
+      parts[i] = p .. ":" .. s[1] .. ":" .. s[2]
+    end
+    items[id] = table.concat(parts, ",")
+    kinds = kinds + 1
+  end
+  local d = db()
+  d.scans[#d.scans + 1] = { t = r.t, realm = GetRealmName(), faction = UnitFactionGroup("player"),
+                            n = r.n, read = r.read, items = items }
+  while #d.scans > KEEP do table.remove(d.scans, 1) end
+  lastRead = r.t
+  say(string.format("read %s auctions (%s items).%s", num(r.read), num(kinds), waiting()))
+  idleStatus()
+end
+
+local function step()
+  local r = reading
+  if not r then return end
+  local stop = math.min(r.n, r.at + STEP)
+  for i = r.at, stop - 1 do                      -- the game numbers these from nought
+    local _, _, count, _, _, _, _, _, _, buyout, _, _, _, _, _, _, id = C_AuctionHouse.GetReplicateItemInfo(i)
+    if id and id > 0 and count and count > 0 and buyout and buyout > 0 then
+      local unit = math.floor(buyout / count + 0.5)
+      local ladder = r.items[id]
+      if not ladder then ladder = {}; r.items[id] = ladder end
+      local s = ladder[unit]
+      if s then s[1] = s[1] + count; s[2] = s[2] + 1 else ladder[unit] = { count, 1 } end
+      r.read = r.read + 1
+    end
+  end
+  r.at = stop
+  setStatus(string.format("Reading %s of %s auctions...", num(r.at), num(r.n)))
+  if r.at >= r.n then finish() else C_Timer.After(0, step) end
+end
+
+local function onReplicate()
+  if reading or time() - lastRead < MIN_APART then return end
+  local n = C_AuctionHouse.GetNumReplicateItems() or 0
+  if n == 0 then return end
+  reading = { t = time(), n = n, at = 0, read = 0, items = {} }
+  step()
+end
+
+local function ask(clicked)
+  if not (C_AuctionHouse and C_AuctionHouse.ReplicateItems) then
+    say("this game does not offer a whole-house read.")
+    return
+  end
+  if not open then
+    if clicked then say("open the auction house first.") end
+    return
+  end
+  if reading then return end
+  local wait = GAP - (time() - (db().askedAt or 0))
+  if wait > 0 then
+    if clicked then say(string.format("the game allows one read every 15 minutes. Wait %d min.", math.ceil(wait / 60))) end
+    return
+  end
+  db().askedAt = time()
+  setStatus("Asked the game for every auction...")
+  C_AuctionHouse.ReplicateItems()
+end
+
+-- by itself: when the auction house opens, then every 15 minutes while it stays open
+local function auto()
+  turn = turn + 1
+  local mine = turn
+  if not (open and opts().autoScan) or othersScan() then return end
+  ask(false)
+  local wait = math.max(5, GAP - (time() - (db().askedAt or 0)) + 1)
+  C_Timer.After(wait, function() if mine == turn then auto() end end)
+end
+
+local function send()
+  if reading then say("wait for the read to finish.") return end
+  if #db().scans == 0 then say("nothing to send yet.") return end
+  ReloadUI()     -- the game writes saved data on a reload; the app picks it up from there
+end
+
+local function button(parent, text, width, onClick)
+  local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+  b:SetSize(width, 20)
+  b:SetText(text)
+  b:SetScript("OnClick", onClick)
+  return b
+end
+
+local function makePanel()
+  if panel then return end
+  local parent = AuctionHouseFrame or AuctionFrame or UIParent
+  panel = CreateFrame("Frame", nil, parent)
+  panel:SetSize(420, 22)
+  if parent == UIParent then panel:SetPoint("TOP", 0, -10)
+  else panel:SetPoint("BOTTOMRIGHT", parent, "TOPRIGHT", -4, 2) end
+  local sendB = button(panel, "Send", 52, send)
+  sendB:SetPoint("RIGHT")
+  sendB:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:SetText("Send to ForgeLedger")
+    GameTooltip:AddLine("Reloads the interface, which makes the game save the scans so the app can take them. Logging out does the same.", 1, 1, 1, true)
+    GameTooltip:Show()
+  end)
+  sendB:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  local scanB = button(panel, "Scan", 52, function() ask(true) end)
+  scanB:SetPoint("RIGHT", sendB, "LEFT", -4, 0)
+  local label = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  label:SetPoint("RIGHT", scanB, "LEFT", -6, 0)
+  label:SetText("|cffd4a017ForgeLedger|r")
+  panel.status = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  panel.status:SetPoint("RIGHT", label, "LEFT", -6, 0)
+  panel.status:SetJustifyH("RIGHT")
+  if parent == UIParent then
+    panel:Hide()
+  end
+end
+
+local frame = CreateFrame("Frame")
+frame:RegisterEvent("ADDON_LOADED")
+frame:RegisterEvent("AUCTION_HOUSE_SHOW")
+frame:RegisterEvent("AUCTION_HOUSE_CLOSED")
+frame:RegisterEvent("REPLICATE_ITEM_LIST_UPDATE")
+frame:SetScript("OnEvent", function(_, event, arg)
+  if event == "ADDON_LOADED" and arg == "ForgeLedger" then
+    -- scans the app has already taken (it says so in Collected.lua) are dropped here
+    local taken = tonumber(ForgeLedgerCollected) or 0
+    local keep = {}
+    for _, s in ipairs(db().scans) do
+      if (tonumber(s.t) or 0) > taken then keep[#keep + 1] = s end
+    end
+    db().scans = keep
+    opts()
+  elseif event == "AUCTION_HOUSE_SHOW" then
+    open = true
+    C_Timer.After(0.1, function()               -- after the game has built its auction window
+      makePanel()
+      if panel:GetParent() == UIParent then panel:Show() end
+      idleStatus()
+    end)
+    C_Timer.After(3, auto)                      -- let the window settle first
+  elseif event == "AUCTION_HOUSE_CLOSED" then
+    open = false
+    turn = turn + 1
+    if reading then
+      reading = nil
+      say("the auction house closed before the read finished.")
+    end
+    if panel and panel:GetParent() == UIParent then panel:Hide() end
+  elseif event == "REPLICATE_ITEM_LIST_UPDATE" then
+    onReplicate()
+  end
+end)
+
+SLASH_FORGELEDGER1 = "/forgeledger"
+SLASH_FORGELEDGER2 = "/fled"
+SlashCmdList.FORGELEDGER = function(msg)
+  msg = strlower(strtrim(msg or ""))
+  if msg == "scan" then ask(true)
+  elseif msg == "send" then send()
+  elseif msg == "auto on" or msg == "auto off" then
+    opts().autoScan = msg == "auto on"
+    say("reading by itself is " .. (opts().autoScan and "on" or "off") .. ".")
+  else
+    say("/forgeledger scan | send | auto on | auto off." .. waiting())
+  end
+end

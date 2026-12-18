@@ -796,3 +796,114 @@ class GatheringTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AddonTests(unittest.TestCase):
+    """The in-game addon's saved scans: reading WoW's Lua file, folding scans into prices, and
+    deleting them from the game folder. wow_dirs is faked so no test can touch a real install."""
+
+    def setUp(self):
+        from fl import addon
+        self.addon = addon
+        self.wow = Path(tempfile.mkdtemp())
+        (self.wow / "Interface" / "AddOns" / "ForgeLedger").mkdir(parents=True)
+        self.sv = self.wow / "WTF" / "Account" / "123#1" / "SavedVariables" / "ForgeLedger.lua"
+        self.sv.parent.mkdir(parents=True)
+        self._real = addon.wow_dirs
+        addon.wow_dirs = lambda settings=None: [self.wow]
+        store._save("addon.json", {"collected": 0, "scans": []})
+        # an API price list of 60 items for the same-house check
+        self.api = {str(1000 + i): {"min": 100 + i, "market": 100 + i, "qty": 5, "listings": 1}
+                    for i in range(60)}
+        store._save("prices.json", {"updated": time.time() - 3600, "house_id": 113,
+                                    "items": dict(self.api), "history": {}})
+
+    def tearDown(self):
+        self.addon.wow_dirs = self._real
+
+    def lua(self, scans):
+        out = ["\nForgeLedgerDB = {", '["v"] = 1,', '["scans"] = {']
+        for s in scans:
+            out.append("{")
+            for k in ("t", "n", "read"):
+                out.append(f'["{k}"] = {s[k]},')
+            out.append(f'["realm"] = "Valka",\n["faction"] = "{s["faction"]}",\n["items"] = {{')
+            for iid, text in s["items"].items():
+                out.append(f'[{iid}] = "{text}",')
+            out.append("},\n}, -- [1]")
+        out.append("},\n}\n")
+        return "\n".join(out)
+
+    def scan(self, t, faction="Horde", scale=1.0):
+        items = {int(k): f"{round(v['market'] * scale)}:3:2,{round(v['market'] * scale) + 50}:2:1"
+                 for k, v in self.api.items()}
+        return {"t": t, "n": 180, "read": 180, "faction": faction, "items": items}
+
+    def write(self, scans):
+        self.sv.write_text(self.lua(scans), "utf-8")
+        Path(str(self.sv) + ".bak").write_text("old", "utf-8")
+        old = time.time() - 30
+        os.utime(self.sv, (old, old))
+
+    def test_parse_saved(self):
+        text = ('ForgeLedgerDB = {\n["a"] = "x\\"y\\\\z\\n",\n["n"] = -1.5,\n["t"] = {\n1, -- [1]\n'
+                '2, -- [2]\n},\n["e"] = {\n},\n["b"] = true,\n}\nOther = nil\n')
+        got = self.addon.parse_saved(text)
+        self.assertEqual(got["ForgeLedgerDB"], {"a": 'x"y\\z\n', "n": -1.5, "t": [1, 2], "e": {},
+                                                "b": True})
+        self.assertIsNone(got["Other"])
+        with self.assertRaises(self.addon.LuaError):
+            self.addon.parse_saved('X = {\n["a"] = 1,\n')  # cut off mid-write
+
+    def test_ladder_matches_aggregate(self):
+        listings = [(5, 100, 10), (5, 100, 10), (5, 120, 1), (6, 7, 200)]
+        ladder = {5: "100:20:2,120:1:1", 6: "7:200:1"}
+        self.assertEqual(engine.aggregate(self.addon.scan_listings({"items": ladder})),
+                         engine.aggregate(listings))
+
+    def test_collect_takes_scans_and_deletes_them(self):
+        now = int(time.time()) - 60
+        self.write([self.scan(now - 100, "Alliance"), self.scan(now)])
+        got = self.addon.collect({"faction": "Horde"}, progress=lambda m: None)
+        self.assertEqual(got["scans"], 1)
+        self.assertTrue(any("Alliance" in s for s in got["skipped"]))
+        self.assertFalse(self.sv.exists())
+        self.assertFalse(Path(str(self.sv) + ".bak").exists())
+        prices = store.load_prices()
+        self.assertEqual(prices["source"], "addon")
+        self.assertEqual(prices["updated"], now)
+        self.assertEqual(prices["items"]["1000"]["listings"], 3)
+        self.assertEqual(prices["items"]["1000"]["qty"], 5)
+        collected = (self.wow / "Interface" / "AddOns" / "ForgeLedger" / "Collected.lua").read_text()
+        self.assertIn(f"ForgeLedgerCollected = {now}", collected)
+        # the game writes the same scans again at logout: they're dropped, the file deleted again
+        self.write([self.scan(now)])
+        got = self.addon.collect({"faction": "Horde"}, progress=lambda m: None)
+        self.assertEqual((got["scans"], got["files"]), (0, 1))
+        self.assertFalse(self.sv.exists())
+
+    def test_other_house_is_refused(self):
+        self.write([self.scan(int(time.time()) - 60, scale=3.0)])
+        got = self.addon.collect({"faction": "Horde"}, progress=lambda m: None)
+        self.assertEqual(got["scans"], 0)
+        self.assertIn("don't match", got["skipped"][0])
+        self.assertNotEqual(store.load_prices().get("source"), "addon")
+
+    def test_file_being_written_is_left_alone(self):
+        self.sv.write_text("ForgeLedgerDB = {\n", "utf-8")
+        self.assertEqual(self.addon.collect({}, progress=lambda m: None)["files"], 0)  # too new
+        old = time.time() - 30
+        os.utime(self.sv, (old, old))
+        got = self.addon.collect({}, progress=lambda m: None)
+        self.assertEqual(got["files"], 0)
+        self.assertTrue(self.sv.exists())
+
+    def test_install_keeps_collected_note(self):
+        src = Path(tempfile.mkdtemp())
+        (src / "ForgeLedger.lua").write_text("-- v2", "utf-8")
+        (src / "Collected.lua").write_text("ForgeLedgerCollected = 0", "utf-8")
+        dest = self.wow / "Interface" / "AddOns" / "ForgeLedger"
+        (dest / "Collected.lua").write_text("ForgeLedgerCollected = 99", "utf-8")
+        self.addon.install({}, source=src)
+        self.assertEqual((dest / "ForgeLedger.lua").read_text(), "-- v2")
+        self.assertEqual((dest / "Collected.lua").read_text(), "ForgeLedgerCollected = 99")
