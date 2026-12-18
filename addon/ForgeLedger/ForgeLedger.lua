@@ -11,6 +11,8 @@
 -- same answer, so the two never fight over the game's 15-minute limit. Without one, it asks for a read
 -- itself when the auction house opens and every 15 minutes while it stays open (/forgeledger auto off).
 
+local _, ns = ...
+
 local GAP = 15 * 60       -- the game allows one whole-house read every 15 minutes
 local STEP = 2500         -- auctions read per frame, so the game never stalls
 local KEEP = 4            -- scans kept until the app collects them (each is about 1-2 MB of text)
@@ -103,6 +105,7 @@ local function finish()
   lastRead = r.t
   say(string.format("read %s auctions (%s items).%s", num(r.read), num(kinds), waiting()))
   idleStatus()
+  if ns.OnScan then pcall(ns.OnScan) end
 end
 
 local function step()
@@ -246,12 +249,23 @@ SLASH_FORGELEDGER1 = "/forgeledger"
 SLASH_FORGELEDGER2 = "/fled"
 SlashCmdList.FORGELEDGER = function(msg)
   msg = strlower(strtrim(msg or ""))
-  if msg == "scan" then ask(true)
+  if msg == "" then
+    if ns.Toggle then ns.Toggle() end
+  elseif msg == "scan" then ask(true)
   elseif msg == "send" then send()
   elseif msg == "auto on" or msg == "auto off" then
     opts().autoScan = msg == "auto on"
     say("reading by itself is " .. (opts().autoScan and "on" or "off") .. ".")
   else
-    say("/forgeledger scan | send | auto on | auto off." .. waiting())
+    say("/forgeledger (window) | scan | send | auto on | auto off." .. waiting())
   end
+end
+
+-- for the window (UI.lua)
+ns.say, ns.num, ns.opts, ns.waiting = say, num, opts, waiting
+ns.Scan = function() ask(true) end
+ns.Send = send
+ns.ScanState = function()
+  return { reading = reading and { at = reading.at, n = reading.n } or nil, lastRead = lastRead, open = open,
+           pending = #db().scans, others = othersScan(), auto = opts().autoScan }
 end

@@ -907,3 +907,70 @@ class AddonTests(unittest.TestCase):
         self.addon.install({}, source=src)
         self.assertEqual((dest / "ForgeLedger.lua").read_text(), "-- v2")
         self.assertEqual((dest / "Collected.lua").read_text(), "ForgeLedgerCollected = 99")
+
+
+class LevelChoicesTests(unittest.TestCase):
+    def test_backwards_matches_route_from_every_start(self):
+        import random
+        rnd = random.Random(7)
+        recs = []
+        for i in range(40):
+            o = rnd.randint(1, 280)
+            y = o + rnd.randint(0, 20)
+            recs.append({"key": i, "orange": o, "yellow": y, "gray": y + rnd.randint(5, 40),
+                         "each": rnd.randint(10, 5000), "learn": rnd.choice([0, 0, 100, 5000])})
+        for overtime in (0, 3):
+            for target in (150, 300):
+                ch = engine.level_choices(recs, target, overtime)
+                for start in range(1, target, 7):
+                    fwd = engine.level_route(recs, start, target, overtime)
+                    steps = engine.route_from_choices(ch, start, target)
+                    reached = steps[-1][2] if steps else start
+                    self.assertEqual(reached, target if fwd["stuck_at"] is None else reached)
+                    if fwd["stuck_at"] is None:
+                        cost = sum(r["each"] / engine.skillup_chance(s, r["yellow"], r["gray"],
+                                                                     overtime)
+                                   for r, a, b in steps for s in range(a, b))
+                        cost += sum(r["learn"] for r, a, b in steps)
+                        self.assertAlmostEqual(cost, fwd["total"], places=6)
+
+
+class AddonDataTests(unittest.TestCase):
+    def test_leveling_lua_round_trip(self):
+        from fl import addon
+        recs = [
+            {"name": 'Minor "Healing" Potion', "item": 118, "orange": 1, "yellow": 55, "green": 75,
+             "gray": 95, "each": 30, "learn": 0, "how": "Known",
+             "parts": [(2447, "Peacebloom", 1, 20, "AH"), (3371, "Empty Vial", 1, 10, "vendor")]},
+            {"name": "Elixir", "item": 2454, "orange": 50, "yellow": 80, "green": 100, "gray": 120,
+             "each": 90, "learn": 100, "how": "Trainer", "parts": [(765, "Silverleaf", 2, 45, "AH")]},
+        ]
+        text = addon.leveling_lua(
+            [{"name": "Alchemy", "line": 171, "recipes": recs, "left": 3,
+              "ranks": [{"rank": "Journeyman", "at": 50, "cap": 150, "cost": 500}]}],
+            {}, 1000, 900, 2, "Horde")
+        d = addon.parse_saved(text)["ForgeLedgerData"]
+        self.assertEqual((d["overtime"], d["faction"], d["prices"]), (2, "Horde", 900))
+        p = d["profs"][171]
+        self.assertEqual(p["ranks"][0]["cap"], 150)
+        self.assertEqual(d["items"][3371], "Empty Vial")
+        by_name = {r["n"]: r for r in p["recipes"]}
+        self.assertEqual(by_name['Minor "Healing" Potion']["p"], "2447:1:20:AH;3371:1:10:vendor")
+        # following the exported chain gives level_choices' route
+        cells = p["routes"][150].split(",")
+        self.assertEqual(len(cells), 149)
+        ch = engine.level_choices(recs, 150, 2)
+        a, got = 1, []
+        while a < 150 and cells[a - 1]:
+            ri, b = map(int, cells[a - 1].split(":"))
+            got.append((p["recipes"][ri - 1]["n"], a, b))
+            a = b
+        want = [(r["name"], x, y) for r, x, y in engine.route_from_choices(ch, 1, 150)]
+        merged = []
+        for n, x, y in got:
+            if merged and merged[-1][0] == n and merged[-1][2] == x:
+                merged[-1] = (n, merged[-1][1], y)
+            else:
+                merged.append((n, x, y))
+        self.assertEqual(merged, want)
+        self.assertEqual(p["routes"][75].split(",")[0].split(":")[0], "1")

@@ -191,8 +191,9 @@ def _candidates(settings):
 
 
 def install(settings=None, source: Path = SOURCE) -> list[Path]:
-    """Copy the addon into every Forever install, or update it in place. Collected.lua is the
-    app's note to the addon and is only written when missing. -> the folders written to."""
+    """Copy the addon into every Forever install, or update it in place. Collected.lua and
+    Data.lua are the app's notes to the addon and are only copied when missing.
+    -> the folders written to."""
     if not source.is_dir():
         return []
     done = []
@@ -203,8 +204,8 @@ def install(settings=None, source: Path = SOURCE) -> list[Path]:
             if not f.is_file():
                 continue
             target = dest / f.name
-            if f.name == COLLECTED and target.exists():
-                continue
+            if f.name in (COLLECTED, "Data.lua") and target.exists():
+                continue  # the app's notes to the addon, written by collect() and write_data()
             if not target.exists() or target.read_bytes() != f.read_bytes():
                 shutil.copyfile(f, target)
         done.append(dest)
@@ -400,3 +401,94 @@ def _take(scan, prices, tracked, faction, state, progress) -> str | None:
     state.setdefault("scans", []).append(note)
     progress(f"In-game scan of {when}: {scan.get('read', 0):,} auctions, {len(items):,} items")
     return None
+
+
+# ------------------------------------------------------------------ data for the in-game window
+DATA = "Data.lua"
+TARGETS = (75, 150, 225, 300)  # the rank caps: the window levels to one of these
+
+
+def _lua_str(s) -> str:
+    s = str(s).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "")
+    return f'"{s}"'
+
+
+def leveling_lua(profs: list[dict], names: dict, made: float, prices_at: float | None,
+                 overtime: int, faction: str) -> str:
+    """Data.lua for the addon's Leveling window.
+
+    profs: [{"name", "line": skill line id, "recipes": candidates from leveling.candidates (each
+    with "each", "learn", "how", "parts"), "ranks": What's Training ranks, "left": count left
+    out}]. Per profession and target cap, route[a] = "recipe index:b" for every skill a below the
+    target (engine.level_choices), so the addon follows the chain from the character's skill."""
+    out = ["-- Written by the ForgeLedger app; it's rewritten when prices change. Don't edit.",
+           "ForgeLedgerData = {",
+           f"made = {int(made)},", f"prices = {int(prices_at or 0)},",
+           f"overtime = {int(overtime)},", f"faction = {_lua_str(faction)},", "profs = {"]
+    used_items: dict = {}
+    for p in profs:
+        recs = p["recipes"]
+        routes = {}
+        used = []
+        index = {}
+        for t in TARGETS:
+            ch = engine.level_choices(recs, t, overtime)
+            cells = []
+            for a in range(1, t):
+                if a in ch:
+                    r, b = ch[a]
+                    if id(r) not in index:
+                        used.append(r)
+                        index[id(r)] = len(used)
+                    cells.append(f"{index[id(r)]}:{b}")
+                else:
+                    cells.append("")
+            routes[t] = ",".join(cells)
+        out.append(f"[{int(p['line'])}] = {{")
+        out.append(f"name = {_lua_str(p['name'])}, left = {int(p.get('left') or 0)},")
+        out.append("ranks = {")
+        for r in p.get("ranks") or []:
+            out.append(f"{{name = {_lua_str(r['rank'])}, at = {int(r.get('at') or 0)}, "
+                       f"cap = {int(r['cap'])}, cost = {int(r.get('cost') or 0)}}},")
+        out.append("},")
+        out.append("recipes = {")
+        for r in used:
+            parts = []
+            for rid, name, n, unit, src in r.get("parts") or []:
+                used_items[rid] = names.get(rid) or name
+                parts.append(f"{int(rid)}:{n:g}:{int(round(unit or 0))}:{src or ''}")
+            cols = ", ".join(f"{k} = {int(r[k2])}" for k, k2 in
+                             (("o", "orange"), ("y", "yellow"), ("g", "green"), ("x", "gray"))
+                             if r.get(k2) is not None)
+            out.append(f"{{n = {_lua_str(r['name'])}, i = {int(r.get('item') or 0)}, "
+                       f"l = {int(engine.learn_level(r))}, {cols}, "
+                       f"e = {int(round(r['each']))}, c = {int(round(r.get('learn') or 0))}, "
+                       f"h = {_lua_str(r.get('how') or '')}, p = {_lua_str(';'.join(parts))}}},")
+        out.append("},")
+        out.append("routes = {")
+        for t, s in routes.items():
+            out.append(f"[{t}] = {_lua_str(s)},")
+        out.append("},")
+        out.append("},")
+    out.append("},")
+    out.append("items = {")
+    for iid in sorted(used_items):
+        if used_items[iid]:
+            out.append(f"[{int(iid)}] = {_lua_str(used_items[iid])},")
+    out.append("},")
+    out.append("}")
+    return "\n".join(out) + "\n"
+
+
+def write_data(text: str, settings=None) -> list[Path]:
+    """Put Data.lua in every installed copy of the addon (the game reads it at login or /reload)."""
+    done = []
+    for wow in wow_dirs(settings):
+        dest = wow / "Interface" / "AddOns" / NAME
+        if not dest.is_dir():
+            continue
+        tmp = dest / (DATA + ".tmp")
+        tmp.write_text(text, "utf-8")
+        os.replace(tmp, dest / DATA)
+        done.append(dest / DATA)
+    return done

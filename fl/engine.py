@@ -615,3 +615,49 @@ def level_route(recipes: list[dict], start: int, target: int, overtime: int = 0)
     steps = merged
     return {"steps": steps, "total": best[reached], "crafts": sum(s["crafts"] for s in steps),
             "stuck_at": reached if reached < target else None}
+
+
+def level_choices(recipes: list[dict], target: int, overtime: int = 0) -> dict[int, tuple]:
+    """The cheapest way to `target` from every skill below it, in one pass: level_route's
+    model run backwards. -> {skill a: (recipe, b)}: craft that recipe from a to b, then look up
+    b. Skills that can't reach the target are missing. For the in-game addon, which follows the
+    chain from the character's own skill."""
+    usable = [r for r in recipes if r.get("each") is not None and learn_level(r) < target]
+    INF = float("inf")
+    g = {target: 0.0}
+    cur = {id(r): (INF, None) for r in usable}
+    out = {}
+    for a in range(target - 1, 0, -1):
+        nxt = g.get(a + 1, INF)
+        best = (INF, None, None)
+        for r in usable:
+            if a < learn_level(r) or a >= r["gray"]:
+                cur[id(r)] = (INF, None)
+                continue
+            v, b = cur[id(r)]
+            if nxt < v:
+                v, b = nxt, a + 1
+            if b is None:
+                continue
+            v += r["each"] / skillup_chance(a, r["yellow"], r["gray"], overtime)
+            cur[id(r)] = (v, b)
+            total = v + (r.get("learn") or 0)
+            if total < best[0]:
+                best = (total, r, b)
+        if best[1] is not None:
+            g[a] = best[0]
+            out[a] = (best[1], best[2])
+    return out
+
+
+def route_from_choices(choices: dict, start: int, target: int) -> list[tuple]:
+    """[(recipe, from, to)] following level_choices from `start`; stops where no choice is."""
+    steps, a = [], start
+    while a < target and a in choices:
+        r, b = choices[a]
+        if steps and steps[-1][0] is r and steps[-1][2] == a:
+            steps[-1] = (r, steps[-1][1], b)
+        else:
+            steps.append((r, a, b))
+        a = b
+    return steps

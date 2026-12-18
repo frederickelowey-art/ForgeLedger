@@ -1,10 +1,16 @@
 ## Interface: 16001
 ## Title: ForgeLedger
-## Notes: Reads the whole auction house when you visit it and hands the prices to the ForgeLedger desktop app.
+## Notes: The cheapest way to level your professions at today's prices, and whole-auction-house scans for the ForgeLedger desktop app.
+## IconTexture: Interface\Icons\Trade_BlackSmithing
+## AddonCompartmentFunc: ForgeLedger_OnAddonCompartmentClick
 ## Author: ForgeLedger
-## Version: 1.0.1
+## Version: 1.1.0
 ## SavedVariables: ForgeLedgerDB
 ## SavedVariablesPerCharacter: ForgeLedgerOptions
 
 Collected.lua
+Data.lua
 ForgeLedger.lua
+Leveling.lua
+UI.lua
+Minimap.lua

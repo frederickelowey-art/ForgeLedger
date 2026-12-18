@@ -181,6 +181,57 @@ class App(tk.Tk):
     def _addon_installed(self, dirs):
         self.addon_dirs = dirs
         self._addon_text()
+        self._export_addon_data()
+
+    def _export_addon_data(self):
+        """Write the addon's Data.lua (the in-game Leveling window: routes from every skill to
+        each rank cap, at today's prices) when prices or the leveling settings changed."""
+        if not getattr(self, "addon_dirs", None) or not getattr(self, "priced", None):
+            return
+        rows_by_prof = self.leveling_data.get("recipes") or {}
+        if not rows_by_prof:
+            return
+        overtime = int(self.settings.get("working_overtime") or 0)
+        trainer_only = bool(self.settings.get("level_trainer_only"))
+        key = (self.prices.get("updated"), self.leveling_data.get("updated"), overtime,
+               trainer_only, len(self.settings.get("known", [])),
+               addon_mod.addon_version())
+        if key == getattr(self, "_addon_export_key", None):
+            return
+        try:
+            items = self.recipes.get("items", {})
+            recs = self.recipes.get("recipes", [])
+            vendor = store.vendor_prices(self.settings, items)
+            skills = self._skills()
+            by_item = leveling.craft_recipes(rows_by_prof, recs)
+
+            def can_craft(r):
+                return bool(skills) and (skills.get(r["profession"]) or 0) >= \
+                    (r.get("required_skill") or 0)
+            pricer = engine.Pricer(self.priced, by_item, vendor,
+                                   self.settings.get("price_field", "recent"), can_craft)
+            known_names = self.settings.get("known_names") or {}
+            known = set(self.settings.get("known", []))
+            cds = frozenset(r["item_id"] for r in recs if r.get("cooldown"))
+            faction = self.settings.get("faction", "Horde")
+            profs = []
+            for prof, rows in rows_by_prof.items():
+                if prof not in store.PROFESSIONS:
+                    continue
+                names = set(known_names.get(prof, []))
+                cands, skipped = leveling.candidates(
+                    prof, rows, self.wt, pricer, items, self.priced, known, names, faction,
+                    trainer_only, cds)
+                profs.append({"name": prof, "line": store.PROFESSIONS[prof], "recipes": cands,
+                              "ranks": self.wt.get("ranks", {}).get(store.PROFESSIONS[prof], []),
+                              "left": len(skipped)})
+            names = {int(k): v.get("name") for k, v in items.items() if v.get("name")}
+            text = addon_mod.leveling_lua(profs, names, time.time(), self.prices.get("updated"),
+                                          overtime, faction)
+            addon_mod.write_data(text, self.settings)
+            self._addon_export_key = key
+        except Exception:
+            store.log_error("Writing the addon's leveling data", traceback.format_exc())
 
     def _addon_poll(self):
         if not self.busy and addon_mod.pending(self.settings):
@@ -2165,6 +2216,7 @@ class App(tk.Tk):
                 self.prices = disk  # the background collector found newer prices
                 self.umbral = store.load_umbral()
                 self.refresh_all()
+        self._export_addon_data()
         mins = self.settings.get("auto_refresh_minutes") or 0
         upd = self.prices.get("updated") or 0
         if mins and not self.busy and self.settings.get("house_id") and time.time() - upd >= mins * 60:

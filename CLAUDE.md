@@ -11,8 +11,9 @@ that context.
 ## Owner's preferences (follow these)
 - WoW Forever data only, never Classic or other editions. US PvP Horde prices only.
 - Back claims with live AH prices and measured data, not guesses or memory.
-- Desktop app plus the companion in-game addon "ForgeLedger" (owner's ask, 1.15.0), which only
-  reads the auction house; no other in-game features unless asked.
+- Desktop app plus the companion in-game addon "ForgeLedger" (owner's ask, 1.15.0): auction
+  house scans, and (1.16.0) a minimap button opening an in-game window in the app's style with
+  the Leveling route. No other in-game features unless asked.
 - On the Crafts/Plan/Recipes tabs only the **required skill** of a recipe matters (no skill-up
   colors there). The **Leveling** tab (owner's ask, inspired by timesaver.gg's Forever leveling
   tool) does show orange/yellow/green/gray.
@@ -122,6 +123,15 @@ that context.
   its next load. Checks: faction, and prices must match the API's (no ruleset in-game). State in
   addon.json. The collector also collects. Auctionator on Forever only does a browse scan and
   saves one daily min per item (CBOR); wowfah keeps its scan in memory only.
+- In-game window (addon 1.1.0: Leveling.lua, UI.lua, Minimap.lua): the app writes Data.lua into
+  the addon folder (`addon.leveling_lua`/`write_data`, from `_export_addon_data` when prices or
+  leveling settings change; install() never overwrites it). Per profession and rank cap
+  (75/150/225/300) it holds `engine.level_choices` (level_route's DP run backwards: best next
+  step from every skill), so the addon follows the chain from the character's own skill
+  (GetProfessions/GetProfessionInfo give the skill line ids). Overtime and trainer-only come from
+  the app's settings. The game reads Data.lua only at login or /reload. Minimap button is a plain
+  named button on Minimap (EllesmereUI's flyout collects those) plus AddonCompartmentFunc; /forgeledger
+  opens the window. Lua is checked only by block balance here (no interpreter), so test in game.
 - `fl/whatstraining.py`: reads the What's Training addon (MIT) from the owner's Forever install
   (registry InstallPath, D:\Battlenet\World of Warcraft\_forever_ on their PC): its
   `Crafting/Recipes/Camelot` files ("camelot" = Forever's game type) give per spell the learn
