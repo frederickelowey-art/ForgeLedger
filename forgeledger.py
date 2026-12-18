@@ -265,7 +265,7 @@ class App(tk.Tk):
     def _prof_chips(self, page, refill):
         """A row of profession chips. Starts with the professions you have a skill in (all of
         them if none is set); your choice is remembered."""
-        row = tk.Frame(page, bg=PANEL)
+        row = ui.Flow(page)
         row.pack(fill="x", padx=12, pady=(12, 0))
         saved = self.settings.get("show_professions")
         if saved is None:
@@ -277,26 +277,9 @@ class App(tk.Tk):
             self.settings["show_professions"] = [p for p, v in out.items() if v.get()]
             store.save_settings(self.settings)
             refill()
-        chips = []
         for prof in store.PROFESSIONS:
             out[prof] = tk.BooleanVar(value=prof in saved)
-            chips.append(ui.Chip(row, prof, ui.CHIP.get(prof, GOLD), out[prof], self.f, changed))
-
-        def flow(_=None):
-            """Lay the chips out left to right, wrapping to a new line when the row is full."""
-            width = max(row.winfo_width(), 200)
-            x = y = 0
-            h = max(c.winfo_reqheight() for c in chips) + 6
-            for c in chips:
-                w = c.winfo_reqwidth() + 6
-                if x and x + w > width:
-                    x, y = 0, y + h
-                c.place(x=x, y=y)
-                x += w
-            if int(row.cget("height")) != y + h:
-                row.configure(height=y + h)
-        row.bind("<Configure>", flow)
-        row.after_idle(flow)
+            row.add(ui.Chip(row, prof, ui.CHIP.get(prof, GOLD), out[prof], self.f, changed))
         return out
 
 
@@ -315,6 +298,8 @@ class App(tk.Tk):
         ttk.Entry(bar, textvariable=self.v_search, width=22).pack(side="right")
         tk.Label(bar, text="🔍", bg=PANEL, fg=MUTED, font=self.f.body).pack(side="right", padx=4)
         self.v_search.trace_add("write", lambda *_: self.fill_crafts())
+        chip_row = ui.Flow(bar)
+        chip_row.pack(side="left", fill="x", expand=True)
         for text, color, var, cmd in (
                 ("Known recipes", ui.CHIP["known"], self.v_known, self._known_toggled),
                 ("At my skill", ui.CHIP["skill"], self.v_skill, self.fill_crafts),
@@ -323,7 +308,7 @@ class App(tk.Tk):
                 ("Quick sale", ui.CHIP["profit"],
                  self.v_quick, self.fill_crafts),
                 ("Grindable", ui.CHIP["grind"], self.v_grind, self.fill_crafts)):
-            ui.Chip(bar, text, color, var, self.f, cmd).pack(side="left", padx=(0, 6))
+            chip_row.add(ui.Chip(chip_row, text, color, var, self.f, cmd))
 
         tiles = tk.Frame(page, bg=PANEL)
         tiles.pack(fill="x", padx=12, pady=(0, 10))
@@ -1163,7 +1148,7 @@ class App(tk.Tk):
         page = tk.Frame(parent, bg=PANEL)
         foot = tk.Frame(page, bg=PANEL)
         foot.pack(side="bottom", fill="x", padx=18, pady=14)
-        cols = tk.Frame(page, bg=PANEL)
+        cols = tk.Frame(self._scrolling(page), bg=PANEL)  # scrolls when the window is small
         cols.pack(fill="both", expand=True, padx=18, pady=14)
         left = tk.Frame(cols, bg=PANEL)
         left.pack(side="left", fill="both", expand=True, padx=(0, 24))
@@ -1221,12 +1206,18 @@ class App(tk.Tk):
         ui.Section(left, "Your character", self.f).pack(fill="x", pady=(14, 6))
         crow = tk.Frame(left, bg=PANEL)
         crow.pack(fill="x", pady=3)
-        tk.Label(crow, text="Character", bg=PANEL, fg=MUTED, font=self.f.body, width=16,
+        tk.Label(crow, text="Add character", bg=PANEL, fg=MUTED, font=self.f.body, width=16,
                  anchor="w").pack(side="left")
-        self.v_char = tk.StringVar(value=s.get("character", ""))
-        ttk.Entry(crow, textvariable=self.v_char, width=24).pack(side="left")
+        self.v_char = tk.StringVar()
+        ent = ttk.Entry(crow, textvariable=self.v_char, width=22)
+        ent.pack(side="left")
+        ent.bind("<Return>", lambda e: self._add_character())
+        ui.Button(crow, "Add", self._add_character, self.f).pack(side="left", padx=(6, 0))
         ui.Button(crow, "Sync from Blizzard", self.sync_character, self.f, accent=True).pack(
             side="left", padx=8)
+        self.char_list = tk.Frame(left, bg=PANEL)
+        self.char_list.pack(fill="x", pady=(4, 0))
+        self._fill_characters()
         self.sync_lbl = label(left, "", muted=True)
         self.sync_lbl.pack(fill="x", pady=(2, 6))
         self._sync_text()
@@ -1387,7 +1378,10 @@ class App(tk.Tk):
                 vendor[m.group(1)] = m.group(2).strip()
         s["vendor_items"] = vendor
         s["update_repo"] = self.v_repo.get().strip()
-        s["character"] = self.v_char.get().strip()
+        if self.v_char.get().strip():  # a typed name not yet added counts as added
+            self._add_character()
+        s["characters"] = store.characters(s)
+        s["character"] = ", ".join(s["characters"])
         s["use_umbral"] = bool(self.v_umbral.get())
         s["update_token"] = self.v_token.get().strip()
         name = self.v_house.get()
@@ -1528,10 +1522,49 @@ class App(tk.Tk):
             return ("Umbral Market data is loading…", GOLD_SOFT)
         return ("Umbral Market has no TSM sales data for this item.", DIM)
 
+    def _fill_characters(self):
+        """The saved characters, each with a remove button. Sync reads all of them."""
+        for w in self.char_list.winfo_children():
+            w.destroy()
+        chars = store.characters(self.settings)
+        if not chars:
+            tk.Label(self.char_list, text="No characters saved yet.", bg=PANEL, fg=DIM,
+                     font=self.f.small, anchor="w").pack(fill="x")
+            return
+        for name in chars:
+            row = tk.Frame(self.char_list, bg=PANEL_2, highlightthickness=1,
+                           highlightbackground=BORDER)
+            row.pack(fill="x", pady=2)
+            tk.Label(row, text=name, bg=PANEL_2, fg=TEXT, font=self.f.body, anchor="w").pack(
+                side="left", padx=10, pady=4)
+            rm = tk.Label(row, text="✕  Remove", bg=PANEL_2, fg=MUTED, font=self.f.small,
+                          cursor="hand2")
+            rm.pack(side="right", padx=10)
+            rm.bind("<Button-1>", lambda e, n=name: self._remove_character(n))
+
+    def _set_characters(self, chars):
+        self.settings["characters"] = chars
+        self.settings["character"] = ", ".join(chars)  # older versions read this
+        store.save_settings(self.settings)
+        self._fill_characters()
+
+    def _add_character(self):
+        """Save the typed name (or several, comma-separated) to the character list."""
+        chars = store.characters(self.settings)
+        for name in re.split(r"[,;]", self.v_char.get()):
+            name = " ".join(name.split())
+            if name and name.lower() not in {c.lower() for c in chars}:
+                chars.append(name)
+        self.v_char.set("")
+        self._set_characters(chars)
+
+    def _remove_character(self, name):
+        self._set_characters([c for c in store.characters(self.settings) if c != name])
+
     def _sync_text(self):
         when = self.settings.get("character_synced")
-        txt = ("Name and surname as shown in game, e.g. Hamilcar Valka. For alts, list them all "
-               "separated by commas. Sync reads every profession's skill (the highest across "
+        txt = ("Name and surname as shown in game, e.g. Hamilcar Valka. Add your main and each "
+               "alt once; Sync reads all of them: every profession's skill (the highest across "
                "your characters) and every recipe any of them knows. It also runs on each "
                "price update.")
         if when:
@@ -1540,9 +1573,9 @@ class App(tk.Tk):
 
     def sync_character(self, quiet=False, then=None):
         self.save_settings(quiet=True)
-        if not self.settings.get("character"):
+        if not store.characters(self.settings):
             if not quiet:
-                messagebox.showinfo(APP, "Enter your character's name and surname first.")
+                messagebox.showinfo(APP, "Add a character (name and surname) first.")
             return
 
         def done(summary):
@@ -1575,7 +1608,7 @@ class App(tk.Tk):
 
     def update_prices(self, synced=False):
         self.save_settings(quiet=True)
-        if not synced and self.settings.get("character") and self.recipes.get("recipes"):
+        if not synced and store.characters(self.settings) and self.recipes.get("recipes"):
             self.sync_character(quiet=True, then=lambda: self.update_prices(synced=True))
             return
         if not self.recipes.get("recipes"):

@@ -358,6 +358,9 @@ class AltsAndVendorTests(unittest.TestCase):
         summary = store.sync_character(settings, progress=lambda m: None, bz=Bz())
         self.assertEqual(summary["skills"], {"Alchemy": 150, "Blacksmithing": 262, "Mining": 300})
         self.assertIn("First Aid", store.load_settings()["skills"])  # every profession has a slot
+        settings["characters"] = ["Hamilcar Valka", "Alt Person"]  # the saved list wins
+        settings["character"] = "Someone Else"
+        self.assertEqual(store.characters(settings), ["Hamilcar Valka", "Alt Person"])
 
     def test_vendor_seller(self):
         from fl import zephras

@@ -83,6 +83,9 @@ def load_settings() -> dict:
             s["price_field"] = "recent"
         s["pricing_v2"] = True
     s["skills"] = {**{p: None for p in PROFESSIONS}, **(s.get("skills") or {})}
+    if "characters" not in s:  # 1.11: a saved list replaces the comma-separated field
+        s["characters"] = [c.strip() for c in re.split(r"[,;]", s.get("character") or "")
+                           if c.strip()]
     if not s.get("update_repo"):
         s["update_repo"] = DEFAULT_SETTINGS["update_repo"]
     return s
@@ -520,7 +523,10 @@ def demand_for(prices: dict, item_id, now: float | None = None, days: int = 7) -
 
 
 def characters(settings) -> list[str]:
-    """The characters in Settings: one or more, separated by commas (main and alts)."""
+    """The saved characters (main and alts); older settings kept them comma-separated."""
+    saved = [c.strip() for c in settings.get("characters") or [] if c and c.strip()]
+    if saved:
+        return saved
     return [c.strip() for c in re.split(r"[,;]", settings.get("character") or "") if c.strip()]
 
 

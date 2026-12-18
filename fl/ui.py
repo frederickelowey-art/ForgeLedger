@@ -155,6 +155,35 @@ class Tile(tk.Frame):
             self.l.configure(text=label)
 
 
+class Flow(tk.Frame):
+    """Lays its widgets out left to right, wrapping onto new lines when the row is full."""
+
+    def __init__(self, parent, gap=6, bg=PANEL):
+        super().__init__(parent, bg=bg, height=1)
+        self.items, self.gap = [], gap
+        self.bind("<Configure>", self._flow)
+
+    def add(self, widget):
+        self.items.append(widget)
+        self.after_idle(self._flow)
+        return widget
+
+    def _flow(self, _=None):
+        if not self.items:
+            return
+        width = max(self.winfo_width(), 200)
+        h = max(w.winfo_reqheight() for w in self.items) + self.gap
+        x = y = 0
+        for w in self.items:
+            ww = w.winfo_reqwidth() + self.gap
+            if x and x + ww > width:
+                x, y = 0, y + h
+            w.place(x=x, y=y)
+            x += ww
+        if int(self.cget("height")) != y + h:
+            self.configure(height=y + h)
+
+
 class Section(tk.Frame):
     """Header with a gold accent bar: 'Quest  top 10 of 34 usable'."""
 
@@ -205,8 +234,12 @@ class Table(tk.Frame):
         self.sort_key, self.sort_desc = None, False
         self.head = tk.Canvas(self, height=30, bg=PANEL, highlightthickness=0)
         self.head.pack(fill="x")
+        # sideways scrollbar, shown only when the columns are wider than the window
+        self.hsb = ttk.Scrollbar(self, orient="horizontal", command=self._xview)
+        self.left = 0.0
         body = tk.Frame(self, bg=PANEL)
         body.pack(fill="both", expand=True)
+        self._body = body
         self.c = tk.Canvas(body, bg=PANEL, highlightthickness=0)
         self.sb = ttk.Scrollbar(body, orient="vertical", command=self._yview)
         self.sb.pack(side="right", fill="y")
@@ -218,6 +251,7 @@ class Table(tk.Frame):
         self.c.bind("<Button-1>", self._click)
         self.c.bind("<Double-1>", self._double)
         for w in (self.c, self.head):
+            w.bind("<Shift-MouseWheel>", lambda e: self._hscroll(-60 if e.delta > 0 else 60))
             w.bind("<MouseWheel>", self._wheel)
             w.bind("<Button-4>", lambda e: self._scroll(-3))
             w.bind("<Button-5>", lambda e: self._scroll(3))
@@ -235,7 +269,7 @@ class Table(tk.Frame):
         return out
 
     def _xs(self):
-        xs, x = [], 0
+        xs, x = [], -self.left
         for w in self._widths():
             xs.append((x, x + w))
             x += w
@@ -259,7 +293,33 @@ class Table(tk.Frame):
             self.on_select(iid)
 
     # drawing ----------------------------------------------------------
+    def _fit_width(self):
+        """Show the sideways scrollbar when the columns don't fit, and keep the offset valid."""
+        full, seen = sum(self._widths()), max(self.c.winfo_width(), 1)
+        if full > seen + 1:
+            if not self.hsb.winfo_ismapped():
+                self.hsb.pack(side="bottom", fill="x", before=self._body)
+            self.left = max(0.0, min(self.left, full - seen))
+            self.hsb.set(self.left / full, (self.left + seen) / full)
+        else:
+            self.left = 0.0
+            if self.hsb.winfo_ismapped():
+                self.hsb.pack_forget()
+
+    def _hscroll(self, px):
+        self.left += px
+        self.redraw()
+
+    def _xview(self, *args):
+        full = sum(self._widths())
+        if args[0] == "moveto":
+            self.left = float(args[1]) * full
+        elif args[0] == "scroll":
+            self.left += int(args[1]) * (self.c.winfo_width() if args[2] == "pages" else 60)
+        self.redraw()
+
     def redraw(self):
+        self._fit_width()
         self._draw_head()
         c = self.c
         c.delete("all")

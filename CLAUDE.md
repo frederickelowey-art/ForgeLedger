@@ -28,7 +28,8 @@ that context.
   pages exist on SeeMeta but are empty; gathering professions have no crafts.
 - Enchanting: only item crafts (rods, wands, oils). Its ~160 enchants are cast onto gear, can't
   be sold on the AH, and are skipped by the parser (spell links, no item link).
-- The Character setting takes several names separated by commas. Sync combines them: each
+- Characters are a saved list in Settings (`settings["characters"]`, Add/Remove; the old
+  comma-separated `character` string is migrated). Sync reads every saved character: each
   profession's highest skill, and every recipe any of them knows.
 - If one profession's SeeMeta page fails, update_recipes keeps that profession's previous recipes
   and adds a note, rather than failing.
