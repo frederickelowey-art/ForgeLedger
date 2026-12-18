@@ -151,6 +151,31 @@ end
 -- ---------------------------------------------------------------- left panel: shopping list
 local left = {}
 
+-- how many of an item are in the character's bags
+local function inBags(id)
+  if C_Item and C_Item.GetItemCount then return C_Item.GetItemCount(id) or 0 end
+  if GetItemCount then return GetItemCount(id) or 0 end
+  return 0
+end
+
+-- search the auction house for an item, as typing its name in the Buy tab's search bar would
+local function searchAH(id)
+  local name = (C_Item and C_Item.GetItemInfo and C_Item.GetItemInfo(id)) or ns.ItemName(id)
+  local ah = AuctionHouseFrame
+  if not (ah and ah:IsShown() and ah.SearchBar) then
+    if ns.say then ns.say("open the auction house first, then click " .. name .. " again.") end
+    return
+  end
+  local ok = pcall(function()
+    if ah.SetDisplayMode and AuctionHouseFrameDisplayMode and AuctionHouseFrameDisplayMode.Buy then
+      ah:SetDisplayMode(AuctionHouseFrameDisplayMode.Buy)   -- the search bar only shows on Buy
+    end
+    ah.SearchBar:SetSearchText(name)
+    ah.SearchBar:StartSearch()
+  end)
+  if not ok and ns.say then ns.say("couldn't search the auction house for " .. name .. ".") end
+end
+
 local function buildLeft(parent)
   local p = panel(parent)
   left.frame = p
@@ -171,16 +196,30 @@ local function buildLeft(parent)
     r:SetPoint("RIGHT", -10, 0)
     r.bg = tex(r, C.stripe)
     r.bg:SetAllPoints()
+    -- a check mark once the bags hold all of it
+    r.check = r:CreateTexture(nil, "OVERLAY")
+    r.check:SetTexture("Interface\\RaidFrame\\ReadyCheck-Ready")
+    r.check:SetSize(14, 14)
+    r.check:SetPoint("LEFT", 2, 0)
     r.qty = text(r, "GameFontHighlightSmall", C.muted)
-    r.qty:SetPoint("LEFT", 4, 0); r.qty:SetWidth(40); r.qty:SetJustifyH("RIGHT")
+    r.qty:SetPoint("LEFT", 16, 0); r.qty:SetWidth(44); r.qty:SetJustifyH("RIGHT")
     r.name = text(r, "GameFontHighlightSmall", C.text)
-    r.name:SetPoint("LEFT", r.qty, "RIGHT", 6, 0); r.name:SetWidth(110)
+    r.name:SetPoint("LEFT", r.qty, "RIGHT", 5, 0); r.name:SetWidth(98)
     r.src = text(r, "GameFontHighlightSmall", C.dim)
-    r.src:SetPoint("LEFT", r.name, "RIGHT", 2, 0); r.src:SetWidth(34)
+    r.src:SetPoint("LEFT", r.name, "RIGHT", 2, 0); r.src:SetWidth(30)
     r.cost = text(r, "GameFontHighlightSmall", C.text)
     r.cost:SetPoint("RIGHT", -4, 0); r.cost:SetJustifyH("RIGHT")
-    r:SetScript("OnEnter", function(self) itemTooltip(self, self.id) end)
+    r:SetScript("OnEnter", function(self)
+      itemTooltip(self, self.id)
+      if self.id and GameTooltip:IsOwned(self) then
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine(string.format("In your bags: %d of %d", self.have or 0, self.need or 0), 1, 0.82, 0)
+        GameTooltip:AddLine("Click to search the auction house for it.", 0.6, 0.6, 0.6)
+        GameTooltip:Show()
+      end
+    end)
     r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    r:SetScript("OnClick", function(self) if self.id then searchAH(self.id) end end)
     left.rows[i] = r
   end
   left.foot = text(p, "GameFontHighlightSmall", C.dim)
@@ -213,13 +252,27 @@ function ns.RefreshLeft()
   end
   left.title:SetText(title)
   left.sub:SetText(sub)
-  left.section.sub:SetText(#list > 0 and (#list .. " kinds") or "")
+  local done = 0
+  for _, s in ipairs(list) do
+    if inBags(s.id) >= math.ceil(s.qty - 1e-6) then done = done + 1 end
+  end
+  left.section.sub:SetText(#list > 0 and (#list .. " kinds · " .. done .. " in bags") or "")
   state.shopOffset = math.max(0, math.min(state.shopOffset, #list - SHOP_ROWS))
   for i, r in ipairs(left.rows) do
     local s = list[i + state.shopOffset]
     if s then
       r.id = s.id
-      r.qty:SetText((s.qty == math.floor(s.qty) and string.format("%d", s.qty) or string.format("%.1f", s.qty)) .. "×")
+      local need = math.ceil(s.qty - 1e-6)   -- expected crafts can be fractional; buy whole items
+      local have = inBags(s.id)
+      r.need, r.have = need, have
+      r.check:SetShown(have >= need)
+      if have >= need then
+        r.qty:SetText(need .. "×"); r.qty:SetTextColor(hex(C.good))
+      elseif have > 0 then
+        r.qty:SetText(have .. "/" .. need); r.qty:SetTextColor(hex(C.goldSoft))
+      else
+        r.qty:SetText(need .. "×"); r.qty:SetTextColor(hex(C.muted))
+      end
       r.name:SetText(ns.ItemName(s.id))
       r.name:SetTextColor(itemColor(s.id))
       r.src:SetText(s.src == "vendor" and "Vendor" or s.src == "craft" and "Make" or "AH")
@@ -733,4 +786,8 @@ ev:RegisterEvent("SKILL_LINES_CHANGED")
 for _, e in ipairs({ "TRAIT_CONFIG_UPDATED", "TRAIT_TREE_CHANGED", "TRAIT_NODE_CHANGED" }) do
   pcall(ev.RegisterEvent, ev, e)
 end
-ev:SetScript("OnEvent", function() if F and F:IsShown() and state.page == "leveling" then ns.Refresh() end end)
+ev:RegisterEvent("BAG_UPDATE_DELAYED")   -- bags changed: redo the shopping list's check marks
+ev:SetScript("OnEvent", function(_, event)
+  if not (F and F:IsShown() and state.page == "leveling") then return end
+  if event == "BAG_UPDATE_DELAYED" then ns.RefreshLeft() else ns.Refresh() end
+end)
