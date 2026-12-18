@@ -384,11 +384,28 @@ class App(tk.Tk):
         days = float(self.settings.get("sell_days", 2))
         self.caps = {r["recipe"]["item_id"]: engine.demand_cap(self._per_day(r), share, days)
                      for r in self.rows}
-        pool = [r for r in self.rows if r["craftable"] and r["options"]]
-        # each recipe on its own: the whole window spent crafting only that recipe
+        pool = [r for r in self.rows if r["options"]]
+        # each recipe on its own: the whole window spent crafting only that recipe, stopping at
+        # what will sell. Gold/hr is that hour's profit, not the uncapped crafting speed.
         self.solo = {r["recipe"]["item_id"]: {m: engine.plan_window([r], m, self.caps)
                                               for m in engine.WINDOWS} for r in pool}
+        for r in self.rows:
+            r["speed"] = r["gph"]  # uncapped: profit per hour if every craft sold
+            plans = self.solo.get(r["recipe"]["item_id"])
+            r["gph"] = plans[60]["gold"] if plans else None
         self.casts_known = len(casts)
+
+    def _gph_cell(self, r):
+        """Profit from an hour crafting this, stopping at what sells (as on the Plan page)."""
+        if r.get("gph") is None:
+            return ("no time" if r["revenue"] is not None and r["recipe"].get("cast") is None
+                    else "—", DIM)
+        if r["gph"] <= 0:
+            cap = self.caps.get(r["recipe"]["item_id"], 0)
+            if not cap:
+                return ("<1 sells" if (self._per_day(r) or 0) > 0 else "no sales", DIM)
+            return ("—", DIM)
+        return (engine.gold_short(r["gph"]), money_color(r["gph"]))
 
     def _option_text(self, o, rec):
         """What one buy-or-craft option means, in words."""
@@ -538,9 +555,7 @@ class App(tk.Tk):
                     (engine.gold_short(r["cost"]), TEXT if r["cost"] is not None else DIM),
                     (engine.gold_short(r["sell_unit"]), TEXT if r["sell_unit"] is not None else DIM),
                     (engine.gold_short(r["profit"]), money_color(r["profit"])),
-                    (engine.gold_short(r["gph"]) if r.get("gph") is not None else
-                     ("no time" if r["profit"] is not None else "—"),
-                     money_color(r.get("gph")) if r.get("gph") is not None else DIM),
+                    self._gph_cell(r),
                     (engine.gold_short(self._profit_day(r)) if self._profit_day(r) is not None
                      else "—", money_color(self._profit_day(r)) if self._profit_day(r) else DIM),
                     self._sold_cell(r),
@@ -611,7 +626,7 @@ class App(tk.Tk):
         rows = []
         for r in self.rows:
             plans = self.solo.get(r["recipe"]["item_id"])
-            if plans and plans[60]["gold"] > 0:
+            if r["craftable"] and plans and plans[60]["gold"] > 0:
                 rows.append((r, plans))
         key, desc = self.sort["plan"]
         keyf = {"rank": lambda x: x[1][60]["gold"], "item": lambda x: x[0]["recipe"]["name"],
@@ -914,10 +929,12 @@ class App(tk.Tk):
                           "of gold/hour and the time plans.", DIM))
         for o in sorted(r.get("options") or [], key=lambda o: -o["profit"] / o["secs"]):
             lines.append((f"{self._option_text(o, rec)}: {engine.gold_short(o['profit'])} "
-                          f"profit · {o['secs']:.0f} s · "
-                          f"{engine.gold_short(o['profit'] / o['secs'] * 3600)}/hr",
-                          money_color(o["profit"])))
+                          f"profit · {o['secs']:.0f} s each", money_color(o["profit"])))
         cap = self.caps.get(rec["item_id"], 0)
+        if r.get("speed"):
+            lines.append((f"Gold/hr counts only what sells: {engine.gold_short(r['gph'] or 0)} "
+                          f"from an hour, vs {engine.gold_short(r['speed'])} if every craft "
+                          f"sold.", MUTED))
         if r.get("options"):
             for m in engine.WINDOWS:
                 plan = engine.plan_window([r], m, self.caps)
