@@ -623,31 +623,35 @@ def level_choices(recipes: list[dict], target: int, overtime: int = 0) -> dict[i
     model run backwards. -> {skill a: (recipe, b)}: craft that recipe from a to b, then look up
     b. Skills that can't reach the target are missing. For the in-game addon, which follows the
     chain from the character's own skill."""
-    usable = [r for r in recipes if r.get("each") is not None and learn_level(r) < target]
     INF = float("inf")
+    # each recipe's fixed numbers, worked out once (this runs for 9 professions x 4 caps x 6
+    # Overtime ranks every time prices change, on the app's window thread)
+    usable = [(r, learn_level(r), r["yellow"], r["gray"], r["each"], r.get("learn") or 0)
+              for r in recipes if r.get("each") is not None and learn_level(r) < target]
     g = {target: 0.0}
-    cur = {id(r): (INF, None) for r in usable}
+    cur_v = [INF] * len(usable)
+    cur_b = [None] * len(usable)
     out = {}
     for a in range(target - 1, 0, -1):
         nxt = g.get(a + 1, INF)
-        best = (INF, None, None)
-        for r in usable:
-            if a < learn_level(r) or a >= r["gray"]:
-                cur[id(r)] = (INF, None)
+        best_total, best_r, best_b = INF, None, None
+        for k, (r, learn_at, yellow, gray, each, learn) in enumerate(usable):
+            if a < learn_at or a >= gray:
+                cur_v[k], cur_b[k] = INF, None
                 continue
-            v, b = cur[id(r)]
+            v, b = cur_v[k], cur_b[k]
             if nxt < v:
                 v, b = nxt, a + 1
             if b is None:
                 continue
-            v += r["each"] / skillup_chance(a, r["yellow"], r["gray"], overtime)
-            cur[id(r)] = (v, b)
-            total = v + (r.get("learn") or 0)
-            if total < best[0]:
-                best = (total, r, b)
-        if best[1] is not None:
-            g[a] = best[0]
-            out[a] = (best[1], best[2])
+            v += each / skillup_chance(a, yellow, gray, overtime)
+            cur_v[k], cur_b[k] = v, b
+            total = v + learn
+            if total < best_total:
+                best_total, best_r, best_b = total, r, b
+        if best_r is not None:
+            g[a] = best_total
+            out[a] = (best_r, best_b)
     return out
 
 

@@ -129,6 +129,17 @@ that context.
   its next load. Checks: faction, and prices must match the API's (no ruleset in-game). State in
   addon.json. The collector also collects. Auctionator on Forever only does a browse scan and
   saves one daily min per item (CBOR); wowfah keeps its scan in memory only.
+- Item tooltips (owner's ask, 1.23.0, replacing TSM's): Tooltip.lua adds the app's price
+  (`ForgeLedgerPrices` in Data.lua, `addon.prices_lua`: value / min / sold per day / avg sale per
+  item), the cheapest listing in the session's in-game read, vendor price, crafting cost and
+  profit (ForgeLedgerCrafts), inventory per character and buy/sell history. Ledger.lua keeps
+  those in `ForgeLedgerAccount` (account-wide): bags always, bank / mail / own auctions when
+  open; buys from the AH purchase hooks (price from the commodity results or the buyout) and
+  BuyMerchantItem; sales from mailbox "seller" invoices (once each, keyed by item, count, bid
+  and send hour) and bag losses while a merchant is open; TSM's csvBuys / csvSales copied once
+  from TradeSkillMasterDB at login (`tsm` = when). ForgeLedgerAccount shares the saved file with
+  ForgeLedgerDB, so collect() rewrites the file without ForgeLedgerDB (`strip_scans`) instead of
+  deleting it, and remembers the rewrite (`kept` in addon.json) so it isn't re-read each poll.
 - In-game Crafts page (owner's ask, 1.22.0): Data.lua also holds `ForgeLedgerCrafts`
   (`addon.crafts_lua` from `App._addon_craft_rows`): every Crafts-tab row with the app's own
   numbers (cost, sell, profit, Gold/hr, Make, Profit/day, Sold/day, Sells in, startup, flags known

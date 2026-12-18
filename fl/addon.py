@@ -288,8 +288,35 @@ def _stable(path: Path) -> os.stat_result | None:
 
 
 def pending(settings=None) -> list[Path]:
-    """Saved files the game has finished writing, waiting to be collected."""
-    return [p for p in saved_files(settings) if _stable(p)]
+    """Saved files the game has finished writing, waiting to be collected. A file the app
+    rewrote itself (only the ledger left in it, see strip_scans) waits until the game writes it
+    again."""
+    kept = load_state().get("kept", {})
+    out = []
+    for p in saved_files(settings):
+        st = _stable(p)
+        if st and kept.get(str(p)) != [st.st_mtime, st.st_size]:
+            out.append(p)
+    return out
+
+
+_GLOBAL = re.compile(r"^([A-Za-z_]\w*)\s*=", re.M)
+
+
+def strip_scans(text: str) -> str | None:
+    """The saved file without ForgeLedgerDB (the scans and crafts the app takes): the other
+    account-wide globals, ForgeLedgerAccount (the tooltips' inventory and buy/sell history), must
+    stay, since the game reads them back at login. None when nothing else is in it.
+
+    The game writes each global from column 0 ("Name = {"), and table keys inside as
+    ["key"] = ..., so a line starting with a bare name starts the next global."""
+    starts = [(m.start(), m.group(1)) for m in _GLOBAL.finditer(text)]
+    keep = []
+    for i, (at, name) in enumerate(starts):
+        end = starts[i + 1][0] if i + 1 < len(starts) else len(text)
+        if name != "ForgeLedgerDB":
+            keep.append(text[at:end].rstrip() + "\n")
+    return "\n".join(keep) if keep else None
 
 
 CRAFTS = "crafts.json"  # the addon's recorded crafts, in the app's data folder
@@ -366,7 +393,16 @@ def collect(settings, progress=print) -> dict:
             except OSError:
                 now = None
             if now and (now.st_mtime, now.st_size) == (st.st_mtime, st.st_size):
-                path.unlink(missing_ok=True)
+                rest = strip_scans(path.read_text("utf-8", errors="replace"))
+                if rest is None:
+                    path.unlink(missing_ok=True)
+                    state.get("kept", {}).pop(str(path), None)
+                else:
+                    tmp = path.with_suffix(".tmp")
+                    tmp.write_text(rest, "utf-8")
+                    os.replace(tmp, path)
+                    done = path.stat()
+                    state.setdefault("kept", {})[str(path)] = [done.st_mtime, done.st_size]
                 Path(str(path) + ".bak").unlink(missing_ok=True)
                 result["files"] += 1
         if newest > state.get("collected", 0):
@@ -583,6 +619,29 @@ def crafts_lua(rows: list[dict], made: float, prices_at: float | None, share: fl
     out.append("items = {")
     for iid in sorted(names):
         out.append(f"[{iid}] = {_lua_str(names[iid])},")
+    out.append("},")
+    out.append("}")
+    return "\n".join(out) + "\n"
+
+
+# ------------------------------------------------------------------ item tooltips
+def prices_lua(items: dict, made: float, prices_at: float | None, basis: str, umbral: bool) -> str:
+    """ForgeLedgerPrices for the addon's item tooltips: per item "value:min:sold per day:average
+    sale" (copper; sold per day with one decimal; empty when unknown). value is the app's price
+    basis (recent / market / ...), min the cheapest listing at the last scan.
+
+    items: {item id: {"value", "min", "sold", "avg"}}."""
+    out = ["ForgeLedgerPrices = {", f"made = {int(made)},", f"prices = {int(prices_at or 0)},",
+           f"basis = {_lua_str(basis)},", f"umbral = {'true' if umbral else 'false'},", "items = {"]
+
+    def cell(v, money=True):
+        if v is None:
+            return ""
+        return str(int(round(v))) if money else f"{v:.1f}".rstrip("0").rstrip(".")
+    for iid in sorted(items, key=int):
+        p = items[iid]
+        out.append(f"[{int(iid)}] = \"{cell(p.get('value'))}:{cell(p.get('min'))}:"
+                   f"{cell(p.get('sold'), False)}:{cell(p.get('avg'))}\",")
     out.append("},")
     out.append("}")
     return "\n".join(out) + "\n"

@@ -232,10 +232,24 @@ class App(tk.Tk):
                                          self.prices.get("updated"),
                                          float(self.settings.get("sales_share", 0.5)),
                                          self._sell_hours(), bool(self.tsm))
+            text += addon_mod.prices_lua(self._addon_prices(), time.time(),
+                                         self.prices.get("updated"),
+                                         self.settings.get("price_field", "recent"), bool(self.tsm))
             addon_mod.write_data(text, self.settings)
             self._addon_export_key = key
         except Exception:
             store.log_error("Writing the addon's leveling data", traceback.format_exc())
+
+    def _addon_prices(self):
+        """Every priced item for the addon's tooltips: the price basis, the cheapest listing,
+        sold per day and the average sale, as the Crafts tab works them out."""
+        field = self.settings.get("price_field", "recent")
+        out = {}
+        for iid, p in (self.priced or {}).items():
+            fake = {"recipe": {"item_id": iid}}
+            out[iid] = {"value": p.get(field) or p.get("market"), "min": p.get("min"),
+                        "sold": self._per_day(fake), "avg": self._avg_sold(fake)}
+        return out
 
     def _addon_craft_rows(self):
         """The Crafts tab's rows for the addon's Crafts page, with the same numbers."""

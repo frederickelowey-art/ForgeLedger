@@ -262,13 +262,27 @@ SlashCmdList.FORGELEDGER = function(msg)
   elseif msg == "auto on" or msg == "auto off" then
     opts().autoScan = msg == "auto on"
     say("reading by itself is " .. (opts().autoScan and "on" or "off") .. ".")
+  elseif msg == "tooltip" then
+    opts().tooltip = opts().tooltip == false
+    say("item tooltips are " .. (opts().tooltip and "on" or "off") .. ".")
   else
-    say("/forgeledger (window) | scan | send | auto on | auto off." .. waiting())
+    say("/forgeledger (window) | scan | send | auto on | auto off | tooltip." .. waiting())
   end
 end
 
 -- for the window (UI.lua)
 ns.say, ns.num, ns.opts, ns.waiting, ns.db = say, num, opts, waiting, db
+
+-- the cheapest listing of an item in this session's newest whole-house read: unit copper, units at
+-- that price, and when it was read (nil when no read has it)
+function ns.LiveMin(id)
+  local scans = ForgeLedgerDB and ForgeLedgerDB.scans
+  local last = scans and scans[#scans]
+  local ladder = last and last.items and last.items[id]
+  if not ladder then return nil end
+  local unit, units = ladder:match("^(%d+):(%d+)")
+  return tonumber(unit), tonumber(units), last.t
+end
 ns.Scan = function() ask(true) end
 ns.Send = send
 ns.ScanState = function()

@@ -1,0 +1,151 @@
+-- Item tooltips: the app's price and sales for the item, the cheapest listing in this session's
+-- whole-house read, the vendor price, the crafting cost, what every character holds, and what was
+-- bought and sold (Ledger.lua). /forgeledger tooltip turns it off and on.
+
+local _, ns = ...
+
+local GOLD, TEXT, MUTED = { 0.96, 0.77, 0 }, { 0.9, 0.9, 0.9 }, { 0.55, 0.55, 0.58 }
+
+local function money(c)
+  if not c then return "-" end
+  c = math.floor(c + 0.5)
+  if GetMoneyString then return GetMoneyString(c, true) end
+  return ns.Money(c)
+end
+
+local function ago(t)
+  local s = time() - (t or 0)
+  if s < 3600 then return math.max(1, math.floor(s / 60)) .. " min ago" end
+  if s < 172800 then return math.floor(s / 3600) .. " h ago" end
+  return math.floor(s / 86400) .. " days ago"
+end
+
+-- "value:min:sold per day:average sale" from the app
+local function appPrice(id)
+  local p = ForgeLedgerPrices and ForgeLedgerPrices.items and ForgeLedgerPrices.items[id]
+  if not p then return nil end
+  local v, m, sd, avg = p:match("^([^:]*):([^:]*):([^:]*):([^:]*)$")
+  return tonumber(v), tonumber(m), tonumber(sd), tonumber(avg)
+end
+
+-- the craft that makes an item (the most profitable, when several do)
+local crafts
+local function craftOf(id)
+  if not crafts then
+    crafts = {}
+    for _, r in ipairs(ForgeLedgerCrafts and ForgeLedgerCrafts.rows or {}) do
+      local old = crafts[r.i]
+      if not old or (r.pr or -math.huge) > (old.pr or -math.huge) then crafts[r.i] = r end
+    end
+  end
+  return crafts[id]
+end
+
+-- quantity, and min / average / max unit price, of a list of records
+local function spread(list)
+  local n, total, lo, hi = 0, 0, nil, nil
+  for _, r in ipairs(list) do
+    n = n + r.qty
+    total = total + r.qty * r.unit
+    lo = (not lo or r.unit < lo) and r.unit or lo
+    hi = (not hi or r.unit > hi) and r.unit or hi
+  end
+  return n, n > 0 and total / n or nil, lo, hi
+end
+
+-- what the units still held cost: the newest purchases that add up to them
+local function smartBuy(buys, held)
+  if held <= 0 then return nil end
+  local need, total, got = held, 0, 0
+  for i = #buys, 1, -1 do
+    local take = math.min(need, buys[i].qty)
+    total, got, need = total + take * buys[i].unit, got + take, need - take
+    if need <= 0 then break end
+  end
+  return got > 0 and total / got or nil
+end
+
+local function line(tt, left, right, indent, color)
+  color = color or TEXT
+  tt:AddDoubleLine((indent and "  " or "") .. left, right or "", color[1], color[2], color[3], 1, 1, 1)
+end
+
+local function addLines(tt, id)
+  if not id or (ns.opts and ns.opts().tooltip == false) then return end
+  local v, m, sd, avg = appPrice(id)
+  local live, liveUnits, liveT
+  if ns.LiveMin then live, liveUnits, liveT = ns.LiveMin(id) end
+  local sell = select(11, (C_Item and C_Item.GetItemInfo or GetItemInfo)(id))
+  local craft = craftOf(id)
+  local hist = ns.History and ns.History(id)
+  local chars = ns.Characters and ns.Characters() or {}
+  local held, holders = 0, {}
+  for _, c in pairs(chars) do
+    local b, k, ml, a = c.bags and c.bags[id] or 0, c.bank and c.bank[id] or 0, c.mail and c.mail[id] or 0,
+      c.ah and c.ah[id] or 0
+    if b + k + ml + a > 0 then
+      held = held + b + k + ml + a
+      holders[#holders + 1] = { name = c.name or "?", n = b + k + ml + a, b = b, k = k, m = ml, a = a }
+    end
+  end
+  if not (v or live or (sell and sell > 0) or craft or hist or held > 0) then return end
+
+  tt:AddLine(" ")
+  tt:AddLine("ForgeLedger", GOLD[1], GOLD[2], GOLD[3])
+  local basis = ForgeLedgerPrices and ForgeLedgerPrices.basis or "market"
+  if v then line(tt, "Price (" .. basis .. ")", money(v), true) end
+  if live then
+    line(tt, "AH now, cheapest (" .. date("%H:%M", liveT) .. ")", money(live) .. " x" .. (liveUnits or 0), true)
+  elseif m then
+    line(tt, "Cheapest at the app's scan", money(m), true)
+  end
+  if sd or avg then
+    local left = sd and (sd < 10 and string.format("%.1f", sd) or string.format("%d", sd)) .. " sold a day" or ""
+    line(tt, left ~= "" and left or "Average sale", avg and ("avg " .. money(avg)) or "", true)
+  end
+  if sell and sell > 0 then line(tt, "Vendor sell", money(sell), true) end
+  if craft and craft.c then
+    local per = (craft.q or 1) > 1 and (" (" .. craft.q .. " a craft)") or ""
+    line(tt, "Crafting cost" .. per, money(craft.c / (craft.q or 1)) .. (craft.pr and
+      ("  profit " .. (craft.pr < 0 and "-" or "") .. money(math.abs(craft.pr))) or ""), true)
+  end
+
+  if held > 0 then
+    line(tt, "Inventory", held .. " total", false, GOLD)
+    table.sort(holders, function(a, b) return a.n > b.n end)
+    for _, h in ipairs(holders) do
+      line(tt, h.name, string.format("%d (%d bags, %d bank, %d AH, %d mail)", h.n, h.b, h.k, h.a, h.m), true, MUTED)
+    end
+  end
+  if hist and #hist.buys > 0 then
+    local n, av, lo, hi = spread(hist.buys)
+    line(tt, "Purchased", string.format("%d (%s / %s / %s)", n, money(lo), money(av), money(hi)), false, GOLD)
+    local smart = smartBuy(hist.buys, held)
+    if smart then line(tt, "Smart avg buy price", money(smart), true) end
+    line(tt, "Last purchased", ago(hist.buys[#hist.buys].t), true)
+  end
+  if hist and #hist.sales > 0 then
+    local n, av, lo, hi = spread(hist.sales)
+    line(tt, "Sold", string.format("%d (%s / %s / %s)", n, money(lo), money(av), money(hi)), false, GOLD)
+    line(tt, "Last sold", ago(hist.sales[#hist.sales].t), true)
+  end
+  tt:Show()
+end
+
+-- the item a tooltip shows: modern clients hand it to post-call hooks; older ones have OnTooltipSetItem
+if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType then
+  TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tt, data)
+    if tt ~= GameTooltip and tt ~= ItemRefTooltip then return end
+    pcall(addLines, tt, data and data.id)
+  end)
+else
+  local function hook(tt)
+    tt:HookScript("OnTooltipSetItem", function(self)
+      local _, link = self:GetItem()
+      local id = link and tonumber(link:match("item:(%d+)"))
+      pcall(addLines, self, id)
+    end)
+  end
+  hook(GameTooltip)
+  if ItemRefTooltip then hook(ItemRefTooltip) end
+end

@@ -1,16 +1,18 @@
 ## Interface: 16001
 ## Title: ForgeLedger
-## Notes: The cheapest way to level your professions at today's prices, and whole-auction-house scans for the ForgeLedger desktop app.
+## Notes: Crafting profit, the cheapest way to level your professions, item tooltips with prices, inventory and your buys and sales, and whole-auction-house scans for the ForgeLedger desktop app.
 ## IconTexture: Interface\Icons\Trade_BlackSmithing
 ## AddonCompartmentFunc: ForgeLedger_OnAddonCompartmentClick
 ## Author: ForgeLedger
-## Version: 1.7.0
-## SavedVariables: ForgeLedgerDB
+## Version: 1.8.0
+## SavedVariables: ForgeLedgerDB, ForgeLedgerAccount
 ## SavedVariablesPerCharacter: ForgeLedgerOptions
 
 Collected.lua
 Data.lua
 ForgeLedger.lua
 Leveling.lua
+Ledger.lua
+Tooltip.lua
 UI.lua
 Minimap.lua

@@ -232,7 +232,20 @@ end
 if C_AuctionHouse and hooksecurefunc then
   if C_AuctionHouse.ConfirmCommoditiesPurchase then
     hooksecurefunc(C_AuctionHouse, "ConfirmCommoditiesPurchase", function(itemID, quantity)
-      pendingBuy = { id = itemID, n = quantity, t = GetTime() }
+      -- the price: the cheapest listings that fill the quantity (not our own), as the game buys them
+      local total = 0
+      pcall(function()
+        local left = quantity
+        for i = 1, C_AuctionHouse.GetNumCommoditySearchResults(itemID) do
+          local info = C_AuctionHouse.GetCommoditySearchResultInfo(itemID, i)
+          if not info then break end
+          local take = math.min(left, (info.quantity or 0) - (info.numOwnerItems or 0))
+          if take > 0 then total = total + take * (info.unitPrice or 0); left = left - take end
+          if left <= 0 then break end
+        end
+        if left > 0 then total = 0 end
+      end)
+      pendingBuy = { id = itemID, n = quantity, t = GetTime(), unit = total > 0 and total / quantity or nil }
     end)
   end
   if C_AuctionHouse.PlaceBid then
@@ -245,7 +258,8 @@ if C_AuctionHouse and hooksecurefunc then
           if info and info.auctionID == auctionID then
             -- only a buyout ends in a purchase now; a plain bid may never win
             if info.buyoutAmount and bid >= info.buyoutAmount then
-              pendingBids[auctionID] = { id = key.itemID, n = info.quantity or 1 }
+              pendingBids[auctionID] = { id = key.itemID, n = info.quantity or 1,
+                                         unit = bid / math.max(1, info.quantity or 1) }
             end
             return
           end
@@ -262,13 +276,19 @@ for _, e in ipairs({ "COMMODITY_PURCHASE_SUCCEEDED", "COMMODITY_PURCHASE_FAILED"
 end
 buyer:SetScript("OnEvent", function(_, event, arg)
   if event == "COMMODITY_PURCHASE_SUCCEEDED" then
-    if pendingBuy and GetTime() - pendingBuy.t < 120 then record(pendingBuy.id, pendingBuy.n) end
+    if pendingBuy and GetTime() - pendingBuy.t < 120 then
+      record(pendingBuy.id, pendingBuy.n)
+      if ns.RecordBuy then ns.RecordBuy(pendingBuy.id, pendingBuy.n, pendingBuy.unit, "Auction") end
+    end
     pendingBuy = nil
   elseif event == "COMMODITY_PURCHASE_FAILED" then
     pendingBuy = nil
   elseif event == "AUCTION_HOUSE_PURCHASE_COMPLETED" then
     local b = arg and pendingBids[arg]
-    if b then pendingBids[arg] = nil; record(b.id, b.n) end
+    if b then
+      pendingBids[arg] = nil; record(b.id, b.n)
+      if ns.RecordBuy then ns.RecordBuy(b.id, b.n, b.unit, "Auction") end
+    end
   elseif event == "MAIL_SHOW" then
     mailOpen = true
     for id in pairs(bought()) do mailSeen[id] = bagCount(id) end

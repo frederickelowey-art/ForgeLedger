@@ -909,6 +909,28 @@ class AddonTests(unittest.TestCase):
         self.assertEqual(self.addon.collect({"faction": "Horde"}, progress=lambda m: None)["crafts"], 0)
         self.assertEqual(len(store._load(self.addon.CRAFTS, [])), 2)
 
+    def test_collect_keeps_the_ledger(self):
+        # the tooltips' ledger lives in the same saved file as the scans: only the scans go
+        now = int(time.time()) - 60
+        ledger = ('ForgeLedgerAccount = {\n["v"] = 1,\n["buys"] = {\n"2842:29:694:1797600000:Auction:Orc", '
+                  '-- [1]\n},\n["chars"] = {\n["Orc-91"] = {\n["bags"] = {\n[2842] = 29,\n},\n},\n},\n}\n')
+        self.sv.write_text(self.lua([self.scan(now)]) + ledger, "utf-8")
+        old = time.time() - 30
+        os.utime(self.sv, (old, old))
+        got = self.addon.collect({"faction": "Horde"}, progress=lambda m: None)
+        self.assertEqual((got["scans"], got["files"]), (1, 1))
+        self.assertTrue(self.sv.exists())
+        left = self.addon.parse_saved(self.sv.read_text("utf-8"))
+        self.assertNotIn("ForgeLedgerDB", left)
+        self.assertEqual(left["ForgeLedgerAccount"]["buys"], ["2842:29:694:1797600000:Auction:Orc"])
+        self.assertEqual(left["ForgeLedgerAccount"]["chars"]["Orc-91"]["bags"], {2842: 29})
+        # the rewritten file isn't read again every poll; once the game writes it, it is
+        time.sleep(0.01)
+        self.assertEqual(self.addon.pending({}), [])
+        self.sv.write_text(self.lua([self.scan(now + 30)]) + ledger, "utf-8")
+        os.utime(self.sv, (old + 5, old + 5))
+        self.assertEqual(self.addon.pending({}), [self.sv])
+
     def test_other_house_is_refused(self):
         self.write([self.scan(int(time.time()) - 60, scale=3.0)])
         got = self.addon.collect({"faction": "Horde"}, progress=lambda m: None)
@@ -967,6 +989,17 @@ class AddonCraftsTests(unittest.TestCase):
         self.assertEqual(b["p"], "2840:2:900:craft")
         self.assertEqual(got["items"], {2835: "Rough Stone", 3470: "Grinding Stone",
                                         2840: "Copper Bar"})
+
+
+class AddonPricesTests(unittest.TestCase):
+    def test_prices_lua_round_trip(self):
+        from fl import addon
+        text = addon.prices_lua({2842: {"value": 694.4, "min": 650, "sold": 3.25, "avg": 700},
+                                 "118": {"value": 12, "min": None, "sold": None, "avg": None}},
+                                1000, 900, "recent", False)
+        got = addon.parse_saved(text)["ForgeLedgerPrices"]
+        self.assertEqual((got["basis"], got["umbral"]), ("recent", False))
+        self.assertEqual(got["items"], {118: "12:::", 2842: "694:650:3.2:700"})
 
 
 class CraftLogTests(unittest.TestCase):
