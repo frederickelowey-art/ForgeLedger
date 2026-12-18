@@ -273,6 +273,7 @@ class App(tk.Tk):
         self.v_profit = tk.BooleanVar(value=False)
         self.v_selling = tk.BooleanVar(value=False)
         self.v_quick = tk.BooleanVar(value=False)
+        self.v_grind = tk.BooleanVar(value=False)
         self.v_search = tk.StringVar()
         ttk.Entry(bar, textvariable=self.v_search, width=22).pack(side="right")
         tk.Label(bar, text="🔍", bg=PANEL, fg=MUTED, font=self.f.body).pack(side="right", padx=4)
@@ -285,7 +286,8 @@ class App(tk.Tk):
                 ("Profitable", ui.CHIP["profit"], self.v_profit, self.fill_crafts),
                 ("Selling", ui.CHIP["selling"], self.v_selling, self.fill_crafts),
                 ("Quick sale", ui.CHIP["profit"],
-                 self.v_quick, self.fill_crafts)):
+                 self.v_quick, self.fill_crafts),
+                ("Grindable", ui.CHIP["Mining"], self.v_grind, self.fill_crafts)):
             ui.Chip(bar, text, color, var, self.f, cmd).pack(side="left", padx=(0, 6))
 
         tiles = tk.Frame(page, bg=PANEL)
@@ -456,6 +458,15 @@ class App(tk.Tk):
             return d["per_day"] if d and d["per_day"] is not None else 0.0
         return None
 
+    def _grindable(self, r):
+        """Profitable, and an hour of crafting still makes fewer than will sell: only time limits
+        it (the Plan page's "time" rows), e.g. bars you can smelt all session."""
+        plans = self.solo.get(r["recipe"]["item_id"])
+        if not plans or plans[60]["gold"] <= 0:
+            return False
+        made = sum(s["n"] for s in plans[60]["steps"])
+        return made < self.caps.get(r["recipe"]["item_id"], 0)
+
     def _quick(self, r):
         """Sells within QUICK_HOURS at market price, on at least QUICK_RATE of listings."""
         h = engine.hours_to_sell(self._per_day(r))
@@ -518,6 +529,8 @@ class App(tk.Tk):
             if self.v_profit.get() and not (r["profit"] and r["profit"] > 0):
                 continue
             if self.v_selling.get() and not (self._per_day(r) or 0) > 0:
+                continue
+            if self.v_grind.get() and not self._grindable(r):
                 continue
             if self.v_quick.get() and not self._quick(r):
                 continue
