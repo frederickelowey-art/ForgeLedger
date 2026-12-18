@@ -223,6 +223,12 @@ frame:SetScript("OnEvent", function(_, event, arg)
       if (tonumber(s.t) or 0) > taken then keep[#keep + 1] = s end
     end
     db().scans = keep
+    -- the same for recorded crafts (Leveling.lua): "t:spell:line:before:after:difficulty:overtime"
+    local crafts = {}
+    for _, c in ipairs(type(db().crafts) == "table" and db().crafts or {}) do
+      if (tonumber(tostring(c):match("^(%d+)")) or 0) > taken then crafts[#crafts + 1] = c end
+    end
+    db().crafts = crafts
     opts()
   elseif event == "AUCTION_HOUSE_SHOW" then
     open = true
@@ -262,7 +268,7 @@ SlashCmdList.FORGELEDGER = function(msg)
 end
 
 -- for the window (UI.lua)
-ns.say, ns.num, ns.opts, ns.waiting = say, num, opts, waiting
+ns.say, ns.num, ns.opts, ns.waiting, ns.db = say, num, opts, waiting, db
 ns.Scan = function() ask(true) end
 ns.Send = send
 ns.ScanState = function()

@@ -20,7 +20,7 @@ import os
 import sys
 
 from fl import addon as addon_mod
-from fl import engine, gathering, leveling, shortcut, store, ui, updater, whatstraining
+from fl import craftlog, engine, gathering, leveling, shortcut, store, ui, updater, whatstraining
 from fl import umbral as umbral_mod
 from fl import zephras as zephras_mod
 from fl.ui import (BAD, BG, BORDER, DIM, GOLD, GOLD_SOFT, GOOD, MUTED, PANEL, PANEL_2, QUALITY,
@@ -1209,6 +1209,15 @@ class App(tk.Tk):
                      font=self.f.small, anchor="w", wraplength=DETAIL_WRAP,
                      justify="left").pack(fill="x", padx=16, pady=(8, 0))
 
+    def _overtime_measured(self):
+        """How the crafts recorded in game compare with the readings of Working Overtime."""
+        try:
+            crafts = store._load(addon_mod.CRAFTS, [])
+            return craftlog.summary(craftlog.measure(crafts, self.leveling_data.get("recipes")))
+        except Exception:
+            store.log_error("Measuring Working Overtime", traceback.format_exc())
+            return ""
+
     def _level_start(self, prof):
         v = self.settings["skills"].get(prof)
         return max(1, int(v)) if v is not None else 1
@@ -1276,11 +1285,12 @@ class App(tk.Tk):
             f"The cheapest route from {start} to {target} at today's prices: each step crafts "
             f"one recipe for a run of skill points. Orange always gives a point; from yellow "
             f"to gray the chance falls, (gray − skill) ÷ (gray − yellow)"
-            f"{f', plus {overtime * 4}% from Working Overtime (up to 100%; gray stays 0)' if overtime else ''}"
+            f"{f', made {overtime * 4}% larger by Working Overtime (up to 100%; gray stays 0)' if overtime else ''}"
             f", so Crafts counts the expected misses. Reagents use the cheapest of AH, vendor, or making them "
             f"with a profession you have. Learning a recipe: known ones are free, else "
             f"trainer fee or plan price (AH or vendor; Horde). Cooldown recipes are left out. "
-            f"{wt_note} Click a step for its reagents; the left panel shows the shopping list."))
+            f"{wt_note} Click a step for its reagents; the left panel shows the shopping list."
+            f"\n{self._overtime_measured()}"))
         self.lv_tiles[0].set(engine.gold_short(lv["total"]), GOLD_SOFT,
                              f"{prof} {start}–{route['steps'][-1]['to'] if route['steps'] else start}")
         self.lv_tiles[1].set(engine.gold_short(lv["reagents"]), TEXT,

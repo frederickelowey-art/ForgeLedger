@@ -292,10 +292,33 @@ def pending(settings=None) -> list[Path]:
     return [p for p in saved_files(settings) if _stable(p)]
 
 
+CRAFTS = "crafts.json"  # the addon's recorded crafts, in the app's data folder
+
+
+def craft_rows(raw) -> list[dict]:
+    """The addon's "time:spell:line:before:after:difficulty:overtime" strings -> dicts (bad ones
+    are skipped). difficulty: the game's 0 orange, 1 yellow, 2 green, 3 gray, -1 unknown;
+    overtime -1 when the addon couldn't read it."""
+    if isinstance(raw, dict):
+        raw = list(raw.values())
+    out = []
+    for c in raw:
+        bits = str(c).split(":")
+        if len(bits) != 7:
+            continue
+        try:
+            t, spell, line, before, after, d, ot = (int(b) for b in bits)
+        except ValueError:
+            continue
+        out.append({"t": t, "spell": spell, "line": line, "before": before, "after": after,
+                    "difficulty": d, "overtime": ot})
+    return out
+
+
 def collect(settings, progress=print) -> dict:
     """Take every scan the addon saved into the app's data, then delete the saved files.
     -> {"scans": taken, "skipped": [reasons], "auctions": n, "files": n}"""
-    result = {"scans": 0, "skipped": [], "auctions": 0, "files": 0, "latest": None}
+    result = {"scans": 0, "skipped": [], "auctions": 0, "files": 0, "latest": None, "crafts": 0}
     files = pending(settings)
     if not files:
         return result
@@ -305,6 +328,7 @@ def collect(settings, progress=print) -> dict:
         tracked = store.tracked_items()
         faction = settings.get("faction", "Horde")
         newest = state.get("collected", 0)
+        crafts = store._load(CRAFTS, [])
         for path in files:
             st = _stable(path)
             if not st:
@@ -314,6 +338,12 @@ def collect(settings, progress=print) -> dict:
             except (OSError, LuaError) as e:
                 result["skipped"].append(f"{path.name}: couldn't read it yet ({e})")
                 continue
+            # recorded crafts (Leveling.lua), for measuring Working Overtime
+            for c in craft_rows((found.get("ForgeLedgerDB") or {}).get("crafts") or []):
+                if c["t"] > state.get("collected", 0):
+                    crafts.append(c)
+                    newest = max(newest, c["t"])
+                    result["crafts"] += 1
             scans = (found.get("ForgeLedgerDB") or {}).get("scans") or []
             if isinstance(scans, dict):
                 scans = list(scans.values())
@@ -349,6 +379,8 @@ def collect(settings, progress=print) -> dict:
                         "to this time are in the app now.\n"
                         f"ForgeLedgerCollected = {newest}\n", "utf-8")
         state["scans"] = state.get("scans", [])[-200:]
+        if result["crafts"]:
+            store._save(CRAFTS, crafts[-50000:])
         store._save("addon.json", state)
         if result["scans"]:
             store._save("prices.json", prices)

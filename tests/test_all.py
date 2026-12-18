@@ -649,22 +649,24 @@ class LevelingTests(unittest.TestCase):
         self.assertEqual(engine.level_route(recs, 1, 70)["stuck_at"], 65)
 
     def test_working_overtime(self):
-        # yellow at 80% + 5 points (20%) = 100%; capped; gray still gives nothing
+        # Working Overtime multiplies: yellow at 80% x 1.2 (5 points) = 96%; 26/30 x 1.2 caps at
+        # 100%; gray still gives nothing
         self.assertAlmostEqual(engine.skillup_chance(74, 70, 100, 0), 26 / 30)
         self.assertAlmostEqual(engine.skillup_chance(76, 70, 100, 0), 0.8)
-        self.assertEqual(engine.skillup_chance(76, 70, 100, 5), 1.0)
-        self.assertAlmostEqual(engine.skillup_chance(90, 70, 110, 2), 0.58)
+        self.assertAlmostEqual(engine.skillup_chance(76, 70, 100, 5), 0.96)
+        self.assertEqual(engine.skillup_chance(74, 70, 100, 5), 1.0)
+        self.assertAlmostEqual(engine.skillup_chance(90, 70, 110, 2), 0.54)
         self.assertEqual(engine.skillup_chance(110, 70, 110, 5), 0.0)
-        self.assertEqual(engine.skillup_chance(76, 70, 100, 9), 1.0)  # at most 5 points
+        self.assertAlmostEqual(engine.skillup_chance(76, 70, 100, 9), 0.96)  # at most 5 points
         recs = [{"key": "a", "learn_at": 1, "orange": None, "yellow": 10, "gray": 30, "each": 10,
                  "learn": 0}]
         plain = engine.level_route(recs, 1, 25)
         ot = engine.level_route(recs, 1, 25, overtime=5)
         self.assertLess(ot["crafts"], plain["crafts"])
         self.assertLess(ot["total"], plain["total"])
-        # skill 1-9 orange; 10-14 reach 100% with +20% (16/20 + 0.2 at 14); then falling
-        self.assertAlmostEqual(ot["crafts"], 9 + 5 + sum(1 / ((30 - s) / 20 + 0.2)
-                                                         for s in range(15, 25)))
+        # skill 1-9 orange; 10-13 reach 100% with x1.2 (17/20 x 1.2 at 13); then falling
+        self.assertAlmostEqual(ot["crafts"], 9 + 4 + sum(1 / ((30 - s) / 20 * 1.2)
+                                                         for s in range(14, 25)))
 
 
     def test_ranks_needed(self):
@@ -882,6 +884,31 @@ class AddonTests(unittest.TestCase):
         self.assertEqual((got["scans"], got["files"]), (0, 1))
         self.assertFalse(self.sv.exists())
 
+    def test_collect_takes_recorded_crafts(self):
+        now = int(time.time()) - 60
+        text = self.lua([]) + ""
+        text = text.replace('["scans"] = {\n},', '["scans"] = {\n},\n["crafts"] = {\n'
+                            f'"{now - 5}:3918:202:30:31:1:5", -- [1]\n"{now}:3918:202:31:31:2:5",'
+                            ' -- [2]\n"bad",\n},')
+        self.assertIn('"crafts"', text)
+        self.sv.write_text(text, "utf-8")
+        old = time.time() - 30
+        os.utime(self.sv, (old, old))
+        store._save(self.addon.CRAFTS, [])
+        got = self.addon.collect({"faction": "Horde"}, progress=lambda m: None)
+        self.assertEqual(got["crafts"], 2)
+        self.assertFalse(self.sv.exists())
+        crafts = store._load(self.addon.CRAFTS, [])
+        self.assertEqual([(c["before"], c["after"], c["difficulty"], c["overtime"]) for c in crafts],
+                         [(30, 31, 1, 5), (31, 31, 2, 5)])
+        collected = (self.wow / "Interface" / "AddOns" / "ForgeLedger" / "Collected.lua").read_text()
+        self.assertIn(f"ForgeLedgerCollected = {now}", collected)
+        # written again by the game at logout: not counted twice
+        self.sv.write_text(text, "utf-8")
+        os.utime(self.sv, (old, old))
+        self.assertEqual(self.addon.collect({"faction": "Horde"}, progress=lambda m: None)["crafts"], 0)
+        self.assertEqual(len(store._load(self.addon.CRAFTS, [])), 2)
+
     def test_other_house_is_refused(self):
         self.write([self.scan(int(time.time()) - 60, scale=3.0)])
         got = self.addon.collect({"faction": "Horde"}, progress=lambda m: None)
@@ -907,6 +934,38 @@ class AddonTests(unittest.TestCase):
         self.addon.install({}, source=src)
         self.assertEqual((dest / "ForgeLedger.lua").read_text(), "-- v2")
         self.assertEqual((dest / "Collected.lua").read_text(), "ForgeLedgerCollected = 99")
+
+
+class CraftLogTests(unittest.TestCase):
+    def test_measure_finds_the_reading_that_made_the_crafts(self):
+        import random
+        from fl import craftlog
+        recipes = {"Engineering": [{"spell": 1, "yellow": 20, "gray": 40},
+                                   {"spell": 2, "yellow": 50, "gray": 70}]}
+        for truth in craftlog.READINGS:
+            rnd = random.Random(3)
+            crafts = []
+            for i in range(1000):
+                spell = rnd.choice((1, 2))
+                y, g = (20, 40) if spell == 1 else (50, 70)
+                s = rnd.randint(y, g - 1)
+                up = rnd.random() < craftlog.chance(truth, s, y, g, 5)
+                crafts.append({"t": i, "spell": spell, "line": 202, "before": s,
+                               "after": s + up, "difficulty": 1, "overtime": 5})
+            m = craftlog.measure(crafts, recipes)
+            self.assertEqual(m["n"], 1000)
+            self.assertEqual(m["best"], truth)
+            self.assertIn("points to", craftlog.summary(m))
+        # orange, gray, no Overtime and unknown recipes don't count; too few to decide
+        few = [{"t": 1, "spell": 1, "before": 25, "after": 26, "difficulty": 1, "overtime": 5},
+               {"t": 2, "spell": 1, "before": 10, "after": 11, "difficulty": 0, "overtime": 5},
+               {"t": 3, "spell": 1, "before": 25, "after": 26, "difficulty": 1, "overtime": 0},
+               {"t": 4, "spell": 9, "before": 25, "after": 26, "difficulty": 1, "overtime": 5},
+               {"t": 5, "spell": 1, "before": 25, "after": 25, "difficulty": 3, "overtime": 5}]
+        m = craftlog.measure(few, recipes)
+        self.assertEqual((m["n"], m["gains"], m["best"]), (1, 1, None))
+        self.assertIn("Too few", craftlog.summary(m))
+        self.assertIn("no yellow or green", craftlog.summary(craftlog.measure([], recipes)))
 
 
 class LevelChoicesTests(unittest.TestCase):

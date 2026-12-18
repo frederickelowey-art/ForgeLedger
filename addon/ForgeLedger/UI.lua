@@ -591,8 +591,9 @@ function ns.RefreshLeveling()
   if not ot then ot, otSource = data and data.overtime or 0, "app setting" end
   route, why = ns.Route(state.line, from, state.target, ot)
   lv.ot:SetText(ot .. "/5")
-  lv.otWhere:SetText(otSource == "Legacy tree" and string.format("+%d%%", ot * 4)
-    or string.format("+%d%% (app)", ot * 4))
+  -- the chance is multiplied: x1.20 at 5/5
+  lv.otWhere:SetText(otSource == "Legacy tree" and string.format("×%.2f", 1 + ot * 0.04)
+    or string.format("×%.2f (app)", 1 + ot * 0.04))
   if not route then
     lv.note:SetText(why or "")
     for _, t in ipairs(lv.tiles) do t:Set("-", C.muted) end

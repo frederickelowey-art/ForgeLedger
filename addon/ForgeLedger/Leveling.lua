@@ -3,7 +3,7 @@
 -- For every rank cap (75, 150, 225, 300) the app worked out, at today's prices, the best next step from every
 -- skill below it: "craft recipe r from skill a to b". Following that chain from the character's own skill gives
 -- the same route as the app's Leveling tab. Crafts count the expected misses: orange always gives a point, from
--- yellow to gray the chance falls, (gray - skill) / (gray - yellow), plus 4% per Working Overtime point.
+-- yellow to gray the chance falls, (gray - skill) / (gray - yellow), made 4% larger per Working Overtime point.
 
 local _, ns = ...
 
@@ -35,7 +35,7 @@ function ns.Chance(skill, rec, overtime)
   if skill >= x then return 0 end
   if skill < y or x <= y then return 1 end
   local bonus = math.max(0, math.min(5, overtime or 0)) * 0.04
-  return math.min(1, (x - skill) / (x - y) + bonus)
+  return math.min(1, (x - skill) / (x - y) * (1 + bonus))   -- Working Overtime multiplies
 end
 
 -- "id:n:unit:src;..." -> { { id, n, unit, src } }
@@ -287,4 +287,97 @@ buyer:SetScript("OnEvent", function(_, event, arg)
     end
     if changed and ns.RefreshLeft then ns.RefreshLeft() end
   end
+end)
+
+-- ------------------------------------------------------------------ recording crafts
+-- Each craft and what it did to the skill, so the app can measure how Working Overtime works
+-- (multiplying the chance, or adding to it): ForgeLedgerDB.crafts gets
+-- "time:spell:skill line:skill before:skill after:difficulty:overtime rank" (difficulty: the
+-- game's 0 orange, 1 yellow, 2 green, 3 gray, -1 unknown; overtime -1 when unreadable). The app
+-- takes them with the scans and deletes the file, as it does with scans.
+-- The skill before is read when the cast starts; the skill after when the next craft starts (the
+-- last one's skill point has arrived by then) or 3 seconds after it finishes.
+local MAX_CRAFTS = 3000
+local casting, finished = nil, nil
+
+local function skills()
+  local out = {}
+  for line, p in pairs(ns.MyProfessions()) do out[line] = p.skill end
+  return out
+end
+
+local function recipeInfo(spellID)
+  if not (C_TradeSkillUI and C_TradeSkillUI.GetRecipeInfo) then return nil end
+  local ok, info = pcall(C_TradeSkillUI.GetRecipeInfo, spellID)
+  return ok and type(info) == "table" and info or nil
+end
+
+-- the recipe's skill line; every craft needs one, since a craft that gave no point has no moved
+-- skill to tell it by (and dropping those would make the chances look better than they are)
+local function recipeLine(spellID)
+  local mine = ns.MyProfessions()
+  local function known(l) return type(l) == "number" and mine[l] and l or nil end
+  if C_TradeSkillUI and C_TradeSkillUI.GetTradeSkillLineForRecipe then
+    local ok, line, _, parent = pcall(C_TradeSkillUI.GetTradeSkillLineForRecipe, spellID)
+    if ok and (known(parent) or known(line)) then return known(parent) or known(line) end
+  end
+  if C_TradeSkillUI and C_TradeSkillUI.GetBaseProfessionInfo then
+    local ok, info = pcall(C_TradeSkillUI.GetBaseProfessionInfo)
+    if ok and type(info) == "table" and known(info.professionID) then return info.professionID end
+  end
+  -- the open profession window's name
+  local name
+  if GetTradeSkillLine then
+    local ok, n = pcall(GetTradeSkillLine)
+    if ok then name = n end
+  end
+  if type(name) == "string" then
+    for line, p in pairs(mine) do
+      if p.name == name then return line end
+    end
+  end
+  return nil
+end
+
+local function finish(c)
+  if not c then return end
+  local after = skills()
+  local line = nil
+  for l, s in pairs(after) do
+    if c.before[l] and s ~= c.before[l] then line = l end   -- the skill that moved
+  end
+  line = line or c.line
+  if not (line and c.before[line] and after[line]) then return end
+  local d = ns.db and ns.db()
+  if not d then return end
+  if type(d.crafts) ~= "table" then d.crafts = {} end
+  d.crafts[#d.crafts + 1] = string.format("%d:%d:%d:%d:%d:%d:%d", c.t, c.spell, line, c.before[line],
+    after[line], c.d, c.ot)
+  while #d.crafts > MAX_CRAFTS do table.remove(d.crafts, 1) end
+end
+
+local recorder = CreateFrame("Frame")
+for _, e in ipairs({ "UNIT_SPELLCAST_START", "UNIT_SPELLCAST_SUCCEEDED", "UNIT_SPELLCAST_INTERRUPTED",
+                     "UNIT_SPELLCAST_FAILED" }) do
+  pcall(recorder.RegisterUnitEvent, recorder, e, "player")
+end
+recorder:SetScript("OnEvent", function(_, event, unit, guid, spellID)
+  if unit ~= "player" then return end
+  pcall(function()
+    if event == "UNIT_SPELLCAST_START" then
+      local info = recipeInfo(spellID)
+      if not info then return end
+      if finished then finish(finished); finished = nil end
+      casting = { guid = guid, spell = spellID, t = time(), before = skills(), line = recipeLine(spellID),
+                  d = tonumber(info.relativeDifficulty) or -1, ot = ns.ReadOvertime() or -1 }
+    elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
+      if casting and casting.guid == guid then
+        local c = casting
+        finished, casting = c, nil
+        C_Timer.After(3, function() if finished == c then finished = nil; pcall(finish, c) end end)
+      end
+    elseif casting and casting.guid == guid then
+      casting = nil   -- interrupted or failed: no craft
+    end
+  end)
 end)

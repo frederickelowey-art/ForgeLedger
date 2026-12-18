@@ -528,20 +528,21 @@ def hours_to_sell(per_day):
 
 
 # ---------------------------------------------------------------- profession leveling
-OVERTIME_PER_POINT = 0.04  # Working Overtime legacy talent: +4% skill-up chance a point, 5 max
+OVERTIME_PER_POINT = 0.04  # Working Overtime legacy talent: 4% more skill-up chance a point, 5 max
 
 
 def skillup_chance(skill: int, yellow: int, gray: int, overtime: int = 0) -> float:
     """Chance one craft raises the skill: certain while orange (below yellow), then falling in
     a straight line to nothing at gray, (gray - skill) / (gray - yellow), the formula players
-    measured in Classic. Each point of the Working Overtime legacy talent adds 4%, capped at
-    100%; gray recipes still give nothing."""
+    measured in Classic. Each point of the Working Overtime legacy talent makes that chance 4%
+    larger (x1.2 at 5 points; the owner's choice, 1.21.0: the game's "by 20%" could also mean
+    20 points, and players' reports lean to multiplying), capped at 100%; gray still gives nothing."""
     if skill >= gray:
         return 0.0
     if skill < yellow or gray <= yellow:
         return 1.0
     bonus = max(0, min(5, overtime or 0)) * OVERTIME_PER_POINT
-    return min(1.0, (gray - skill) / (gray - yellow) + bonus)
+    return min(1.0, (gray - skill) / (gray - yellow) * (1 + bonus))
 
 
 def learn_level(rec: dict) -> int:

@@ -94,8 +94,14 @@ that context.
   and plans). Chance per craft = 1 below yellow, (gray − skill)/(gray − yellow) after. DP over skill
   points; one-time cost per recipe (known 0, trainer fee, plan on AH or vendor buy_price; Horde).
   Transmutes and cooldown recipes are excluded (Iron to Gold has a 1 h cooldown per Zephras).
-  Working Overtime (legacy talent, 0-5 points in the Leveling bar, `working_overtime`) adds 4% a
-  point to the skill-up chance, capped at 100%; gray stays 0 (owner's spec).
+  Working Overtime (legacy talent, 0-5 points in the Leveling bar, `working_overtime`) makes the
+  skill-up chance 4% a point larger (x1.2 at 5/5), capped at 100%; gray stays 0. The game's text
+  ("by 20%") doesn't say multiply or add; the owner chose multiplying in 1.21.0 (it was adding
+  before). The addon records every craft (ForgeLedgerDB.crafts, "t:spell:line:before:after:
+  difficulty:overtime"; skill before read at cast start, after at the next cast start or 3 s
+  after), collect() moves them to crafts.json, and `fl/craftlog.py` scores multiply / add /
+  none against them (log-likelihood, decided at 100+ yellow/green crafts with Overtime and a
+  20x margin); the Leveling tab note shows the result.
 - `fl/gathering.py`: the Gathering tab (owner's ask): refine or sell raw, for Mining (recipes
   making a "... Bar", plus any craft made only from mined materials: ore, uncrafted stone, Coal,
   Pitchblende, e.g. sharpening stones and blasting powder) and Skinning (Leatherworking recipes curing hides or combining leather).
