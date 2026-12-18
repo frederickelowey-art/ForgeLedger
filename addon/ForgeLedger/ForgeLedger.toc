@@ -2,7 +2,7 @@
 ## Title: ForgeLedger
 ## Notes: Reads the whole auction house when you visit it and hands the prices to the ForgeLedger desktop app.
 ## Author: ForgeLedger
-## Version: 1.0.0
+## Version: 1.0.1
 ## SavedVariables: ForgeLedgerDB
 ## SavedVariablesPerCharacter: ForgeLedgerOptions
 

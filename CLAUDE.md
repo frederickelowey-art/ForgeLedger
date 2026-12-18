@@ -105,8 +105,11 @@ that context.
   refining makes it easier to sell.
 - `addon/ForgeLedger/` + `fl/addon.py`: the companion addon. In game it reads the whole house
   (`C_AuctionHouse.ReplicateItems`, once per 15 min; works on Forever, ~320k auctions). If wowfah
-  Ledger's auto-scan is on it never asks itself, only reads wowfah's answer (asking too would hang
-  wowfah's scan). Saves per item "unit:units:auctions,..." ladders (no sellers, no auction ids:
+  Ledger's auto-scan is on, or Auctionator's "replicate scan" option with autoscan, it never asks
+  itself, only reads their answer (asking too would hang theirs). Owner's Auctionator has that
+  option off (default): it pages SendBrowseQuery, which has no 15-min limit. wowfah was
+  uninstalled 18 Dec. TSM never asks on Forever: its full-scan module only runs on
+  Vanilla/BC/Mists (Forever is its own "FOREVER" version) and its ReplicateItems wrapper is unused. Saves per item "unit:units:auctions,..." ladders (no sellers, no auction ids:
   the game's replicate rows have none, so no sale detection from it) in `ForgeLedgerDB`, at most
   4 scans. Addons can only write files via SavedVariables, which the game writes on /reload,
   logout or quit; the addon's Send button is a /reload. Owner asked for no reload/logout; that's

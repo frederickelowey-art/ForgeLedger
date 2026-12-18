@@ -41,9 +41,18 @@ local function db()
   return ForgeLedgerDB
 end
 
--- wowfah Ledger reads the house by itself: read its answers instead of asking for our own
+-- another addon reads the whole house by itself: read its answers instead of asking for our own, since
+-- the game allows one read per 15 minutes and a second request would leave theirs waiting forever.
+-- wowfah Ledger with auto-scan on; Auctionator only with its "replicate scan" option ticked (by default
+-- it pages through ordinary searches, which have no 15-minute limit).
 local function othersScan()
-  return type(WowfahLedgerDB) == "table" and WowfahLedgerDB.autoScan == true
+  if type(WowfahLedgerDB) == "table" and WowfahLedgerDB.autoScan == true then return "wowfah Ledger" end
+  local cfg = Auctionator and Auctionator.Config
+  if cfg and cfg.Get and cfg.Options and cfg.Options.REPLICATE_SCAN and cfg.Options.AUTOSCAN then
+    local ok, rep, autoOn = pcall(function() return cfg.Get(cfg.Options.REPLICATE_SCAN), cfg.Get(cfg.Options.AUTOSCAN) end)
+    if ok and rep and autoOn then return "Auctionator" end
+  end
+  return nil
 end
 
 local function waiting()
@@ -62,7 +71,7 @@ local function idleStatus()
   if lastRead > 0 then
     text = "Read the house at " .. date("%H:%M", lastRead) .. "."
   elseif othersScan() then
-    text = "Reads the house when wowfah Ledger scans."
+    text = "Reads the house when " .. othersScan() .. " scans."
   elseif opts().autoScan then
     text = "Reads the house in a moment."
   else
