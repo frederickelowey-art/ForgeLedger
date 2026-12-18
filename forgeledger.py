@@ -2175,9 +2175,16 @@ class App(tk.Tk):
                                          isinstance(e, store.Busy))))
         threading.Thread(target=work, daemon=True).start()
 
+    def destroy(self):
+        # background jobs may still post messages; _poll drops them once the window is gone
+        self._closing = True
+        super().destroy()
+
     def _poll(self):
+        if getattr(self, "_closing", False):
+            return
         try:
-            while True:
+            while not getattr(self, "_closing", False):  # a message may close the window (update restart)
                 kind, payload = self.msgs.get_nowait()
                 if kind == "call":  # work from a background thread that must run on the UI thread
                     payload()
@@ -2207,7 +2214,8 @@ class App(tk.Tk):
                         done(result)
         except queue.Empty:
             pass
-        self.after(150, self._poll)
+        if not getattr(self, "_closing", False):
+            self.after(150, self._poll)
 
     def _auto_refresh(self):
         if not self.busy:
