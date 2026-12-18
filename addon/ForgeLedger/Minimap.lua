@@ -90,8 +90,8 @@ end
 
 -- key bindings (Bindings.xml): Options > Keybindings > AddOns > ForgeLedger
 BINDING_HEADER_FORGELEDGER = "ForgeLedger"
-BINDING_NAME_FORGELEDGER_TOGGLE = "Open or close the window"
-BINDING_NAME_FORGELEDGER_SCANS = "Open the Scans page"
+BINDING_NAME_FORGELEDGER_TOGGLE = "Open or close ForgeLedger"
+BINDING_NAME_FORGELEDGER_SCANS = "Open ForgeLedger's Scans page"
 
 function ForgeLedger_Toggle(page)
   ns.Toggle(page)
