@@ -135,7 +135,11 @@ that context.
   them while a primary slot is open (owner's ask, 1.17.0). Trainer-only comes from the app. The shopping list
   checks the bags (C_Item.GetItemCount, refreshed on BAG_UPDATE_DELAYED): a check mark when all of
   a reagent is there, "have/need" when part is; clicking a reagent searches the auction house's
-  Buy tab (AuctionHouseFrame.SearchBar:SetSearchText + StartSearch, Blizzard's own path). The game reads Data.lua only at login or /reload. Minimap button is a plain
+  Buy tab (AuctionHouseFrame.SearchBar:SetSearchText + StartSearch, Blizzard's own path). AH purchases go
+  to the mail, so they count too (owner's ask): hooks on C_AuctionHouse.ConfirmCommoditiesPurchase
+  + COMMODITY_PURCHASE_SUCCEEDED, and PlaceBid at buyout + AUCTION_HOUSE_PURCHASE_COMPLETED, add to
+  per-character ForgeLedgerOptions.bought; bag gains while the mailbox is open take them off
+  (dropped after 30 days, mail's lifetime). Chat isn't parsed: the won message has no quantity. The game reads Data.lua only at login or /reload. Minimap button is a plain
   named button on Minimap (EllesmereUI's flyout collects those) plus AddonCompartmentFunc; /forgeledger
   opens the window. Lua is checked only by block balance here (no interpreter), so test in game.
 - `fl/whatstraining.py`: reads the What's Training addon (MIT) from the owner's Forever install

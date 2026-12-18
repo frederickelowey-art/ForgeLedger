@@ -158,6 +158,11 @@ local function inBags(id)
   return 0
 end
 
+-- in the bags plus bought on the auction house and still in the mail
+local function owned(id)
+  return inBags(id) + (ns.InMail and ns.InMail(id) or 0)
+end
+
 -- search the auction house for an item, as typing its name in the Buy tab's search bar would
 local function searchAH(id)
   local name = (C_Item and C_Item.GetItemInfo and C_Item.GetItemInfo(id)) or ns.ItemName(id)
@@ -213,7 +218,11 @@ local function buildLeft(parent)
       itemTooltip(self, self.id)
       if self.id and GameTooltip:IsOwned(self) then
         GameTooltip:AddLine(" ")
-        GameTooltip:AddLine(string.format("In your bags: %d of %d", self.have or 0, self.need or 0), 1, 0.82, 0)
+        GameTooltip:AddLine(string.format("Have %d of %d", (self.bags or 0) + (self.mail or 0), self.need or 0), 1, 0.82, 0)
+        GameTooltip:AddLine(string.format("In your bags: %d", self.bags or 0), 0.8, 0.8, 0.8)
+        if (self.mail or 0) > 0 then
+          GameTooltip:AddLine(string.format("Bought, in the mail: %d", self.mail), 0.8, 0.8, 0.8)
+        end
         GameTooltip:AddLine("Click to search the auction house for it.", 0.6, 0.6, 0.6)
         GameTooltip:Show()
       end
@@ -254,17 +263,18 @@ function ns.RefreshLeft()
   left.sub:SetText(sub)
   local done = 0
   for _, s in ipairs(list) do
-    if inBags(s.id) >= math.ceil(s.qty - 1e-6) then done = done + 1 end
+    if owned(s.id) >= math.ceil(s.qty - 1e-6) then done = done + 1 end
   end
-  left.section.sub:SetText(#list > 0 and (#list .. " kinds · " .. done .. " in bags") or "")
+  left.section.sub:SetText(#list > 0 and (#list .. " kinds · " .. done .. " done") or "")
   state.shopOffset = math.max(0, math.min(state.shopOffset, #list - SHOP_ROWS))
   for i, r in ipairs(left.rows) do
     local s = list[i + state.shopOffset]
     if s then
       r.id = s.id
       local need = math.ceil(s.qty - 1e-6)   -- expected crafts can be fractional; buy whole items
-      local have = inBags(s.id)
-      r.need, r.have = need, have
+      r.bags, r.mail = inBags(s.id), (ns.InMail and ns.InMail(s.id) or 0)
+      local have = r.bags + r.mail
+      r.need = need
       r.check:SetShown(have >= need)
       if have >= need then
         r.qty:SetText(need .. "×"); r.qty:SetTextColor(hex(C.good))

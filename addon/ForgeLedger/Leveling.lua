@@ -185,3 +185,106 @@ function ns.Money(c)
   if s > 0 then return string.format("%ds %02dc", s, cc) end
   return cc .. "c"
 end
+
+-- ------------------------------------------------------------------ bought, still in the mail
+-- Auction house purchases go to the mailbox, so the shopping list counts them as soon as they're
+-- bought: ForgeLedgerOptions.bought[itemID] = { n = still in the mail, t = last purchase }.
+-- Commodities (reagents): ConfirmCommoditiesPurchase(itemID, quantity), then the game answers
+-- COMMODITY_PURCHASE_SUCCEEDED or COMMODITY_PURCHASE_FAILED. Single items: PlaceBid(auctionID,
+-- bid) at the buyout, then AUCTION_HOUSE_PURCHASE_COMPLETED(auctionID). Taking them from the mail
+-- (bag count rising while the mailbox is open) moves them back out of the list.
+local MAIL_DAYS = 30
+local pendingBuy, pendingBids, mailOpen, mailSeen = nil, {}, false, {}
+
+local function bought()
+  local o = ns.opts and ns.opts()
+  if not o then return {} end
+  if type(o.bought) ~= "table" then o.bought = {} end
+  local now = time()
+  for id, b in pairs(o.bought) do
+    if type(b) ~= "table" or (b.n or 0) <= 0 or now - (b.t or 0) > MAIL_DAYS * 86400 then o.bought[id] = nil end
+  end
+  return o.bought
+end
+
+local function bagCount(id)
+  if C_Item and C_Item.GetItemCount then return C_Item.GetItemCount(id) or 0 end
+  return GetItemCount and GetItemCount(id) or 0
+end
+
+-- how many of an item were bought on the auction house and are still waiting in the mail
+function ns.InMail(id)
+  local b = bought()[id]
+  return b and b.n or 0
+end
+
+local function record(id, n)
+  if not (id and n and n > 0) then return end
+  local list = bought()
+  local b = list[id] or { n = 0 }
+  b.n, b.t = b.n + n, time()
+  list[id] = b
+  if mailOpen then mailSeen[id] = bagCount(id) end
+  if ns.RefreshLeft then ns.RefreshLeft() end
+end
+
+if C_AuctionHouse and hooksecurefunc then
+  if C_AuctionHouse.ConfirmCommoditiesPurchase then
+    hooksecurefunc(C_AuctionHouse, "ConfirmCommoditiesPurchase", function(itemID, quantity)
+      pendingBuy = { id = itemID, n = quantity, t = GetTime() }
+    end)
+  end
+  if C_AuctionHouse.PlaceBid then
+    hooksecurefunc(C_AuctionHouse, "PlaceBid", function(auctionID, bid)
+      pcall(function()
+        local key = AuctionHouseFrame and AuctionHouseFrame.ItemBuyFrame and AuctionHouseFrame.ItemBuyFrame:GetItemKey()
+        if not key then return end
+        for i = 1, C_AuctionHouse.GetNumItemSearchResults(key) do
+          local info = C_AuctionHouse.GetItemSearchResultInfo(key, i)
+          if info and info.auctionID == auctionID then
+            -- only a buyout ends in a purchase now; a plain bid may never win
+            if info.buyoutAmount and bid >= info.buyoutAmount then
+              pendingBids[auctionID] = { id = key.itemID, n = info.quantity or 1 }
+            end
+            return
+          end
+        end
+      end)
+    end)
+  end
+end
+
+local buyer = CreateFrame("Frame")
+for _, e in ipairs({ "COMMODITY_PURCHASE_SUCCEEDED", "COMMODITY_PURCHASE_FAILED", "AUCTION_HOUSE_PURCHASE_COMPLETED",
+                     "MAIL_SHOW", "MAIL_CLOSED", "BAG_UPDATE_DELAYED" }) do
+  pcall(buyer.RegisterEvent, buyer, e)
+end
+buyer:SetScript("OnEvent", function(_, event, arg)
+  if event == "COMMODITY_PURCHASE_SUCCEEDED" then
+    if pendingBuy and GetTime() - pendingBuy.t < 120 then record(pendingBuy.id, pendingBuy.n) end
+    pendingBuy = nil
+  elseif event == "COMMODITY_PURCHASE_FAILED" then
+    pendingBuy = nil
+  elseif event == "AUCTION_HOUSE_PURCHASE_COMPLETED" then
+    local b = arg and pendingBids[arg]
+    if b then pendingBids[arg] = nil; record(b.id, b.n) end
+  elseif event == "MAIL_SHOW" then
+    mailOpen = true
+    for id in pairs(bought()) do mailSeen[id] = bagCount(id) end
+  elseif event == "MAIL_CLOSED" then
+    mailOpen, mailSeen = false, {}
+  elseif event == "BAG_UPDATE_DELAYED" and mailOpen then
+    local list, changed = bought(), false
+    for id, b in pairs(list) do
+      local now = bagCount(id)
+      local got = now - (mailSeen[id] or now)
+      mailSeen[id] = now
+      if got > 0 then
+        b.n = b.n - got
+        if b.n <= 0 then list[id] = nil end
+        changed = true
+      end
+    end
+    if changed and ns.RefreshLeft then ns.RefreshLeft() end
+  end
+end)
