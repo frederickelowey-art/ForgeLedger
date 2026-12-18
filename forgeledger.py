@@ -107,7 +107,8 @@ class App(tk.Tk):
         self._source_fetching, self._source_errors = set(), {}
         self.msgs: queue.Queue = queue.Queue()
         self.busy = False
-        self.sort = {"crafts": ("profit", True), "recipes": ("req", False), "plan": ("gold", True)}
+        self.sort = {"crafts": ("profit", True), "recipes": ("req", False), "plan": ("gold", True),
+                     "gathering": ("need", False)}
         self.selected = None
         self.remote_version = None
         self.current_was, self.level = None, None
@@ -476,7 +477,8 @@ class App(tk.Tk):
 
     def _sort_by(self, table, key, refill):
         cur, desc = self.sort[table]
-        text_cols = ("item", "source", "known", "reagents", "req", "rank", "how")
+        text_cols = ("item", "source", "known", "reagents", "req", "rank", "how", "need", "from",
+                     "verdict")
         self.sort[table] = (key, not desc if cur == key else key not in text_cols)
         refill()
 
@@ -802,7 +804,8 @@ class App(tk.Tk):
                 ("buy", "Buy", 58, "e", False), ("out", "Refined sells", 88, "e", False),
                 ("gain", "Gain / craft", 82, "e", False), ("per", "Per raw", 66, "e", False),
                 ("verdict", "Do", 64, "w", False), ("sold", "Sold/day", 96, "e", False)]
-        self.gt = ui.Table(page, cols, self.f, on_select=self._gather_detail)
+        self.gt = ui.Table(page, cols, self.f, on_select=self._gather_detail,
+                           on_sort=lambda k: self._sort_by("gathering", k, self.fill_gathering))
         credit = tk.Label(page, text=f"Sales data: {umbral_mod.CREDIT}  ↗", bg=PANEL, fg=DIM,
                           font=self.f.small, cursor="hand2")
         credit.pack(side="bottom", anchor="e", padx=14, pady=(0, 8))
@@ -856,10 +859,27 @@ class App(tk.Tk):
         table, i = [], 0
         subs = {"Mining": "smelting, and crafts made only from ore and stone", "Skinning": "curing hides and combining "
                 "leather (Leatherworking recipes)"}
+        key, desc = self.sort["gathering"]
+        # "Do": refine-worthy first, best gain first within each verdict
+        verdict_rank = lambda r: None if r["gain"] is None else (r["gain"] <= 0, -r["gain"])
+        keyf = {"item": lambda r: self.item_name(r["recipe"]["item_id"],
+                                                 r["recipe"].get("name", "")),
+                "need": lambda r: (r["recipe"]["profession"] != "Mining", r["need"][0],
+                                   r["need"][1]),
+                "from": lambda r: " ".join(p["name"] for p in r["parts"]),
+                "raw": lambda r: r["raw_net"] if any(p["kind"] == "raw" for p in r["parts"])
+                and all(p["value"] is not None for p in r["parts"]) else None,
+                "buy": lambda r: r["bought"] or None, "out": lambda r: r["out_net"],
+                "gain": lambda r: r["gain"], "per": lambda r: r["per_raw"],
+                "verdict": verdict_rank,
+                "sold": lambda r: self._item_per_day(r["recipe"]["item_id"])}[key]
+        self.gt.set_sort(key, desc)
         for g in groups:
             mine = [r for r in rows if r["group"] == g]
             if not mine:
                 continue
+            have = sorted([r for r in mine if keyf(r) is not None], key=keyf, reverse=desc)
+            mine = have + [r for r in mine if keyf(r) is None]
             table.append({"section": g, "color": GOLD, "sub": subs[g]})
             for r in mine:
                 rec = r["recipe"]
@@ -873,7 +893,9 @@ class App(tk.Tk):
                 if gain is None:
                     verdict, vc = "no price", DIM
                 elif gain > 0:
-                    verdict, vc = ("Smelt" if g == "Mining" else "Refine"), GOOD
+                    verdict = ("Smelt" if rec["profession"] == "Mining" else
+                               "Craft" if g == "Mining" else "Refine")
+                    vc = GOOD
                 else:
                     verdict, vc = "Sell raw", BAD
                 out_day = self._item_per_day(iid)
