@@ -1,0 +1,9 @@
+<Bindings>
+  <!-- Options > Keybindings > AddOns > ForgeLedger. The game loads this file by itself (it isn't listed in the .toc). -->
+  <Binding name="FORGELEDGER_TOGGLE" header="FORGELEDGER" category="ADDONS">
+    ForgeLedger_Toggle()
+  </Binding>
+  <Binding name="FORGELEDGER_SCANS" category="ADDONS">
+    ForgeLedger_Toggle("scans")
+  </Binding>
+</Bindings>

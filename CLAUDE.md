@@ -141,7 +141,8 @@ that context.
   per-character ForgeLedgerOptions.bought; bag gains while the mailbox is open take them off
   (dropped after 30 days, mail's lifetime). Chat isn't parsed: the won message has no quantity. The game reads Data.lua only at login or /reload. Minimap button is a plain
   named button on Minimap (EllesmereUI's flyout collects those) plus AddonCompartmentFunc; /forgeledger
-  opens the window. Lua is checked only by block balance here (no interpreter), so test in game.
+  opens the window, and Bindings.xml adds key bindings (Keybindings > AddOns > ForgeLedger; the game
+  loads Bindings.xml itself, a new file needs a full game restart). Lua is checked only by block balance here (no interpreter), so test in game.
 - `fl/whatstraining.py`: reads the What's Training addon (MIT) from the owner's Forever install
   (registry InstallPath, D:\Battlenet\World of Warcraft\_forever_ on their PC): its
   `Crafting/Recipes/Camelot` files ("camelot" = Forever's game type) give per spell the learn

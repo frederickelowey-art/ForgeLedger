@@ -776,8 +776,10 @@ ns.OnScan = function() if state.page == "scans" then ns.Refresh() end end
 
 function ns.Toggle(page)
   if not F then build() end
+  -- a second press closes it: any page for the plain toggle, that page for a page's own key
+  if F:IsShown() and (not page or state.page == page) then F:Hide(); return end
   if page then state.page = page end
-  if F:IsShown() and not page then F:Hide() else F:Show(); ns.Refresh() end
+  F:Show(); ns.Refresh()
 end
 
 -- the reading progress, while the Scans page is open

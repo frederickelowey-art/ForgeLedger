@@ -87,3 +87,12 @@ end)
 function ForgeLedger_OnAddonCompartmentClick(_, button)
   if button == "RightButton" then ns.Toggle("scans") else ns.Toggle() end
 end
+
+-- key bindings (Bindings.xml): Options > Keybindings > AddOns > ForgeLedger
+BINDING_HEADER_FORGELEDGER = "ForgeLedger"
+BINDING_NAME_FORGELEDGER_TOGGLE = "Open or close the window"
+BINDING_NAME_FORGELEDGER_SCANS = "Open the Scans page"
+
+function ForgeLedger_Toggle(page)
+  ns.Toggle(page)
+end
