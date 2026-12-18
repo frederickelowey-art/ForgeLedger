@@ -957,7 +957,8 @@ class AddonDataTests(unittest.TestCase):
         by_name = {r["n"]: r for r in p["recipes"]}
         self.assertEqual(by_name['Minor "Healing" Potion']["p"], "2447:1:20:AH;3371:1:10:vendor")
         # following the exported chain gives level_choices' route
-        cells = p["routes"][150].split(",")
+        self.assertEqual(sorted(p["routes"]), [0, 1, 2, 3, 4, 5])
+        cells = p["routes"][2][150].split(",")
         self.assertEqual(len(cells), 149)
         ch = engine.level_choices(recs, 150, 2)
         a, got = 1, []
@@ -973,4 +974,4 @@ class AddonDataTests(unittest.TestCase):
             else:
                 merged.append((n, x, y))
         self.assertEqual(merged, want)
-        self.assertEqual(p["routes"][75].split(",")[0].split(":")[0], "1")
+        self.assertEqual(p["routes"][0][75].split(",")[0].split(":")[0], "1")

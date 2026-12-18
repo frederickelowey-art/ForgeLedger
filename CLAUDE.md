@@ -128,8 +128,11 @@ that context.
   leveling settings change; install() never overwrites it). Per profession and rank cap
   (75/150/225/300) it holds `engine.level_choices` (level_route's DP run backwards: best next
   step from every skill), so the addon follows the chain from the character's own skill
-  (GetProfessions/GetProfessionInfo give the skill line ids). Overtime and trainer-only come from
-  the app's settings. The game reads Data.lua only at login or /reload. Minimap button is a plain
+  (GetProfessions/GetProfessionInfo give the skill line ids). Routes are written for every Working
+  Overtime rank 0-5 (`routes[ot][target]`); the addon reads the character's own rank from its
+  Legacy Professions trait tree (C_Traits, tree 1187, node 110290 / spell 1225451, activeRank) and
+  falls back to the app's setting. Chips show only professions the character knows, or all of
+  them while a primary slot is open (owner's ask, 1.17.0). Trainer-only comes from the app. The game reads Data.lua only at login or /reload. Minimap button is a plain
   named button on Minimap (EllesmereUI's flyout collects those) plus AddonCompartmentFunc; /forgeledger
   opens the window. Lua is checked only by block balance here (no interpreter), so test in game.
 - `fl/whatstraining.py`: reads the What's Training addon (MIT) from the owner's Forever install

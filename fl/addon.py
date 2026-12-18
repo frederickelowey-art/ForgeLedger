@@ -406,6 +406,7 @@ def _take(scan, prices, tracked, faction, state, progress) -> str | None:
 # ------------------------------------------------------------------ data for the in-game window
 DATA = "Data.lua"
 TARGETS = (75, 150, 225, 300)  # the rank caps: the window levels to one of these
+OVERTIMES = range(6)  # Working Overtime ranks: the addon reads the character's own from its Legacy tree
 
 
 def _lua_str(s) -> str:
@@ -419,8 +420,10 @@ def leveling_lua(profs: list[dict], names: dict, made: float, prices_at: float |
 
     profs: [{"name", "line": skill line id, "recipes": candidates from leveling.candidates (each
     with "each", "learn", "how", "parts"), "ranks": What's Training ranks, "left": count left
-    out}]. Per profession and target cap, route[a] = "recipe index:b" for every skill a below the
-    target (engine.level_choices), so the addon follows the chain from the character's skill."""
+    out}]. Per profession, Working Overtime rank and target cap, routes[ot][target][a] =
+    "recipe index:b" for every skill a below the target (engine.level_choices), so the addon
+    follows the chain from the character's skill with the character's own Overtime rank.
+    `overtime` is the app's setting, used when the addon can't read the rank."""
     out = ["-- Written by the ForgeLedger app; it's rewritten when prices change. Don't edit.",
            "ForgeLedgerData = {",
            f"made = {int(made)},", f"prices = {int(prices_at or 0)},",
@@ -431,19 +434,20 @@ def leveling_lua(profs: list[dict], names: dict, made: float, prices_at: float |
         routes = {}
         used = []
         index = {}
-        for t in TARGETS:
-            ch = engine.level_choices(recs, t, overtime)
-            cells = []
-            for a in range(1, t):
-                if a in ch:
-                    r, b = ch[a]
-                    if id(r) not in index:
-                        used.append(r)
-                        index[id(r)] = len(used)
-                    cells.append(f"{index[id(r)]}:{b}")
-                else:
-                    cells.append("")
-            routes[t] = ",".join(cells)
+        for ot in OVERTIMES:
+            for t in TARGETS:
+                ch = engine.level_choices(recs, t, ot)
+                cells = []
+                for a in range(1, t):
+                    if a in ch:
+                        r, b = ch[a]
+                        if id(r) not in index:
+                            used.append(r)
+                            index[id(r)] = len(used)
+                        cells.append(f"{index[id(r)]}:{b}")
+                    else:
+                        cells.append("")
+                routes[(ot, t)] = ",".join(cells)
         out.append(f"[{int(p['line'])}] = {{")
         out.append(f"name = {_lua_str(p['name'])}, left = {int(p.get('left') or 0)},")
         out.append("ranks = {")
@@ -466,8 +470,11 @@ def leveling_lua(profs: list[dict], names: dict, made: float, prices_at: float |
                        f"h = {_lua_str(r.get('how') or '')}, p = {_lua_str(';'.join(parts))}}},")
         out.append("},")
         out.append("routes = {")
-        for t, s in routes.items():
-            out.append(f"[{t}] = {_lua_str(s)},")
+        for ot in OVERTIMES:
+            out.append(f"[{ot}] = {{")
+            for t in TARGETS:
+                out.append(f"[{t}] = {_lua_str(routes[(ot, t)])},")
+            out.append("},")
         out.append("},")
         out.append("},")
     out.append("},")

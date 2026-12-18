@@ -9,13 +9,15 @@ local _, ns = ...
 
 ns.TARGETS = { 75, 150, 225, 300 }
 
-local parsed = {}   -- [line .. ":" .. target] = { [a] = { r, b } }
+local parsed = {}   -- [line .. ":" .. overtime .. ":" .. target] = { [a] = { r, b } }
 
-local function chain(line, target)
-  local key = line .. ":" .. target
+-- routes[overtime][target]: the app writes one set per Working Overtime rank (0-5)
+local function chain(line, target, ot)
+  local key = line .. ":" .. ot .. ":" .. target
   if parsed[key] then return parsed[key] end
   local p = ForgeLedgerData and ForgeLedgerData.profs and ForgeLedgerData.profs[line]
-  local text = p and p.routes and p.routes[target]
+  local byOt = p and p.routes and p.routes[ot]
+  local text = type(byOt) == "table" and byOt[target] or nil
   if not text then return nil end
   local out, a = {}, 1
   for cell in (text .. ","):gmatch("([^,]*),") do
@@ -69,14 +71,14 @@ end
 
 -- -> { steps = { { rec, from, to, crafts, n, cost } }, ranks, shopping = { { id, qty, unit, src } }, reagents,
 --      learn, rankFees, total, crafts, stuckAt } or nil, why
-function ns.Route(line, start, target)
+function ns.Route(line, start, target, ot)
   local data = ForgeLedgerData
   if not data then return nil, "No data from the ForgeLedger app yet. Open the app, then /reload." end
   local p = data.profs and data.profs[line]
   if not p then return nil, "The app has no leveling data for this profession." end
-  local ch = chain(line, target)
-  if not ch then return nil, "No route to " .. target .. "." end
-  local ot = data.overtime or 0
+  ot = math.max(0, math.min(5, ot or data.overtime or 0))
+  local ch = chain(line, target, ot)
+  if not ch then return nil, "No route to " .. target .. ". Update the ForgeLedger app, then /reload." end
   local steps, a = {}, math.max(1, start)
   local stuckAt
   while a < target do
@@ -122,11 +124,49 @@ function ns.Route(line, start, target)
            total = reagents + learn + rankFees, crafts = crafts, stuckAt = stuckAt, left = p.left or 0 }
 end
 
--- the character's professions: { [skill line] = { name, skill, max } }
+-- Working Overtime, from the character's Legacy Professions tree (a trait tree: Blizzard's
+-- Constants.LegacyConsts.LEGACY_TREE_PROFESSIONS_ID = 1187; the perk is node 110290, spell 1225451).
+-- -> rank 0-5, or nil when the game doesn't say (no Legacy tree yet, or the API changed)
+local LEGACY_PROFESSIONS_TREE, OVERTIME_NODE, OVERTIME_SPELL = 1187, 110290, 1225451
+
+local function nodeSpell(configID, info)
+  for _, entryID in ipairs(info.entryIDs or {}) do
+    local entry = C_Traits.GetEntryInfo(configID, entryID)
+    local def = entry and entry.definitionID and C_Traits.GetDefinitionInfo(entry.definitionID)
+    if def and def.spellID then return def.spellID end
+  end
+end
+
+function ns.ReadOvertime()
+  if not (C_Traits and C_Traits.GetConfigIDByTreeID and C_Traits.GetNodeInfo) then return nil end
+  local ok, rank = pcall(function()
+    local tree = (Constants and Constants.LegacyConsts and Constants.LegacyConsts.LEGACY_TREE_PROFESSIONS_ID)
+      or LEGACY_PROFESSIONS_TREE
+    local configID = C_Traits.GetConfigIDByTreeID(tree)
+    if not configID then return nil end
+    local info = C_Traits.GetNodeInfo(configID, OVERTIME_NODE)
+    if info and info.ID and info.ID ~= 0 and nodeSpell(configID, info) == OVERTIME_SPELL then
+      return info.activeRank
+    end
+    -- the node was renumbered: find the perk by its spell
+    for _, nodeID in ipairs(C_Traits.GetTreeNodes(tree) or {}) do
+      local n = C_Traits.GetNodeInfo(configID, nodeID)
+      if n and nodeSpell(configID, n) == OVERTIME_SPELL then return n.activeRank end
+    end
+    return 0   -- the tree is there and the perk isn't bought
+  end)
+  if ok and type(rank) == "number" then return math.max(0, math.min(5, rank)) end
+  return nil
+end
+
+-- the character's professions: { [skill line] = { name, skill, max } }, and how many of the two
+-- primary slots are open. GetProfessions() gives prof1, prof2 (the primary slots, nil when
+-- empty), archaeology, fishing, cooking, first aid.
 function ns.MyProfessions()
   local out = {}
-  if not GetProfessions then return out end
+  if not GetProfessions then return out, 0 end
   local slots = { GetProfessions() }
+  local open = (slots[1] and 0 or 1) + (slots[2] and 0 or 1)
   for i = 1, 6 do
     local id = slots[i]
     if id then
@@ -134,7 +174,7 @@ function ns.MyProfessions()
       if line then out[line] = { name = name, skill = level or 0, max = maxLevel or 0 } end
     end
   end
-  return out
+  return out, open
 end
 
 -- 12345 copper -> "1g 23s" (as the app writes money)

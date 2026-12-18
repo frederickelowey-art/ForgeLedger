@@ -471,16 +471,28 @@ local function layoutChips()
   end
 end
 
+-- a profession chip shows when the app has data for it and the character knows it; every one
+-- shows while a primary slot is open (the character could still pick any of them up)
+local function shown(line, mine, open, data)
+  if not (data and data.profs and data.profs[line]) then return false end
+  return open > 0 or mine[line] ~= nil
+end
+
 function ns.RefreshLeveling()
-  local mine = ns.MyProfessions()
+  local mine, open = ns.MyProfessions()
   local data = ForgeLedgerData
   -- default profession: one the character has, highest skill first
-  if not state.line or not (data and data.profs and data.profs[state.line]) then
+  if not state.line or not shown(state.line, mine, open, data) then
     local best
     for _, line in ipairs(ORDER) do
       if mine[line] and data and data.profs and data.profs[line] and line ~= 186 and
          (not best or mine[line].skill > mine[best].skill) then
         best = line
+      end
+    end
+    if not best then
+      for _, line in ipairs(ORDER) do
+        if shown(line, mine, open, data) then best = line; break end
       end
     end
     state.line = best or 171
@@ -490,7 +502,7 @@ function ns.RefreshLeveling()
     local name = (data and data.profs and data.profs[c.line] and data.profs[c.line].name) or (m and m.name) or "?"
     c:SetLabel(m and (name .. "  " .. m.skill) or name)
     c:SetOn(c.line == state.line)
-    c:SetShown(data and data.profs and data.profs[c.line] ~= nil)
+    c:SetShown(shown(c.line, mine, open, data))
   end
   layoutChips()
   local from = state.from or (mine[state.line] and mine[state.line].skill) or 1
@@ -503,8 +515,10 @@ function ns.RefreshLeveling()
   if not lv.from:HasFocus() then lv.from:SetText(tostring(from)) end
   for _, c in ipairs(lv.targets) do c:SetOn(c.target == state.target) end
   local why
-  route, why = ns.Route(state.line, from, state.target)
-  local ot = data and data.overtime or 0
+  -- Working Overtime: the character's own rank from its Legacy tree; the app's setting if unreadable
+  local ot, otSource = ns.ReadOvertime(), "your Legacy tree"
+  if not ot then ot, otSource = data and data.overtime or 0, "the app's setting" end
+  route, why = ns.Route(state.line, from, state.target, ot)
   if not route then
     lv.note:SetText(why or "")
     for _, t in ipairs(lv.tiles) do t:Set("-", C.muted) end
@@ -512,7 +526,7 @@ function ns.RefreshLeveling()
     lv.note:SetText(string.format("From %d to %d at the app's prices (%s; data written %s). Orange always gives a point; from "
       .. "yellow to gray the chance falls%s, so Crafts counts the expected misses. Click a step for its reagents.",
       from, state.target, data.prices and data.prices > 0 and ("prices " .. ago(data.prices)) or "no prices", ago(data.made),
-      ot > 0 and (", plus " .. ot * 4 .. "% from Working Overtime") or ""))
+      string.format(", plus %d%% from Working Overtime %d/5 (%s)", ot * 4, ot, otSource)))
     local name = data.profs[state.line].name
     local reached = route.steps[#route.steps] and route.steps[#route.steps].to or from
     lv.tiles[1]:Set(ns.Money(route.total), C.goldSoft, name .. " " .. from .. "-" .. reached)
@@ -706,4 +720,8 @@ end)
 
 local ev = CreateFrame("Frame")
 ev:RegisterEvent("SKILL_LINES_CHANGED")
+-- Legacy tree changes (Working Overtime bought or reset); pcall in case an event is missing here
+for _, e in ipairs({ "TRAIT_CONFIG_UPDATED", "TRAIT_TREE_CHANGED", "TRAIT_NODE_CHANGED" }) do
+  pcall(ev.RegisterEvent, ev, e)
+end
 ev:SetScript("OnEvent", function() if F and F:IsShown() and state.page == "leveling" then ns.Refresh() end end)
