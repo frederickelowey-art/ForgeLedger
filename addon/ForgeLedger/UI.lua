@@ -323,6 +323,14 @@ local function buildLeveling(parent)
     ns.Refresh()
   end)
   lv.mine:SetPoint("LEFT", prev, "RIGHT", 14, 0)
+  -- Working Overtime: the character's rank, read from the Legacy tree
+  local otLabel = text(p, "GameFontHighlightSmall", C.muted)
+  otLabel:SetPoint("LEFT", lv.mine, "RIGHT", 18, 0)
+  otLabel:SetText("Working Overtime")
+  lv.ot = text(p, "GameFontHighlight", C.goldSoft, 13)
+  lv.ot:SetPoint("LEFT", otLabel, "RIGHT", 8, 0)
+  lv.otWhere = text(p, "GameFontHighlightSmall", C.dim)
+  lv.otWhere:SetPoint("LEFT", lv.ot, "RIGHT", 8, 0)
 
   lv.tiles = {}
   local tw = (CENTER_W - 32 - 3 * 8) / 4
@@ -516,17 +524,18 @@ function ns.RefreshLeveling()
   for _, c in ipairs(lv.targets) do c:SetOn(c.target == state.target) end
   local why
   -- Working Overtime: the character's own rank from its Legacy tree; the app's setting if unreadable
-  local ot, otSource = ns.ReadOvertime(), "your Legacy tree"
-  if not ot then ot, otSource = data and data.overtime or 0, "the app's setting" end
+  local ot, otSource = ns.ReadOvertime(), "Legacy tree"
+  if not ot then ot, otSource = data and data.overtime or 0, "app setting" end
   route, why = ns.Route(state.line, from, state.target, ot)
+  lv.ot:SetText(ot .. "/5")
+  lv.otWhere:SetText(string.format("+%d%% · %s", ot * 4, otSource))
   if not route then
     lv.note:SetText(why or "")
     for _, t in ipairs(lv.tiles) do t:Set("-", C.muted) end
   else
-    lv.note:SetText(string.format("From %d to %d at the app's prices (%s; data written %s). Orange always gives a point; from "
-      .. "yellow to gray the chance falls%s, so Crafts counts the expected misses. Click a step for its reagents.",
-      from, state.target, data.prices and data.prices > 0 and ("prices " .. ago(data.prices)) or "no prices", ago(data.made),
-      string.format(", plus %d%% from Working Overtime %d/5 (%s)", ot * 4, ot, otSource)))
+    lv.note:SetText(string.format("From %d to %d at the app's prices (%s). Orange always gives a point; from yellow "
+      .. "to gray the chance falls, so Crafts counts the expected misses. Click a step for its reagents.",
+      from, state.target, data.prices and data.prices > 0 and ("prices " .. ago(data.prices)) or "no prices"))
     local name = data.profs[state.line].name
     local reached = route.steps[#route.steps] and route.steps[#route.steps].to or from
     lv.tiles[1]:Set(ns.Money(route.total), C.goldSoft, name .. " " .. from .. "-" .. reached)
