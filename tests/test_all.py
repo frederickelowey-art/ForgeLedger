@@ -240,7 +240,7 @@ class TimeTests(unittest.TestCase):
 
     def _row(self, sell=3000):
         row = {"recipe": self.recs[1], "revenue": sell, "deposit_loss": 0}
-        engine.attach_time_options([row], self.planner, 0, lambda i: False)
+        engine.attach_time_options([row], self.planner)
         return row
 
     def test_gold_per_hour_takes_the_faster_option(self):

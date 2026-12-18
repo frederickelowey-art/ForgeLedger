@@ -351,7 +351,6 @@ def demand(sales_log: list[list], observed_hours: float, now: float, days: int =
 # How much gold an hour of crafting makes, choosing for each reagent whether to buy it or craft
 # it yourself (e.g. smelt your own bars), and how much of it the market will actually buy.
 WINDOWS = (15, 30, 45, 60)  # minutes
-STACK_POST = 20  # stackable goods are posted in stacks of about this many units
 
 
 def _pareto(opts: list[dict], keep: int = 8) -> list[dict]:
@@ -423,20 +422,18 @@ class TimePlanner:
         return combos
 
 
-def attach_time_options(rows, planner: TimePlanner, post_secs: float, stackable) -> None:
+def attach_time_options(rows, planner: TimePlanner) -> None:
     """Adds to each evaluate() row: "options" (each with profit and secs per craft, one per
-    buy-or-craft choice worth considering) and "gph" (best gold per hour of crafting)."""
+    buy-or-craft choice worth considering) and "gph" (best gold per hour of crafting).
+    Time is cast times only: the craft's own and those of anything you make for it."""
     for r in rows:
         rec = r["recipe"]
         r["options"], r["gph"] = [], None
         if r["revenue"] is None or planner.casts.get(rec["item_id"]) is None:
             continue
-        qty = rec.get("qty", 1) or 1
-        post = post_secs * qty / (STACK_POST if stackable(rec["item_id"]) else 1)
         for o in planner.recipe_options(rec):
-            secs = o["secs"] + post
             profit = r["revenue"] - o["cost"] - r["deposit_loss"]
-            r["options"].append({**o, "secs": secs, "profit": profit})
+            r["options"].append({**o, "profit": profit})
         best = max((o["profit"] / o["secs"] for o in r["options"] if o["secs"] > 0),
                    default=None)
         r["gph"] = best * 3600 if best is not None else None

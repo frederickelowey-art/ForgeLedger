@@ -63,7 +63,6 @@ DEFAULT_SETTINGS = {
     "known": [],
     "price_field": "recent",
     "listing_hours": 24,
-    "post_seconds": 5,   # your time to post one auction (stacks once per ~20 units)
     "sales_share": 0.5,  # share of an item's daily sales you expect to win
     "sell_days": 2,      # how long you'll wait for a batch to sell
     "auto_refresh_minutes": 0,

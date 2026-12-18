@@ -28,7 +28,6 @@ from fl.ui import (BAD, BG, BORDER, DIM, GOLD, GOLD_SOFT, GOOD, MUTED, PANEL, PA
 APP = "ForgeLedger"
 QUICK_HOURS = 6    # "Quick sale": the next sale at market price comes within this many hours
 QUICK_RATE = 0.6   # ...and at least this share of listings sell (TSM)
-PLAN_STEPS = 8     # crafts listed per time window on the Plan page
 DETAIL_WRAP = 296  # text width in the detail panel, leaving room for its scrollbar
 UPDATE_CHECK_MINUTES = 10  # GitHub allows 60 unauthenticated checks an hour; this uses 6
 
@@ -102,10 +101,10 @@ class App(tk.Tk):
         self.prices = store.load_prices()
         self.umbral = store.load_umbral()
         self.rows, self.row_by_id, self.houses = [], {}, []
-        self.caps, self.plans, self.casts_known = {}, {}, 0
+        self.caps, self.solo, self.casts_known = {}, {}, 0
         self.msgs: queue.Queue = queue.Queue()
         self.busy = False
-        self.sort = {"crafts": ("profit", True), "recipes": ("req", False)}
+        self.sort = {"crafts": ("profit", True), "recipes": ("req", False), "plan": ("w60", True)}
         self.selected = None
         self.remote_version = None
 
@@ -376,20 +375,17 @@ class App(tk.Tk):
                 return rec["item_id"] in known
             return engine.can_learn(rec, skills.get(rec["profession"]))
 
-        def stackable(iid):
-            p = prices.get(iid)
-            return bool(p and p["qty"] > p["listings"])
-
         casts = {r["item_id"]: r.get("cast") for r in recs if r.get("cast") is not None}
         planner = engine.TimePlanner({r["item_id"]: r for r in recs}, buy_price, can_craft, casts)
-        engine.attach_time_options(self.rows, planner,
-                                   float(self.settings.get("post_seconds", 5)), stackable)
+        engine.attach_time_options(self.rows, planner)
         share = float(self.settings.get("sales_share", 0.5))
         days = float(self.settings.get("sell_days", 2))
         self.caps = {r["recipe"]["item_id"]: engine.demand_cap(self._per_day(r), share, days)
                      for r in self.rows}
         pool = [r for r in self.rows if r["craftable"] and r["options"]]
-        self.plans = {m: engine.plan_window(pool, m, self.caps) for m in engine.WINDOWS}
+        # each recipe on its own: the whole window spent crafting only that recipe
+        self.solo = {r["recipe"]["item_id"]: {m: engine.plan_window([r], m, self.caps)
+                                              for m in engine.WINDOWS} for r in pool}
         self.casts_known = len(casts)
 
     def _option_text(self, o, rec):
@@ -412,7 +408,7 @@ class App(tk.Tk):
 
     def _sort_by(self, table, key, refill):
         cur, desc = self.sort[table]
-        text_cols = ("item", "source", "known", "reagents", "req", "rank")
+        text_cols = ("item", "source", "known", "reagents", "req", "rank", "limit", "how")
         self.sort[table] = (key, not desc if cur == key else key not in text_cols)
         refill()
 
@@ -574,77 +570,80 @@ class App(tk.Tk):
     def _build_plan(self, parent):
         page = tk.Frame(parent, bg=PANEL)
         head = tk.Frame(page, bg=PANEL)
-        head.pack(fill="x", padx=16, pady=(14, 4))
-        tk.Label(head, text="Best use of your crafting time", bg=PANEL, fg=TITLE,
+        head.pack(fill="x", padx=16, pady=(14, 6))
+        tk.Label(head, text="Profit from an hour of crafting", bg=PANEL, fg=TITLE,
                  font=self.f.title, anchor="w").pack(fill="x")
         self.plan_note = tk.Label(head, text="", bg=PANEL, fg=DIM, font=self.f.small, anchor="w",
                                   justify="left", wraplength=900)
         self.plan_note.pack(fill="x", pady=(2, 0))
-        grid = tk.Frame(page, bg=PANEL)
-        grid.pack(fill="both", expand=True, padx=12, pady=8)
-        self.plan_cols = {}
-        for i, m in enumerate(engine.WINDOWS):
-            col = tk.Frame(grid, bg=PANEL_2, highlightthickness=1, highlightbackground=BORDER)
-            col.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 8, 0))
-            grid.columnconfigure(i, weight=1, uniform="plan")
-            self.plan_cols[m] = col
-        grid.rowconfigure(0, weight=1)
+        cols = [("rank", "#", 34, "e", False), ("item", "Item", 170, "w", True),
+                ("w15", "15 min", 82, "e", False), ("w30", "30 min", 82, "e", False),
+                ("w45", "45 min", 82, "e", False), ("w60", "1 hour", 82, "e", False),
+                ("n60", "Crafts/hr", 70, "e", False), ("limit", "Limited by", 100, "w", False),
+                ("how", "Reagents (1 hour)", 230, "w", False)]
+        self.pt = ui.Table(page, cols, self.f, on_select=self.show_detail,
+                           on_sort=lambda k: self._sort_by("plan", k, self.fill_plan))
         credit = tk.Label(page, text=f"{zephras_mod.CREDIT}  ↗", bg=PANEL, fg=DIM,
                           font=self.f.small, cursor="hand2")
         credit.pack(side="bottom", anchor="e", padx=14, pady=(0, 8))
         credit.bind("<Button-1>", lambda e: webbrowser.open(zephras_mod.HOME))
+        self.pt.pack(fill="both", expand=True, padx=12, pady=(0, 6))
         return page
+
+    def _plan_how(self, plan, rec):
+        """How the reagents are got in a plan, in words ("buy all reagents", or a split)."""
+        steps = sorted(plan["steps"], key=lambda s: -s["n"])
+        if len(steps) == 1:
+            return self._option_text(steps[0]["option"], rec)
+        return " + ".join(f"{s['n']}× {self._option_text(s['option'], rec)}" for s in steps)
 
     def fill_plan(self):
         share = float(self.settings.get("sales_share", 0.5))
         days = float(self.settings.get("sell_days", 2))
-        total = len(self.recipes.get("recipes", []))
-        note = (f"Crafts you can make, each capped at what the market buys: sold/day × your "
-                f"{share:.0%} share × {days:g} days to sell. For each, the plan picks whether to "
-                f"buy reagents or craft them yourself (e.g. smelt bars), whichever makes more in "
-                f"the time. Time = cast times + {float(self.settings.get('post_seconds', 5)):g} s "
-                f"posting per auction. Cast times known for {self.casts_known} of {total} "
-                f"recipes. Change the assumptions in Settings.")
-        self.plan_note.configure(text=note)
-        for m, col in self.plan_cols.items():
-            for w in col.winfo_children():
-                w.destroy()
-            plan = self.plans.get(m) or {"gold": 0, "secs": 0, "steps": []}
-            ui.Section(col, f"{m} minutes", self.f,
-                       f"{plan['secs'] / 60:.0f} min used" if plan["steps"] else "",
-                       bg=PANEL_2).pack(fill="x", padx=10, pady=(10, 4))
-            tk.Label(col, text=engine.gold_short(plan["gold"]) if plan["steps"] else "—",
-                     bg=PANEL_2, fg=GOOD if plan["gold"] > 0 else DIM, font=self.f.title,
-                     anchor="w").pack(fill="x", padx=12)
-            tk.Label(col, text="expected profit", bg=PANEL_2, fg=DIM, font=self.f.small,
-                     anchor="w").pack(fill="x", padx=12, pady=(0, 8))
-            shown, rest = plan["steps"][:PLAN_STEPS], plan["steps"][PLAN_STEPS:]
-            for s in shown:
-                r, o = s["row"], s["option"]
-                rec = r["recipe"]
-                box = tk.Frame(col, bg=PANEL_2, cursor="hand2")
-                box.pack(fill="x", padx=10, pady=(0, 8))
-                name = tk.Label(box, text=f"{s['n']}× {rec['name']}", bg=PANEL_2,
-                                fg=self.quality_color(rec["item_id"]), font=self.f.body,
-                                anchor="w", justify="left", wraplength=220)
-                name.pack(fill="x")
-                info = tk.Label(box, text=f"{engine.gold_short(s['n'] * o['profit'])} · "
-                                          f"{s['n'] * o['secs'] / 60:.1f} min · "
-                                          f"{self._option_text(o, rec)}",
-                                bg=PANEL_2, fg=MUTED, font=self.f.small, anchor="w",
-                                justify="left", wraplength=220)
-                info.pack(fill="x")
-                for w in (box, name, info):
-                    w.bind("<Button-1>", lambda e, i=str(rec["item_id"]): self.show_detail(i))
-            if rest:
-                extra = sum(s["n"] * s["option"]["profit"] for s in rest)
-                tk.Label(col, text=f"+ {len(rest)} more crafts · {engine.gold_short(extra)}",
-                         bg=PANEL_2, fg=DIM, font=self.f.small, anchor="w").pack(
-                    fill="x", padx=12)
-            if not plan["steps"]:
-                tk.Label(col, text="Nothing profitable with a known cast time and sales data.",
-                         bg=PANEL_2, fg=DIM, font=self.f.small, anchor="w", justify="left",
-                         wraplength=220).pack(fill="x", padx=12)
+        self.plan_note.configure(text=(
+            f"Your expected profit if you spend the whole time crafting just that recipe. Each "
+            f"recipe picks whether to buy its reagents or make them yourself (e.g. smelt bars), "
+            f"whichever earns more in the time, and stops at what will sell: sold/day × your "
+            f"{share:.0%} share × {days:g} days. Time = the cast times of the craft and of anything "
+            f"you make for it. Recipes you can craft now; click one for the details. Change the assumptions in Settings."))
+        rows = []
+        for r in self.rows:
+            plans = self.solo.get(r["recipe"]["item_id"])
+            if plans and plans[60]["gold"] > 0:
+                rows.append((r, plans))
+        key, desc = self.sort["plan"]
+        keyf = {"rank": lambda x: x[1][60]["gold"], "item": lambda x: x[0]["recipe"]["name"],
+                "w15": lambda x: x[1][15]["gold"], "w30": lambda x: x[1][30]["gold"],
+                "w45": lambda x: x[1][45]["gold"], "w60": lambda x: x[1][60]["gold"],
+                "n60": lambda x: sum(s["n"] for s in x[1][60]["steps"]),
+                "limit": lambda x: self._plan_limit(x[0], x[1][60])[0],
+                "how": lambda x: self._plan_how(x[1][60], x[0]["recipe"])}[key]
+        self.pt.set_sort(key, desc)
+        rows.sort(key=keyf, reverse=desc)
+        hidden = sum(1 for r in self.rows if r["craftable"]) - len(rows)
+        table = [{"section": "Crafts you can make", "color": GOLD,
+                  "sub": f"{len(rows)} make a profit" + (f" · {hidden} more don't, or have no "
+                                                         f"sales data or cast time" if hidden else "")}]
+        for n, (r, plans) in enumerate(rows, 1):
+            rec = r["recipe"]
+            p60 = plans[60]
+            limit, color = self._plan_limit(r, p60)
+            cells = [(f"{n}.", DIM), (rec["name"], self.quality_color(rec["item_id"]))]
+            for m in engine.WINDOWS:
+                g = plans[m]["gold"]
+                cells.append((engine.gold_short(g) if g > 0 else "—", GOOD if g > 0 else DIM))
+            cells += [(str(sum(s["n"] for s in p60["steps"])), TEXT), (limit, color),
+                      (self._plan_how(p60, rec), MUTED)]
+            table.append({"iid": str(rec["item_id"]), "stripe": n % 2 == 0, "cells": cells})
+        self.pt.set_rows(table)
+
+    def _plan_limit(self, r, plan):
+        """What stops you making more in the time: the time itself, or what will sell."""
+        cap = self.caps.get(r["recipe"]["item_id"], 0)
+        made = sum(s["n"] for s in plan["steps"])
+        if cap and made >= cap:
+            return (f"sales: {cap}", GOLD_SOFT)
+        return ("time", TEXT)
 
     # ================================================================== detail panel
     def show_detail(self, iid):
@@ -1076,12 +1075,9 @@ class App(tk.Tk):
                             "item's TSM sale rate.",
                  bg=PANEL, fg=DIM, font=self.f.small, anchor="w", justify="left",
                  wraplength=520).pack(fill="x", padx=(0, 0), pady=(2, 0))
-        self.v_post = tk.StringVar(value=f"{float(s.get('post_seconds', 5)):g}")
         self.v_share = tk.StringVar(value=f"{float(s.get('sales_share', 0.5)) * 100:g}")
         self.v_days = tk.StringVar(value=f"{float(s.get('sell_days', 2)):g}")
-        for text, var, hint in (("Posting (s/auction)", self.v_post,
-                                 "your time to post one auction; stacks count once per 20"),
-                                ("Your share of sales %", self.v_share,
+        for text, var, hint in (("Your share of sales %", self.v_share,
                                  "of an item's daily sales you expect to win"),
                                 ("Days to sell", self.v_days,
                                  "how long you'll wait for a batch to sell")):
@@ -1177,7 +1173,6 @@ class App(tk.Tk):
                 return min(hi, max(lo, float(var.get().replace(",", "."))))
             except ValueError:
                 return default
-        s["post_seconds"] = num(self.v_post, 5.0, 0, 120)
         s["sales_share"] = num(self.v_share, 50.0, 1, 100) / 100
         s["sell_days"] = num(self.v_days, 2.0, 0.1, 30)
         s["auto_refresh_minutes"] = int(self.v_auto.get()) if self.v_auto.get().isdigit() else 0
