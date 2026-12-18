@@ -195,7 +195,7 @@ class App(tk.Tk):
         trainer_only = bool(self.settings.get("level_trainer_only"))
         key = (self.prices.get("updated"), self.leveling_data.get("updated"), overtime,
                trainer_only, len(self.settings.get("known", [])),
-               addon_mod.addon_version())
+               addon_mod.addon_version(), getattr(self, "_rows_gen", 0))
         if key == getattr(self, "_addon_export_key", None):
             return
         try:
@@ -228,10 +228,37 @@ class App(tk.Tk):
             names = {int(k): v.get("name") for k, v in items.items() if v.get("name")}
             text = addon_mod.leveling_lua(profs, names, time.time(), self.prices.get("updated"),
                                           overtime, faction)
+            text += addon_mod.crafts_lua(self._addon_craft_rows(), time.time(),
+                                         self.prices.get("updated"),
+                                         float(self.settings.get("sales_share", 0.5)),
+                                         self._sell_hours(), bool(self.tsm))
             addon_mod.write_data(text, self.settings)
             self._addon_export_key = key
         except Exception:
             store.log_error("Writing the addon's leveling data", traceback.format_exc())
+
+    def _addon_craft_rows(self):
+        """The Crafts tab's rows for the addon's Crafts page, with the same numbers."""
+        known = set(self.settings.get("known", []))
+        out = []
+        for r in self.rows:
+            rec = r["recipe"]
+            prof = rec["profession"]
+            if prof not in store.PROFESSIONS:
+                continue
+            pd = self._per_day(r)
+            out.append({
+                "name": rec["name"], "line": store.PROFESSIONS[prof], "item": rec["item_id"],
+                "qty": rec.get("qty", 1), "req": rec.get("required_skill"),
+                "cost": r["cost"], "sell": r["sell_unit"], "profit": r["profit"],
+                "margin": r["margin"], "gph": r.get("gph"), "make": self._make(r) or None,
+                "pday": self._profit_day(r), "sold": pd,
+                "hours": engine.hours_to_sell(pd), "startup": r["startup"] or None,
+                "breakeven": r["breakeven"], "listed": r["listed"],
+                "known": rec["item_id"] in known, "quick": self._quick(r),
+                "grind": self._grindable(r), "plan_on_ah": r["plan_on_ah"],
+                "parts": r["parts"]})
+        return out
 
     def _addon_poll(self):
         if not self.busy and addon_mod.pending(self.settings):
@@ -528,6 +555,7 @@ class App(tk.Tk):
                                     listing_hours=int(self.settings.get("listing_hours", 24)))
         self.row_by_id = {str(r["recipe"]["item_id"]): r for r in self.rows}
         self._compute_time(recs, prices, vendor, known, skills)
+        self._rows_gen = getattr(self, "_rows_gen", 0) + 1  # the addon's Crafts page follows it
 
     def _compute_time(self, recs, prices, vendor, known, skills):
         """Crafting-time options per craft, gold/hour, and the 15/30/45/60-minute plans."""

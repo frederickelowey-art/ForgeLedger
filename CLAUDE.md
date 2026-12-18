@@ -129,6 +129,14 @@ that context.
   its next load. Checks: faction, and prices must match the API's (no ruleset in-game). State in
   addon.json. The collector also collects. Auctionator on Forever only does a browse scan and
   saves one daily min per item (CBOR); wowfah keeps its scan in memory only.
+- In-game Crafts page (owner's ask, 1.22.0): Data.lua also holds `ForgeLedgerCrafts`
+  (`addon.crafts_lua` from `App._addon_craft_rows`): every Crafts-tab row with the app's own
+  numbers (cost, sell, profit, Gold/hr, Make, Profit/day, Sold/day, Sells in, startup, flags known
+  / quick / grind) and its reagents "id:n:unit:src". The addon only filters (profession chips =
+  the character's professions, or all while a slot is open; Profitable, Can learn by the
+  character's skill, Known, Selling, Quick sale, Grindable; search) and sorts by column. Left
+  panel: the chosen craft's reagents x Make, or the session shopping list (every shown craft with
+  Make > 0). Shows "Sales data by Umbral Market" when Umbral data was used (their terms).
 - In-game window (addon 1.1.0: Leveling.lua, UI.lua, Minimap.lua): the app writes Data.lua into
   the addon folder (`addon.leveling_lua`/`write_data`, from `_export_addon_data` when prices or
   leveling settings change; install() never overwrites it). Per profession and rank cap

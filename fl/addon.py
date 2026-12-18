@@ -531,3 +531,58 @@ def write_data(text: str, settings=None) -> list[Path]:
         os.replace(tmp, dest / DATA)
         done.append(dest / DATA)
     return done
+
+
+# ------------------------------------------------------------------ crafts page
+CRAFT_FIELDS = {  # app row key -> Lua key; numbers, nil when the app has none
+    "line": "L", "item": "i", "qty": "q", "req": "r", "cost": "c", "sell": "s",
+    "profit": "pr", "margin": "m", "gph": "gh", "make": "mk", "pday": "pd", "sold": "sd",
+    "hours": "h", "startup": "su", "breakeven": "be", "listed": "ls"}
+CRAFT_FLAGS = {"known": "k", "quick": "qk", "grind": "gr", "plan_on_ah": "pa"}
+_SRC = {"AH": "ah", "vendor": "vendor", "craft": "craft"}
+
+
+def _lua_num(v):
+    if isinstance(v, bool):
+        return "1" if v else "0"
+    if isinstance(v, int) or (isinstance(v, float) and v.is_integer() and abs(v) > 100):
+        return str(int(v))
+    return f"{v:.4g}" if abs(v) < 100 else str(round(v))
+
+
+def crafts_lua(rows: list[dict], made: float, prices_at: float | None, share: float,
+               trade_hours: float, umbral: bool) -> str:
+    """ForgeLedgerCrafts for the addon's Crafts page: the app's Crafts tab, row by row, as the
+    app worked it out (make-vs-buy, the cut, lost deposits, demand caps).
+
+    rows: dicts with CRAFT_FIELDS / CRAFT_FLAGS keys plus "name" and "parts": [(item id, name,
+    count, unit copper or None, how)] as engine.Pricer.recipe_cost gives them. Parts go out as
+    "id:n:unit:src;..." (the shopping list's format; src ah / vendor / craft / none)."""
+    out = ["ForgeLedgerCrafts = {", f"made = {int(made)},", f"prices = {int(prices_at or 0)},",
+           f"share = {_lua_num(float(share))},", f"tradeHours = {_lua_num(float(trade_hours))},",
+           f"umbral = {'true' if umbral else 'false'},", "rows = {"]
+    names = {}
+    for r in rows:
+        cells = [f"n = {_lua_str(r['name'])}"]
+        for k, lk in CRAFT_FIELDS.items():
+            v = r.get(k)
+            if v is not None:
+                cells.append(f"{lk} = {_lua_num(v)}")
+        for k, lk in CRAFT_FLAGS.items():
+            if r.get(k):
+                cells.append(f"{lk} = 1")
+        parts = []
+        for rid, name, n, unit, how in r.get("parts") or []:
+            parts.append(f"{int(rid)}:{n:g}:{int(round(unit or 0))}:"
+                         f"{_SRC.get(how, 'none') if unit is not None else 'none'}")
+            if name and not str(name).isdigit():
+                names[int(rid)] = name
+        cells.append(f"p = {_lua_str(';'.join(parts))}")
+        out.append("{" + ", ".join(cells) + "},")
+    out.append("},")
+    out.append("items = {")
+    for iid in sorted(names):
+        out.append(f"[{iid}] = {_lua_str(names[iid])},")
+    out.append("},")
+    out.append("}")
+    return "\n".join(out) + "\n"

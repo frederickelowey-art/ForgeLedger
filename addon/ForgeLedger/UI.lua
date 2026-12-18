@@ -1,6 +1,6 @@
 -- The ForgeLedger window: dark panels with gold accents like the desktop app. A shopping list on the left, the
--- page in the middle, icon navigation on the right. Pages: Leveling (the cheapest route from the character's
--- own skill at today's prices) and Scans (the whole-auction-house reads for the app).
+-- page in the middle, icon navigation on the right. Pages: Crafts (the app's Crafts tab), Leveling (the
+-- cheapest route from the character's own skill at today's prices) and Scans (the whole-house reads).
 
 local _, ns = ...
 
@@ -17,6 +17,8 @@ local CHIP = {
   [197] = "#ff7eb6", [186] = "#22b8cf", [185] = "#e0c040", [129] = "#e05050",
 }
 local ORDER = { 171, 164, 333, 202, 165, 197, 186, 185, 129 }
+local NAMES = { [171] = "Alchemy", [164] = "Blacksmithing", [333] = "Enchanting", [202] = "Engineering",
+                [165] = "Leatherworking", [197] = "Tailoring", [186] = "Mining", [185] = "Cooking", [129] = "First Aid" }
 
 local W, H = 1080, 680
 local LEFT_W, NAV_W, PAD = 250, 86, 8
@@ -26,6 +28,14 @@ local CENTER_W = W - LEFT_W - NAV_W - 4 * PAD
 local F                       -- the window
 local state = { page = "leveling", line = nil, from = nil, target = 300, offset = 0, shopOffset = 0, sel = nil }
 local route
+local cr = {}                 -- the Crafts page (built further down; the left panel reads it)
+
+-- money with a sign (losses are negative)
+local function smoney(c)
+  if not c then return "-" end
+  if c < 0 then return "-" .. ns.Money(-c) end
+  return ns.Money(c)
+end
 
 local function tex(parent, color, layer)
   local t = parent:CreateTexture(nil, layer or "BACKGROUND")
@@ -243,10 +253,57 @@ local function buildLeft(parent)
   return p
 end
 
+-- the Crafts page's left panel: the chosen craft's reagents for this session's batch, or with
+-- nothing chosen the reagents for everything worth making this session (Make > 0)
+local function craftsLeft()
+  local list, title, sub, foot = {}, "Session shopping list", "", ""
+  local rec = state.csel
+  if rec then
+    local n = (rec.mk or 0) > 0 and rec.mk or 1
+    title = rec.n
+    sub = string.format("Profit %s a craft · %s", smoney(rec.pr),
+      (rec.mk or 0) > 0 and ("make " .. rec.mk .. " this session") or "none sell in the trade window")
+    for _, part in ipairs(ns.Parts(rec)) do
+      list[#list + 1] = { id = part.id, qty = part.n * n, unit = part.unit, src = part.src }
+    end
+    local bits = { "Cost " .. smoney(rec.c) .. " · sells for " .. smoney(rec.s) .. " each." }
+    if rec.su then
+      bits[#bits + 1] = "Plan " .. ns.Money(rec.su) .. (rec.be and (", paid off after " .. math.ceil(rec.be) .. " crafts") or "")
+        .. (rec.pa and " (on the AH)." or ".")
+    end
+    if rec.ls then bits[#bits + 1] = rec.ls .. " listed now." end
+    foot = table.concat(bits, " ") .. "  Click it again for the session list."
+  else
+    local byId, total = {}, 0
+    for _, r in ipairs(cr.list or {}) do
+      if (r.mk or 0) > 0 and (r.pr or 0) > 0 then
+        for _, part in ipairs(ns.Parts(r)) do
+          local e = byId[part.id]
+          if not e then
+            e = { id = part.id, qty = 0, unit = part.unit, src = part.src }
+            byId[part.id] = e
+            list[#list + 1] = e
+          end
+          e.qty = e.qty + part.n * r.mk
+          total = total + part.n * r.mk * part.unit
+        end
+      end
+    end
+    table.sort(list, function(a, b) return a.qty * a.unit > b.qty * b.unit end)
+    sub = #list > 0 and ("What sells this session, the crafts shown · " .. ns.Money(total))
+      or "Nothing shown sells this session."
+    foot = "Make = what sells in the trade window, as on the app's Plan page."
+  end
+  return list, title, sub, foot
+end
+
 function ns.RefreshLeft()
   if not left.frame then return end
   local list, title, sub = {}, "Shopping list", ""
-  if route then
+  local cfoot
+  if state.page == "crafts" then
+    list, title, sub, cfoot = craftsLeft()
+  elseif route then
     local st = state.sel and route.steps[state.sel]
     if st then
       title = st.rec.n
@@ -285,8 +342,8 @@ function ns.RefreshLeft()
       end
       r.name:SetText(ns.ItemName(s.id))
       r.name:SetTextColor(itemColor(s.id))
-      r.src:SetText(s.src == "vendor" and "Vend" or s.src == "craft" and "Make" or "AH")
-      r.cost:SetText(ns.Money(s.qty * s.unit))
+      r.src:SetText(s.src == "vendor" and "Vend" or s.src == "craft" and "Make" or s.src == "none" and "-" or "AH")
+      r.cost:SetText((s.unit or 0) > 0 and ns.Money(s.qty * s.unit) or "no price")
       r.bg:SetShown((i + state.shopOffset) % 2 == 0)
       r:Show()
     else
@@ -294,7 +351,9 @@ function ns.RefreshLeft()
     end
   end
   local foot = ""
-  if route and route.left > 0 then
+  if cfoot then
+    foot = cfoot
+  elseif route and route.left > 0 then
     foot = "Left out: " .. route.left .. " recipes (plan not on the AH or a vendor, a cooldown, or no price)."
   end
   left.foot:SetText(foot)
@@ -680,6 +739,300 @@ function ns.RefreshScans()
   sc.auto:SetOn(s.auto)
 end
 
+-- ---------------------------------------------------------------- crafts page
+-- The app's Crafts tab: every craft with its profit after the cut and lost deposits, the hour's
+-- profit capped by what sells (Gold/hr), what to make this session, and how fast it sells. The
+-- app works all of it out (ForgeLedgerCrafts in Data.lua); this page filters and sorts it.
+local CCOLS = { { "#", 26, "RIGHT", "rank" }, { "Item", 168, "LEFT", "item" }, { "Req.", 32, "RIGHT", "req" },
+                { "Cost", 54, "RIGHT", "cost" }, { "Sell", 54, "RIGHT", "sell" }, { "Profit", 54, "RIGHT", "profit" },
+                { "Gold/hr", 54, "RIGHT", "gph" }, { "Make", 34, "RIGHT", "make" }, { "Profit/day", 58, "RIGHT", "pday" },
+                { "Sold/day", 46, "RIGHT", "sold" }, { "Sells in", 44, "RIGHT", "hours" } }
+local CKEY = { rank = "pr", item = "n", req = "r", cost = "c", sell = "s", profit = "pr", gph = "gh", make = "mk",
+               pday = "pd", sold = "sd", hours = "h" }
+local FILTERS = { { "profit", "Profitable" }, { "learn", "Can learn" }, { "known", "Known" }, { "selling", "Selling" },
+                  { "quick", "Quick sale" }, { "grind", "Grindable" } }
+state.csort, state.cdesc, state.coffset = "profit", true, 0
+state.cfilter = { profit = true, learn = true }
+state.csearch = ""
+
+
+local function sellsIn(h)
+  if not h then return "-", C.dim end
+  local t = h < 1 / 60 and "<1 m" or h < 1 and (math.floor(h * 60 + 0.5) .. " m") or h < 48 and (math.floor(h + 0.5) .. " h")
+    or (math.floor(h / 24 + 0.5) .. " d")
+  return t, h <= 6 and C.good or h <= 48 and C.text or C.bad
+end
+
+local function craftCells(row)
+  row.cells = {}
+  local x = 8
+  for i, col in ipairs(CCOLS) do
+    local fs = text(row, "GameFontHighlightSmall", C.text)
+    fs:SetPoint("LEFT", x, 0); fs:SetWidth(col[2]); fs:SetJustifyH(col[3])
+    row.cells[i] = fs
+    row.cells[i].x, row.cells[i].w = x, col[2]
+    x = x + col[2] + 6
+  end
+end
+
+local function buildCrafts(parent)
+  local p = CreateFrame("Frame", nil, parent)
+  p:SetAllPoints()
+  cr.frame = p
+  local title = text(p, "GameFontHighlightLarge", C.title, 17)
+  title:SetPoint("TOPLEFT", 16, -14)
+  title:SetText("Best crafts")
+  cr.note = text(p, "GameFontHighlightSmall", C.muted)
+  cr.note:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -6)
+  cr.note:SetPoint("RIGHT", -16, 0)
+  cr.note:SetWordWrap(true); cr.note:SetHeight(26); cr.note:SetJustifyV("TOP")
+
+  cr.chips = {}
+  for i, line in ipairs(ORDER) do
+    local c = chip(p, "", CHIP[line], function()
+      state.cprofs[line] = not state.cprofs[line] or nil
+      state.csel, state.coffset = nil, 0
+      ns.Refresh()
+    end)
+    c.line = line
+    c:SetPoint("TOPLEFT", 16, -64)
+    cr.chips[i] = c
+  end
+
+  cr.filters = {}
+  local prev
+  for i, f in ipairs(FILTERS) do
+    local c = chip(p, f[2], C.gold, function()
+      state.cfilter[f[1]] = not state.cfilter[f[1]] or nil
+      state.csel, state.coffset = nil, 0
+      ns.Refresh()
+    end)
+    c.key = f[1]
+    if prev then c:SetPoint("LEFT", prev, "RIGHT", 6, 0) else c:SetPoint("TOPLEFT", 16, -130) end
+    cr.filters[i] = c
+    prev = c
+  end
+  local box = CreateFrame("EditBox", nil, p, "BackdropTemplate")
+  box:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+  box:SetBackdropColor(hex(C.panel2)); box:SetBackdropBorderColor(hex(C.border))
+  box:SetSize(120, 24)
+  box:SetPoint("TOPRIGHT", -16, -130)
+  box:SetFontObject("GameFontHighlightSmall")
+  box:SetTextInsets(8, 8, 0, 0)
+  box:SetAutoFocus(false)
+  box.hint = text(box, "GameFontHighlightSmall", C.dim)
+  box.hint:SetPoint("LEFT", 8, 0); box.hint:SetText("Search")
+  box:SetScript("OnTextChanged", function(self)
+    state.csearch = (self:GetText() or ""):lower()
+    self.hint:SetShown(self:GetText() == "")
+    state.csel, state.coffset = nil, 0
+    ns.RefreshCrafts()
+  end)
+  box:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+  box:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+  cr.search = box
+
+  cr.tiles = {}
+  local tw = (CENTER_W - 32 - 3 * 8) / 4
+  for i, cap in ipairs({ "Profitable crafts", "Best profit / craft", "Best gold / hour", "Best profit / day" }) do
+    local t = tile(p, cap)
+    t:SetWidth(tw)
+    t.caption:SetWidth(tw - 24)   -- a long craft name is cut short, not run past the tile
+    t:SetPoint("TOPLEFT", 16 + (i - 1) * (tw + 8), -166)
+    cr.tiles[i] = t
+  end
+
+  -- the header: click a column to sort by it, again to flip the order
+  local head = CreateFrame("Frame", nil, p)
+  head:SetHeight(20)
+  head:SetPoint("TOPLEFT", 8, -236); head:SetPoint("RIGHT", -8, 0)
+  craftCells(head)
+  cr.head = head
+  for i, col in ipairs(CCOLS) do
+    head.cells[i]:SetText(col[1]); paint(head.cells[i], C.muted)
+    local b = CreateFrame("Button", nil, head)
+    b:SetPoint("LEFT", head.cells[i].x, 0); b:SetSize(col[2], 20)
+    b:SetScript("OnClick", function()
+      if state.csort == col[4] then state.cdesc = not state.cdesc
+      else state.csort, state.cdesc = col[4], col[4] ~= "item" and col[4] ~= "req" and col[4] ~= "hours" end
+      state.coffset = 0
+      ns.RefreshCrafts()
+    end)
+  end
+  local line = tex(head, C.border, "ARTWORK")
+  line:SetPoint("BOTTOMLEFT"); line:SetPoint("BOTTOMRIGHT"); line:SetHeight(1)
+
+  cr.rows = {}
+  for i = 1, ROWS do
+    local r = CreateFrame("Button", nil, p)
+    r:SetHeight(ROW_H)
+    r:SetPoint("TOPLEFT", 8, -258 - (i - 1) * ROW_H)
+    r:SetPoint("RIGHT", -8, 0)
+    r.bg = tex(r, C.stripe); r.bg:SetAllPoints()
+    craftCells(r)
+    r:SetScript("OnClick", function(self)
+      if self.rec then
+        state.csel = state.csel ~= self.rec and self.rec or nil
+        state.shopOffset = 0
+        ns.RefreshCrafts(); ns.RefreshLeft()
+      end
+    end)
+    r:SetScript("OnEnter", function(self)
+      if self.rec then
+        self.bg:SetColorTexture(hex(C.hover)); self.bg:Show()
+        itemTooltip(self, self.rec.i)
+      end
+    end)
+    r:SetScript("OnLeave", function() GameTooltip:Hide(); ns.RefreshCrafts() end)
+    cr.rows[i] = r
+  end
+  p:EnableMouseWheel(true)
+  p:SetScript("OnMouseWheel", function(_, d)
+    state.coffset = math.max(0, state.coffset - d * 3)
+    ns.RefreshCrafts()
+  end)
+  cr.foot = text(p, "GameFontHighlightSmall", C.dim)
+  cr.foot:SetPoint("BOTTOMRIGHT", -14, 10)
+  cr.foot:SetJustifyH("RIGHT")
+  return p
+end
+
+-- the crafts the filters, chips and search let through, sorted
+local function shownCrafts()
+  local data = ForgeLedgerCrafts
+  if not (data and data.rows) then return {} end
+  local mine = ns.MyProfessions()
+  local f, q = state.cfilter, state.csearch
+  local out = {}
+  for _, r in ipairs(data.rows) do
+    local ok = state.cprofs and state.cprofs[r.L]
+      and (not f.profit or (r.pr or 0) > 0)
+      and (not f.learn or (mine[r.L] and mine[r.L].skill >= (r.r or 0)))
+      and (not f.known or r.k)
+      and (not f.selling or (r.sd or 0) > 0)
+      and (not f.quick or r.qk)
+      and (not f.grind or r.gr)
+      and (q == "" or r.n:lower():find(q, 1, true))
+    if ok then out[#out + 1] = r end
+  end
+  local key, desc = CKEY[state.csort] or "pr", state.cdesc
+  table.sort(out, function(a, b)
+    local x, y = a[key], b[key]
+    if x == nil and y == nil then return (a.pr or 0) > (b.pr or 0) end
+    if x == nil then return false end
+    if y == nil then return true end
+    if x == y then return a.n < b.n end
+    if desc then return x > y end
+    return x < y
+  end)
+  return out
+end
+
+function ns.RefreshCrafts()
+  if not cr.rows then return end
+  local list = shownCrafts()
+  cr.list = list
+  state.coffset = math.max(0, math.min(state.coffset, #list - ROWS))
+  for i, r in ipairs(cr.rows) do
+    local rec = list[i + state.coffset]
+    r.rec = rec
+    r.bg:SetColorTexture(hex(C.stripe)); r.bg:Hide()
+    for _, c in ipairs(r.cells) do c:SetText("") end
+    if not rec then
+      r:Hide()
+    else
+      r:Show()
+      if state.csel == rec then r.bg:SetColorTexture(hex(C.sel)); r.bg:Show()
+      elseif (i + state.coffset) % 2 == 0 then r.bg:Show() end
+      local c = r.cells
+      c[1]:SetText((i + state.coffset) .. "."); paint(c[1], CHIP[rec.L] or C.dim)
+      c[2]:SetText(rec.n .. ((rec.q or 1) ~= 1 and ("  ×" .. rec.q) or "")); c[2]:SetTextColor(itemColor(rec.i))
+      c[3]:SetText(rec.r and tostring(rec.r) or "-"); paint(c[3], C.text)
+      c[4]:SetText(smoney(rec.c)); paint(c[4], rec.c and C.text or C.dim)
+      c[5]:SetText(smoney(rec.s)); paint(c[5], rec.s and C.text or C.dim)
+      c[6]:SetText(smoney(rec.pr)); paint(c[6], not rec.pr and C.dim or rec.pr > 0 and C.good or C.bad)
+      c[7]:SetText((rec.gh or 0) > 0 and smoney(rec.gh) or "-"); paint(c[7], (rec.gh or 0) > 0 and C.good or C.dim)
+      c[8]:SetText(rec.mk and tostring(rec.mk) or "-"); paint(c[8], rec.mk and C.text or C.dim)
+      c[9]:SetText(rec.pd and smoney(rec.pd) or "-"); paint(c[9], not rec.pd and C.dim or rec.pd > 0 and C.good or C.bad)
+      c[10]:SetText(rec.sd and (rec.sd < 10 and string.format("%.1f", rec.sd) or string.format("%d", rec.sd)) or "-")
+      paint(c[10], not rec.sd and C.dim or rec.sd >= 1 and C.good or rec.sd > 0 and C.text or C.bad)
+      local si, scol = sellsIn(rec.h)
+      c[11]:SetText(si); paint(c[11], scol)
+    end
+  end
+  -- the header shows which column sorts, and which way
+  for i, col in ipairs(CCOLS) do
+    local on = col[4] == state.csort
+    cr.head.cells[i]:SetText(col[1] .. (on and (state.cdesc and " v" or " ^") or ""))
+    paint(cr.head.cells[i], on and C.gold or C.muted)
+  end
+end
+
+local function layoutCraftChips()
+  local x, y = 16, -64
+  for _, c in ipairs(cr.chips) do
+    if c:IsShown() then
+      local w = c:GetWidth()
+      if x + w > CENTER_W - 16 and x > 16 then x, y = 16, y - 30 end
+      c:ClearAllPoints(); c:SetPoint("TOPLEFT", x, y)
+      x = x + w + 6
+    end
+  end
+end
+
+function ns.RefreshCraftsPage()
+  local data = ForgeLedgerCrafts
+  local mine, open = ns.MyProfessions()
+  -- professions: the character's own, or every one while a primary slot is open; on at first
+  -- for the ones the character has
+  if not state.cprofs then
+    state.cprofs = {}
+    for _, line in ipairs(ORDER) do
+      if mine[line] then state.cprofs[line] = true end
+    end
+    if not next(state.cprofs) then for _, line in ipairs(ORDER) do state.cprofs[line] = true end end
+  end
+  for _, c in ipairs(cr.chips) do
+    local m = mine[c.line]
+    local name = NAMES[c.line] or (m and m.name) or "?"
+    c:SetLabel(m and (name .. "  " .. m.skill) or name)
+    c:SetOn(state.cprofs[c.line] and true or false)
+    c:SetShown(open > 0 or m ~= nil)
+  end
+  layoutCraftChips()
+  for _, c in ipairs(cr.filters) do c:SetOn(state.cfilter[c.key] and true or false) end
+  if not (data and data.rows) then
+    cr.note:SetText("No crafts from the ForgeLedger app yet. Update the app, open it, then /reload.")
+    for _, t in ipairs(cr.tiles) do t:Set("-", C.muted) end
+    cr.foot:SetText("")
+    ns.RefreshCrafts()
+    return
+  end
+  cr.note:SetText(string.format("At the app's prices (%s). Profit is after the auction house cut and the deposits "
+    .. "you can expect to lose; Gold/hr and Make stop at what sells in %d h at %d%% of the sales. Click a craft "
+    .. "for its reagents.", data.prices and data.prices > 0 and ago(data.prices) or "no prices",
+    math.floor((data.tradeHours or 8) + 0.5), math.floor((data.share or 0.5) * 100 + 0.5)))
+  ns.RefreshCrafts()
+  local list = cr.list or {}
+  local nProfit, best, bestGph, bestDay = 0, nil, nil, nil
+  for _, r in ipairs(list) do
+    if (r.pr or 0) > 0 then
+      nProfit = nProfit + 1
+      if not best or r.pr > best.pr then best = r end
+    end
+    if (r.gh or 0) > 0 and (not bestGph or r.gh > bestGph.gh) then bestGph = r end
+    if (r.pd or 0) > 0 and (not bestDay or r.pd > bestDay.pd) then bestDay = r end
+  end
+  cr.tiles[1]:Set(tostring(nProfit), nProfit > 0 and C.good or C.text, "Profitable of " .. #list .. " shown")
+  cr.tiles[2]:Set(best and smoney(best.pr) or "-", best and C.good or C.dim, best and best.n or "Best profit / craft")
+  cr.tiles[3]:Set(bestGph and smoney(bestGph.gh) or "-", bestGph and C.good or C.dim,
+    bestGph and bestGph.n or "Best gold / hour")
+  cr.tiles[4]:Set(bestDay and smoney(bestDay.pd) or "-", bestDay and C.good or C.dim,
+    bestDay and bestDay.n or "Best profit / day")
+  cr.foot:SetText((data.umbral and "Sales data by Umbral Market (umbralmarket.com) · " or "")
+    .. "Prices and sales: ForgeLedger app")
+end
+
 -- ---------------------------------------------------------------- window
 local nav = {}
 
@@ -748,11 +1101,13 @@ local function build()
   l:SetPoint("TOPLEFT"); l:SetPoint("BOTTOMLEFT"); l:SetWidth(LEFT_W)
   local navP = panel(body)
   navP:SetPoint("TOPRIGHT"); navP:SetPoint("BOTTOMRIGHT"); navP:SetWidth(NAV_W)
-  navButton(navP, "leveling", "Leveling", "Interface\\Icons\\INV_Misc_Book_09", -8)
-  navButton(navP, "scans", "Scans", "Interface\\Icons\\INV_Misc_Coin_02", -76)
+  navButton(navP, "crafts", "Crafts", "Interface\\Icons\\INV_Hammer_20", -8)
+  navButton(navP, "leveling", "Leveling", "Interface\\Icons\\INV_Misc_Book_09", -76)
+  navButton(navP, "scans", "Scans", "Interface\\Icons\\INV_Misc_Coin_02", -144)
   local center = panel(body)
   center:SetPoint("TOPLEFT", l, "TOPRIGHT", PAD, 0)
   center:SetPoint("BOTTOMRIGHT", navP, "BOTTOMLEFT", -PAD, 0)
+  buildCrafts(center)
   buildLeveling(center)
   buildScans(center)
   F:SetScript("OnShow", function() ns.Refresh() end)
@@ -768,10 +1123,17 @@ function ns.Refresh()
     paint(b.label, on and C.gold or C.muted)
     b.icon:SetDesaturated(not on)
   end
+  cr.frame:SetShown(state.page == "crafts")
   lv.frame:SetShown(state.page == "leveling")
   sc.frame:SetShown(state.page == "scans")
-  left.frame:SetShown(state.page == "leveling")
-  if state.page == "leveling" then ns.RefreshLeveling() else ns.RefreshScans() end
+  left.frame:SetShown(state.page ~= "scans")
+  if state.page == "crafts" then
+    ns.RefreshCraftsPage(); ns.RefreshLeft()
+  elseif state.page == "leveling" then
+    ns.RefreshLeveling()
+  else
+    ns.RefreshScans()
+  end
 end
 
 ns.OnScan = function() if state.page == "scans" then ns.Refresh() end end
@@ -802,6 +1164,6 @@ for _, e in ipairs({ "TRAIT_CONFIG_UPDATED", "TRAIT_TREE_CHANGED", "TRAIT_NODE_C
 end
 ev:RegisterEvent("BAG_UPDATE_DELAYED")   -- bags changed: redo the shopping list's check marks
 ev:SetScript("OnEvent", function(_, event)
-  if not (F and F:IsShown() and state.page == "leveling") then return end
+  if not (F and F:IsShown() and state.page ~= "scans") then return end
   if event == "BAG_UPDATE_DELAYED" then ns.RefreshLeft() else ns.Refresh() end
 end)

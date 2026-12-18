@@ -50,7 +50,8 @@ function ns.Parts(rec)
 end
 
 function ns.ItemName(id)
-  local n = ForgeLedgerData and ForgeLedgerData.items and ForgeLedgerData.items[id]
+  local n = (ForgeLedgerData and ForgeLedgerData.items and ForgeLedgerData.items[id])
+    or (ForgeLedgerCrafts and ForgeLedgerCrafts.items and ForgeLedgerCrafts.items[id])
   if n then return n end
   local name = (C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(id)) or (GetItemInfo and GetItemInfo(id))
   return name or ("Item " .. id)
