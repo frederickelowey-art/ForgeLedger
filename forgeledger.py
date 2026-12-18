@@ -60,6 +60,11 @@ def ago(ts):
     return f"{mins // 60} h ago" if mins < 2880 else f"{mins // 1440} days ago"
 
 
+PROF_SHORT = {"Alchemy": "Alch", "Blacksmithing": "BS", "Enchanting": "Ench",
+              "Engineering": "Eng", "Leatherworking": "LW", "Tailoring": "Tail",
+              "Mining": "Mine", "Cooking": "Cook", "First Aid": "FA"}
+
+
 def req_text(rec):
     req = rec.get("required_skill")
     if req is None:
@@ -312,6 +317,7 @@ class App(tk.Tk):
         self.v_selling = tk.BooleanVar(value=False)
         self.v_quick = tk.BooleanVar(value=False)
         self.v_grind = tk.BooleanVar(value=False)
+        self.v_onelist = tk.BooleanVar(value=self.settings.get("crafts_one_list", False))
         self.v_search = tk.StringVar()
         ttk.Entry(bar, textvariable=self.v_search, width=22).pack(side="right")
         tk.Label(bar, text="🔍", bg=PANEL, fg=MUTED, font=self.f.body).pack(side="right", padx=4)
@@ -325,7 +331,8 @@ class App(tk.Tk):
                 ("Selling", ui.CHIP["selling"], self.v_selling, self.fill_crafts),
                 ("Quick sale", ui.CHIP["profit"],
                  self.v_quick, self.fill_crafts),
-                ("Grindable", ui.CHIP["grind"], self.v_grind, self.fill_crafts)):
+                ("Grindable", ui.CHIP["grind"], self.v_grind, self.fill_crafts),
+                ("One list", GOLD, self.v_onelist, self._onelist_toggled)):
             chip_row.add(ui.Chip(chip_row, text, color, var, self.f, cmd))
 
         tiles = tk.Frame(page, bg=PANEL)
@@ -339,7 +346,7 @@ class App(tk.Tk):
             tiles.columnconfigure(i, weight=1)
 
         cols = [("rank", "#", 34, "e", False), ("item", "Item", 160, "w", True),
-                ("req", "Req.", 52, "e", False), ("cost", "Craft cost", 86, "e", False),
+                ("req", "Req.", 78, "e", False), ("cost", "Craft cost", 86, "e", False),
                 ("sell", "Sells for", 86, "e", False), ("profit", "Profit", 86, "e", False),
                 ("gph", "Gold/hr", 80, "e", False), ("make", "Make", 52, "e", False),
                 ("pday", "Profit/day", 86, "e", False),
@@ -475,6 +482,11 @@ class App(tk.Tk):
         self.compute()
         self.fill_crafts()
 
+    def _onelist_toggled(self):
+        self.settings["crafts_one_list"] = self.v_onelist.get()
+        store.save_settings(self.settings)
+        self.fill_crafts()
+
     def _sort_by(self, table, key, refill):
         cur, desc = self.sort[table]
         text_cols = ("item", "source", "known", "reagents", "req", "rank", "how", "need", "from",
@@ -600,21 +612,33 @@ class App(tk.Tk):
         self.ct.set_sort(key, desc)
 
         table = []
-        for prof in profs:
-            group = [r for r in shown if r["recipe"]["profession"] == prof]
+        one = self.v_onelist.get()
+        # "One list": every chosen profession sorted together; each row then names its
+        # profession (short) in the Req. column, and its rank takes the profession's color
+        groups = ([("All professions", None, shown)] if one else
+                  [(p, ui.CHIP[p], [r for r in shown if r["recipe"]["profession"] == p])
+                   for p in profs])
+        for title, color, group in groups:
             have = sorted([r for r in group if keyf(r) is not None], key=keyf, reverse=desc)
             group = have + [r for r in group if keyf(r) is None]
-            total = sum(1 for r in self.rows if r["recipe"]["profession"] == prof)
-            table.append({"section": prof, "sub": f"{len(group)} of {total} shown",
-                          "color": ui.CHIP[prof]})
+            total = sum(1 for r in self.rows if r["recipe"]["profession"] in
+                        (profs if one else (title,)))
+            table.append({"section": title, "sub": f"{len(group)} of {total} shown",
+                          "color": color or GOLD})
             for n, r in enumerate(group, 1):
                 rec = r["recipe"]
                 qty = rec.get("qty", 1)
                 name = rec["name"] + (f"  ×{qty:g}" if qty != 1 else "")
                 req_color = TEXT if r["can_learn"] else BAD
+                req = req_text(rec)
+                rank_color = DIM
+                if one:
+                    prof = rec["profession"]
+                    req = f"{PROF_SHORT.get(prof, prof[:4])} {req}"
+                    rank_color = ui.CHIP.get(prof, DIM)
                 table.append({"iid": str(rec["item_id"]), "stripe": n % 2 == 0, "cells": [
-                    (f"{n}.", DIM), (name, self.quality_color(rec["item_id"])),
-                    (req_text(rec), req_color),
+                    (f"{n}.", rank_color), (name, self.quality_color(rec["item_id"])),
+                    (req, req_color),
                     (engine.gold_short(r["cost"]), TEXT if r["cost"] is not None else DIM),
                     (engine.gold_short(r["sell_unit"]), TEXT if r["sell_unit"] is not None else DIM),
                     (engine.gold_short(r["profit"]), money_color(r["profit"])),

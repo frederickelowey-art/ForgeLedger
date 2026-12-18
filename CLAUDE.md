@@ -83,6 +83,8 @@ that context.
   expected profit, crafting minutes and reagents. The Crafts "Gold/hr" column is the capped 1-hour
   profit (owner: an uncapped rate on items nobody buys is meaningless). Liquidity: Profit/day = profit × sold/day ×
   share; "Sells in" = 24 h / sold per day; "Quick sale" = ≤6 h and ≥60% of listings sell.
+  The Crafts "One list" chip (`crafts_one_list`, owner's ask) sorts every chosen profession as
+  one list; rows then show the profession in the Req. column and a profession-colored rank.
 - `fl/leveling.py` + `engine.level_route`: the Leveling tab, cheapest route between two skills.
   Recipes and skill-up levels from Zephras profession pages (`zephras.parse_leveling`, every row
   incl. enchants and plan rows, which link the plan item instead of the spell), cached weekly in
