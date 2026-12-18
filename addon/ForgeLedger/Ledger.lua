@@ -4,8 +4,13 @@
 --   chars[key]  = { name, faction, t, bags = { [id] = n }, bank = {...}, mail = {...}, ah = {...} }
 --   buys, sales = { "id:qty:unit copper:time:source:character", ... }  (source Auction / Vendor / ...)
 --   seen        = { [mail invoice key] = time }  (auction sales already taken from the mailbox)
---   tsm         = time TSM's history was copied in (once)
--- Bank, mail and auctions are as last seen: the game only lets an addon look while they're open.
+--   tsm         = time TSM's history was copied in (once); tsmGold = TSM's gold log, income and expenses
+--   names[id]   = item name, for the app's Ledger tab (items it has no other name for)
+--   gold[name]  = { "minute:copper", ... }  (TSM's format: gold over time, per character)
+--   income, expense = { "time|type|copper|other|character", ... }  (Money Transfer, Repair Bill, Postage)
+-- Characters are keyed by their full name: on Forever UnitName gives the name and the surname
+-- ("Hamilcar Valka"), which is also what mail needs. Bank, mail and auctions are as last seen: the
+-- game only lets an addon look while they're open.
 
 local _, ns = ...
 
@@ -20,25 +25,60 @@ local function acct()
   a.buys = a.buys or {}
   a.sales = a.sales or {}
   a.seen = a.seen or {}
+  a.gold = a.gold or {}
+  a.income = a.income or {}
+  a.expense = a.expense or {}
+  a.names = a.names or {}
   return a
 end
 
-local function charKey()
-  local realm = GetRealmName and GetRealmName() or ""
-  return (UnitName("player") or "?") .. "-" .. realm
+-- item names for the app: asked for at login, written down at logout (the game has them by then)
+local function nameItems(request)
+  local a = acct()
+  local ids = {}
+  for _, list in ipairs({ a.buys, a.sales }) do
+    for _, row in ipairs(list) do
+      local id = tonumber(row:match("^(%d+):"))
+      if id and not a.names[id] then ids[id] = true end
+    end
+  end
+  for id in pairs(ids) do
+    local name = C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(id)
+    if name then
+      a.names[id] = name
+    elseif request and C_Item and C_Item.RequestLoadItemDataByID then
+      pcall(C_Item.RequestLoadItemDataByID, id)
+    end
+  end
+end
+ns.acct = acct
+
+-- "Hamilcar Valka": the name and, on Forever, the surname (as TSM and the mail want it)
+function ns.FullName()
+  local name, surname = UnitName("player")
+  if surname and surname ~= "" then
+    local sep = Constants and Constants.CharacterNameSeparatorConsts
+      and Constants.CharacterNameSeparatorConsts.CHARACTERNAME_SURNAME_SEPARATOR or " "
+    return name .. sep .. surname
+  end
+  return name or "?"
 end
 
 local function me()
   local a = acct()
-  local key = charKey()
+  local key = ns.FullName()
   local c = a.chars[key]
   if not c then
-    c = { bags = {}, bank = {}, mail = {}, ah = {} }
+    -- 1.23.0 keyed characters as "name-realm" without the surname
+    local old = (UnitName("player") or "?") .. "-" .. (GetRealmName and GetRealmName() or "")
+    c = a.chars[old] or { bags = {}, bank = {}, mail = {}, ah = {} }
+    a.chars[old] = nil
     a.chars[key] = c
   end
-  c.name, c.faction, c.t = UnitName("player"), UnitFactionGroup("player"), time()
+  c.name, c.faction, c.t = key, UnitFactionGroup("player"), time()
   return c
 end
+ns.Me = me
 
 -- ------------------------------------------------------------------ history
 local version = 0      -- bumped on every new record; the tooltip's index follows it
@@ -46,7 +86,7 @@ local version = 0      -- bumped on every new record; the tooltip's index follow
 local function add(list, id, qty, unit, when, source, who)
   if not (id and qty and qty > 0 and unit and unit >= 0) then return end
   local src = (tostring(source or ""):gsub("[:\n]", ""))
-  local name = (tostring(who or UnitName("player") or ""):gsub("[:\n]", ""))
+  local name = (tostring(who or ns.FullName()):gsub("[:\n]", ""))
   list[#list + 1] = string.format("%d:%d:%d:%d:%s:%s", id, qty, math.floor(unit + 0.5), when or time(), src, name)
   while #list > MAX_ROWS do table.remove(list, 1) end
   version = version + 1
@@ -91,32 +131,25 @@ function ns.Characters()
 end
 
 -- ------------------------------------------------------------------ inventory
--- which container ids are bags and which the bank (Enum.BagIndex where the game has it)
+-- which container ids are bags and which the bank. As TSM does on Forever: the backpack, the bags
+-- and the reagent bag, then the character bank's tabs right after them.
 local BAGS, BANK
 local function containers()
   if BAGS then return BAGS, BANK end
   BAGS, BANK = {}, {}
-  if Enum and Enum.BagIndex then
-    for name, idx in pairs(Enum.BagIndex) do
-      if type(idx) == "number" then
-        if name == "Backpack" or name:match("^Bag_%d") or name == "ReagentBag" then
-          BAGS[#BAGS + 1] = idx
-        elseif name:find("Bank") and not name:find("Account") then
-          BANK[#BANK + 1] = idx
-        end
-      end
-    end
-  end
-  if #BAGS == 0 then
-    for i = 0, NUM_BAG_SLOTS or 4 do BAGS[#BAGS + 1] = i end
-  end
-  if #BANK == 0 then
+  local inv = Constants and Constants.InventoryConstants
+  local last = (NUM_BAG_SLOTS or 4) + (inv and inv.NumReagentBagSlots or 0)
+  for i = 0, last do BAGS[#BAGS + 1] = i end
+  local tabs = inv and inv.NumCharacterBankSlots
+  if tabs then
+    for i = last + 1, last + tabs do BANK[#BANK + 1] = i end
+  else
     BANK[1] = BANK_CONTAINER or -1
-    local first = (NUM_BAG_SLOTS or 4) + 1
-    for i = first, first + (NUM_BANKBAGSLOTS or 6) - 1 do BANK[#BANK + 1] = i end
+    for i = last + 1, last + (NUM_BANKBAGSLOTS or 6) do BANK[#BANK + 1] = i end
   end
   return BAGS, BANK
 end
+ns.Containers = containers
 
 local function count(list)
   local out = {}
@@ -154,6 +187,26 @@ local function scanBank()
   me().bank = count(bank)
 end
 
+-- an auction sold: the invoice names the item, the count and the price. Each is taken once; its
+-- key is the time it was sent (worked out from the days it has left). Called for every mail when
+-- the inbox is read, and for each one just before Open all takes it.
+function ns.TakeInvoice(i)
+  local a, now = acct(), time()
+  local ok, kind, itemName, _, bid, _, _, _, _, _, _, n = pcall(GetInboxInvoiceInfo, i)
+  if not (ok and kind == "seller" and itemName and bid and bid > 0) then return end
+  local daysLeft = select(7, GetInboxHeaderInfo(i)) or 30
+  local sent = now - math.floor((30 - daysLeft) * 86400)
+  local hour = math.floor(sent / 3600)
+  local key = itemName .. "|" .. (n or 1) .. "|" .. bid .. "|"
+  if a.seen[key .. hour] or a.seen[key .. (hour - 1)] or a.seen[key .. (hour + 1)] then return end
+  local id = C_Item and C_Item.GetItemInfoInstant and C_Item.GetItemInfoInstant(itemName)
+  if not id and GetItemInfoInstant then id = GetItemInfoInstant(itemName) end
+  if id then
+    a.seen[key .. hour] = now
+    ns.RecordSale(id, n or 1, bid / math.max(1, n or 1), "Auction", sent)
+  end
+end
+
 local function scanMail()
   if not GetInboxNumItems then return end
   local mail = {}
@@ -164,23 +217,7 @@ local function scanMail()
       local ok, _, itemID, _, n = pcall(GetInboxItem, i, j)
       if ok and itemID then mail[itemID] = (mail[itemID] or 0) + (n or 1) end
     end
-    -- an auction sold: the invoice names the item, the count and the price. Each is taken once;
-    -- its key is the time it was sent (worked out from the days it has left).
-    local ok, kind, itemName, _, bid, _, _, _, _, _, _, n = pcall(GetInboxInvoiceInfo, i)
-    if ok and kind == "seller" and itemName and bid and bid > 0 then
-      local daysLeft = select(7, GetInboxHeaderInfo(i)) or 30
-      local sent = now - math.floor((30 - daysLeft) * 86400)
-      local hour = math.floor(sent / 3600)
-      local key = itemName .. "|" .. (n or 1) .. "|" .. bid .. "|"
-      if not (a.seen[key .. hour] or a.seen[key .. (hour - 1)] or a.seen[key .. (hour + 1)]) then
-        local id = C_Item and C_Item.GetItemInfoInstant and C_Item.GetItemInfoInstant(itemName)
-        if not id and GetItemInfoInstant then id = GetItemInfoInstant(itemName) end
-        if id then
-          a.seen[key .. hour] = now
-          ns.RecordSale(id, n or 1, bid / math.max(1, n or 1), "Auction", sent)
-        end
-      end
-    end
+    ns.TakeInvoice(i)
   end
   for k, t in pairs(a.seen) do
     if now - t > SEEN_DAYS * 86400 then a.seen[k] = nil end
@@ -200,6 +237,61 @@ local function scanAuctions()
     end
   end
   me().ah = ah
+end
+
+-- ------------------------------------------------------------------ money
+local GOLD_POINTS = 5000        -- per character
+
+-- a point in the character's gold log ("minute:copper", as TSM keeps it): at login, logout and
+-- every change, at most one point per 5 minutes unless the gold moved by 10% or more
+local function logGold(force)
+  local copper = GetMoney and GetMoney()
+  if not copper then return end
+  local a = acct()
+  local name = ns.FullName()
+  local log = a.gold[name]
+  if not log then log = {}; a.gold[name] = log end
+  local minute = math.floor(time() / 60)
+  local last = log[#log]
+  local lm, lc = 0, -1
+  if last then
+    local m, c = last:match("^(%d+):(%d+)$")
+    lm, lc = tonumber(m) or 0, tonumber(c) or -1
+  end
+  if lc == copper then return end
+  local moved = lc <= 0 or math.abs(copper - lc) >= 0.1 * lc
+  if not force and not moved and minute - lm < 5 then
+    log[#log] = minute .. ":" .. copper     -- replace the recent point
+    return
+  end
+  log[#log + 1] = minute .. ":" .. copper
+  while #log > GOLD_POINTS do table.remove(log, 1) end
+end
+
+-- income / expense: "time|type|copper|other|character"
+function ns.RecordMoney(kind, what, copper, other, when)
+  if not (copper and copper > 0) then return end
+  local list = acct()[kind]
+  if not list then return end
+  list[#list + 1] = string.format("%d|%s|%d|%s|%s", when or time(), what, copper, (other or ""):gsub("|", ""),
+    ns.FullName())
+  while #list > MAX_ROWS do table.remove(list, 1) end
+end
+
+if hooksecurefunc then
+  -- repairs: the bill, read just before paying it
+  pcall(hooksecurefunc, "RepairAllItems", function(guild)
+    if guild then return end
+    local cost = GetRepairAllCost and GetRepairAllCost()
+    if cost and cost > 0 then ns.RecordMoney("expense", "Repair Bill", cost, "Merchant") end
+  end)
+  -- postage and gold sent to other characters
+  pcall(hooksecurefunc, "SendMail", function(recipient)
+    local postage = GetSendMailPrice and GetSendMailPrice()
+    if postage and postage > 0 then ns.RecordMoney("expense", "Postage", postage, recipient) end
+    local money = GetSendMailMoney and GetSendMailMoney()
+    if money and money > 0 then ns.RecordMoney("expense", "Money Transfer", money, recipient) end
+  end)
 end
 
 -- vendor purchases: the item, how many, and the price per item
@@ -259,18 +351,85 @@ local function importTSM()
   end
 end
 
+-- TSM's gold log per character ("s@Name Surname - Faction - Ruleset@internalData@goldLog" =
+-- "minute,copper" lines) and its income / expense ("type,amount,otherPlayer,player,time"), once
+local function importTSMMoney()
+  local a = acct()
+  if a.tsmGold or type(TradeSkillMasterDB) ~= "table" then return end
+  local points, rows = 0, 0
+  for key, text in pairs(TradeSkillMasterDB) do
+    if type(key) == "string" and type(text) == "string" then
+      local who = key:match("^s@(.-) %- [^@]+@internalData@goldLog$")
+      local kind = key:match("@internalData@csvIncome$") and "income" or key:match("@internalData@csvExpense$") and "expense"
+      if who then
+        local old = a.gold[who] or {}
+        local merged, seen = {}, {}
+        for line in text:gmatch("[^\n]+") do
+          local m, c = line:match("^(%d+),(%d+)$")
+          if m and not seen[m] then seen[m] = true; merged[#merged + 1] = m .. ":" .. c; points = points + 1 end
+        end
+        for _, v in ipairs(old) do
+          local m = v:match("^(%d+):")
+          if m and not seen[m] then seen[m] = true; merged[#merged + 1] = v end
+        end
+        table.sort(merged, function(x, y) return tonumber(x:match("^(%d+)")) < tonumber(y:match("^(%d+)")) end)
+        while #merged > GOLD_POINTS do table.remove(merged, 1) end
+        a.gold[who] = merged
+      elseif kind then
+        for line in text:gmatch("[^\n]+") do
+          local what, amount, other, player, t = line:match("^([^,]*),([^,]*),([^,]*),([^,]*),([^,]*)$")
+          amount, t = tonumber(amount), tonumber(t)
+          if amount and t then
+            local list = a[kind]
+            list[#list + 1] = string.format("%d|%s|%d|%s|%s", t, what:gsub("|", ""), amount, other:gsub("|", ""),
+              player:gsub("|", ""))
+            rows = rows + 1
+          end
+        end
+      end
+    end
+  end
+  for _, kind in ipairs({ "income", "expense" }) do
+    table.sort(a[kind], function(x, y) return (tonumber(x:match("^(%d+)")) or 0) < (tonumber(y:match("^(%d+)")) or 0) end)
+  end
+  a.tsmGold = time()
+  if ns.say and (points > 0 or rows > 0) then
+    ns.say(string.format("copied TSM's gold history (%d points) and %d income and expense records.", points, rows))
+  end
+end
+
+-- the character's professions and skill, for sending reagents to the alt who crafts with them
+local function scanProfessions()
+  if not ns.MyProfessions then return end
+  local out = {}
+  for line, p in pairs(ns.MyProfessions()) do out[line] = p.skill end
+  me().profs = out
+end
+
 -- ------------------------------------------------------------------ events
 local f = CreateFrame("Frame")
 for _, e in ipairs({ "PLAYER_LOGIN", "PLAYER_ENTERING_WORLD", "BAG_UPDATE_DELAYED", "BANKFRAME_OPENED",
                      "BANKFRAME_CLOSED", "PLAYERBANKSLOTS_CHANGED", "MAIL_INBOX_UPDATE", "MERCHANT_SHOW",
-                     "MERCHANT_CLOSED", "AUCTION_HOUSE_SHOW", "OWNED_AUCTIONS_UPDATED" }) do
+                     "MERCHANT_CLOSED", "AUCTION_HOUSE_SHOW", "OWNED_AUCTIONS_UPDATED", "PLAYER_MONEY",
+                     "PLAYER_LOGOUT", "SKILL_LINES_CHANGED" }) do
   pcall(f.RegisterEvent, f, e)
 end
 f:SetScript("OnEvent", function(_, event)
   local ok, err = pcall(function()
     if event == "PLAYER_LOGIN" then
       -- after every addon has loaded, so TSM's saved data is there
-      C_Timer.After(5, function() pcall(importTSM) end)
+      C_Timer.After(5, function()
+        pcall(importTSM); pcall(importTSMMoney); pcall(logGold, true)
+        pcall(nameItems, true)
+      end)
+      C_Timer.After(8, function() pcall(scanProfessions) end)
+    elseif event == "PLAYER_MONEY" then
+      logGold(false)
+    elseif event == "PLAYER_LOGOUT" then
+      logGold(true)
+      pcall(nameItems, false)
+    elseif event == "SKILL_LINES_CHANGED" then
+      scanProfessions()
     elseif event == "PLAYER_ENTERING_WORLD" or event == "BAG_UPDATE_DELAYED" then
       scanBags()
       if bankOpen then scanBank() end

@@ -168,9 +168,9 @@ local function inBags(id)
   return 0
 end
 
--- in the bags plus bought on the auction house and still in the mail
+-- in the bags, bought on the auction house and still in the mail, and in the bank (as last seen)
 local function owned(id)
-  return inBags(id) + (ns.InMail and ns.InMail(id) or 0)
+  return inBags(id) + (ns.InMail and ns.InMail(id) or 0) + (ns.BankCount and ns.BankCount(id) or 0)
 end
 
 -- search the auction house for an item, as typing its name in the Buy tab's search bar would
@@ -216,6 +216,20 @@ local function buildLeft(parent)
     GameTooltip:Show()
   end)
   left.spare:HookScript("OnLeave", function() GameTooltip:Hide() end)
+  -- Crafts page: queue the chosen craft (or every craft that sells this session)
+  left.action = flatButton(p, "", 72, 18, function()
+    if left.onAction then left.onAction() end
+  end, true)
+  left.action:SetPoint("TOPRIGHT", -12, -62)
+  left.action:SetScript("OnEnter", function(self)
+    self:SetBackdropColor(hex(C.hover))
+    if not self.tip then return end
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:AddLine(self.label:GetText(), 1, 0.82, 0)
+    GameTooltip:AddLine(self.tip, 0.8, 0.8, 0.8, true)
+    GameTooltip:Show()
+  end)
+  left.action:HookScript("OnLeave", function() GameTooltip:Hide() end)
   left.sub = text(p, "GameFontHighlightSmall", C.muted)
   left.sub:SetPoint("TOPLEFT", left.title, "BOTTOMLEFT", 0, -4)
   left.sub:SetWidth(LEFT_W - 28)
@@ -247,10 +261,14 @@ local function buildLeft(parent)
       itemTooltip(self, self.id)
       if self.id and GameTooltip:IsOwned(self) then
         GameTooltip:AddLine(" ")
-        GameTooltip:AddLine(string.format("Have %d of %d", (self.bags or 0) + (self.mail or 0), self.need or 0), 1, 0.82, 0)
+        GameTooltip:AddLine(string.format("Have %d of %d", (self.bags or 0) + (self.mail or 0) + (self.bank or 0),
+          self.need or 0), 1, 0.82, 0)
         GameTooltip:AddLine(string.format("In your bags: %d", self.bags or 0), 0.8, 0.8, 0.8)
         if (self.mail or 0) > 0 then
           GameTooltip:AddLine(string.format("Bought, in the mail: %d", self.mail), 0.8, 0.8, 0.8)
+        end
+        if (self.bank or 0) > 0 then
+          GameTooltip:AddLine(string.format("In the bank: %d (the bank helper takes them out)", self.bank), 0.8, 0.8, 0.8)
         end
         GameTooltip:AddLine("Click to search the auction house for it.", 0.6, 0.6, 0.6)
         GameTooltip:Show()
@@ -279,6 +297,10 @@ local function craftsLeft()
   local rec = state.csel
   if rec then
     local n = (rec.mk or 0) > 0 and rec.mk or 1
+    left.action.label:SetText("Queue " .. n)
+    left.action.tip = "Adds " .. n .. " " .. rec.n .. " to the crafting queue (Queue page). Craft them from the "
+      .. "button beside the profession window."
+    left.onAction = function() ns.QueueAdd(rec.i, n); if ns.say then ns.say("queued " .. n .. " " .. rec.n .. ".") end end
     title = rec.n
     sub = string.format("Profit %s a craft · %s", smoney(rec.pr),
       (rec.mk or 0) > 0 and ("make " .. rec.mk .. " this session") or "none sell in the trade window")
@@ -311,6 +333,15 @@ local function craftsLeft()
     table.sort(list, function(a, b) return a.qty * a.unit > b.qty * b.unit end)
     sub = #list > 0 and ("What sells this session, the crafts shown · " .. ns.Money(total))
       or "Nothing shown sells this session."
+    left.action.label:SetText("Queue all")
+    left.action.tip = "Adds every craft shown that's profitable and sells this session (Make) to the crafting queue."
+    left.onAction = function()
+      local n = 0
+      for _, r in ipairs(cr.list or {}) do
+        if (r.mk or 0) > 0 and (r.pr or 0) > 0 then ns.QueueAdd(r.i, r.mk); n = n + 1 end
+      end
+      if ns.say then ns.say("queued " .. n .. " crafts.") end
+    end
     foot = "Make = what sells in the trade window, as on the app's Plan page."
   end
   return list, title, sub, foot
@@ -323,11 +354,15 @@ function ns.RefreshLeft()
   if state.page == "crafts" then
     list, title, sub, cfoot = craftsLeft()
   end
-  left.spare:SetShown(state.page ~= "crafts" and route ~= nil)
+  left.spare:SetShown(state.page == "leveling" and route ~= nil)
+  left.action:SetShown(state.page == "crafts" or state.page == "queue")
+  if state.page == "queue" then
+    list, title, sub, cfoot = ns.QueueLeft()
+  end
   local spare = ns.Spare()
   left.spare.label:SetText(spare > 0 and string.format("Spare: %d%%", spare) or "Spare: none")
-  if state.page == "crafts" then
-    -- the Crafts page's list, from craftsLeft above
+  if state.page == "crafts" or state.page == "queue" then
+    -- the Crafts or Queue page's list, from above
   elseif route then
     local st = state.sel and route.steps[state.sel]
     if st then
@@ -357,7 +392,8 @@ function ns.RefreshLeft()
       r.id = s.id
       local need = math.ceil(s.qty - 1e-6)   -- expected crafts can be fractional; buy whole items
       r.bags, r.mail = inBags(s.id), (ns.InMail and ns.InMail(s.id) or 0)
-      local have = r.bags + r.mail
+      r.bank = ns.BankCount and ns.BankCount(s.id) or 0
+      local have = r.bags + r.mail + r.bank
       r.need = need
       r.check:SetShown(have >= need)
       if have >= need then
@@ -369,7 +405,8 @@ function ns.RefreshLeft()
       end
       r.name:SetText(ns.ItemName(s.id))
       r.name:SetTextColor(itemColor(s.id))
-      r.src:SetText(s.src == "vendor" and "Vend" or s.src == "craft" and "Make" or s.src == "none" and "-" or "AH")
+      r.src:SetText(have < need and r.bank > 0 and (r.bags + r.mail) < need and "Bank"
+        or s.src == "vendor" and "Vend" or s.src == "craft" and "Make" or s.src == "none" and "-" or "AH")
       r.cost:SetText((s.unit or 0) > 0 and ns.Money(s.qty * s.unit) or "no price")
       r.bg:SetShown((i + state.shopOffset) % 2 == 0)
       r:Show()
@@ -1115,6 +1152,169 @@ function ns.RefreshCraftsPage()
     .. "Prices and sales: ForgeLedger app")
 end
 
+-- ---------------------------------------------------------------- queue page
+-- TSM's crafting queue: what to craft, how many the bags can make now, and the profit. Crafting is
+-- done from the helper beside the profession window (Craft next); every craft takes one off.
+local qu = {}
+local QCOLS = { { "Item", 190, "LEFT" }, { "Profession", 96, "LEFT" }, { "Queued", 50, "RIGHT" },
+                { "Can make", 60, "RIGHT" }, { "Profit each", 70, "RIGHT" }, { "Profit", 70, "RIGHT" },
+                { "Cost", 70, "RIGHT" } }
+state.qoffset = 0
+
+local function queueCells(row)
+  row.cells = {}
+  local x = 8
+  for i, col in ipairs(QCOLS) do
+    local fs = text(row, "GameFontHighlightSmall", C.text)
+    fs:SetPoint("LEFT", x, 0); fs:SetWidth(col[2]); fs:SetJustifyH(col[3])
+    row.cells[i] = fs
+    x = x + col[2] + 6
+  end
+end
+
+-- the left panel on the Queue page: the queue's reagents (or the chosen row's)
+function ns.QueueLeft()
+  local list, total = {}, 0
+  local rows = ns.QueueRows()
+  local sel = state.qsel and ns.Queue()[state.qsel] and state.qsel or nil
+  local byId = {}
+  for _, q in ipairs(rows) do
+    if q.row and (not sel or q.id == sel) then
+      for _, part in ipairs(ns.Parts(q.row)) do
+        local e = byId[part.id]
+        if not e then
+          e = { id = part.id, qty = 0, unit = part.unit, src = part.src }
+          byId[part.id] = e
+          list[#list + 1] = e
+        end
+        e.qty = e.qty + part.n * q.n
+        total = total + part.n * q.n * part.unit
+      end
+    end
+  end
+  table.sort(list, function(a, b) return a.qty * a.unit > b.qty * b.unit end)
+  local title = sel and ns.ItemName(sel) or "Queue shopping list"
+  left.action.label:SetText("Clear")
+  left.action.tip = sel and "Takes this craft off the queue." or "Empties the crafting queue."
+  left.onAction = function()
+    if sel then ns.QueueSet(sel, nil); state.qsel = nil else ns.QueueClear() end
+  end
+  return list, title, #list > 0 and ("Everything for the queue · " .. ns.Money(total)) or "The queue is empty.",
+    "Have = bags, the mail and the bank. Click a reagent to search the auction house."
+end
+
+local function buildQueue(parent)
+  local p = CreateFrame("Frame", nil, parent)
+  p:SetAllPoints()
+  qu.frame = p
+  local title = text(p, "GameFontHighlightLarge", C.title, 17)
+  title:SetPoint("TOPLEFT", 16, -14)
+  title:SetText("Crafting queue")
+  qu.note = text(p, "GameFontHighlightSmall", C.muted)
+  qu.note:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -6)
+  qu.note:SetPoint("RIGHT", -16, 0)
+  qu.note:SetWordWrap(true); qu.note:SetHeight(40); qu.note:SetJustifyV("TOP")
+  qu.note:SetText("Add crafts on the Crafts page (Queue on the left panel). Open the profession window and press "
+    .. "Craft next on the ForgeLedger helper beside it; each craft comes off the queue. At the bank, mailbox or a "
+    .. "vendor the helper takes out, buys or sends what the queue still needs. Right-click a row for one less, "
+    .. "shift-right-click to remove it.")
+
+  qu.tiles = {}
+  local tw = (CENTER_W - 32 - 3 * 8) / 4
+  for i, cap in ipairs({ "Crafts queued", "Can make now", "Expected profit", "Reagents still to get" }) do
+    local t = tile(p, cap)
+    t:SetWidth(tw)
+    t.caption:SetWidth(tw - 24)
+    t:SetPoint("TOPLEFT", 16 + (i - 1) * (tw + 8), -80)
+    qu.tiles[i] = t
+  end
+
+  local head = CreateFrame("Frame", nil, p)
+  head:SetHeight(20)
+  head:SetPoint("TOPLEFT", 8, -154); head:SetPoint("RIGHT", -8, 0)
+  queueCells(head)
+  for i, col in ipairs(QCOLS) do head.cells[i]:SetText(col[1]); paint(head.cells[i], C.muted) end
+  local line = tex(head, C.border, "ARTWORK")
+  line:SetPoint("BOTTOMLEFT"); line:SetPoint("BOTTOMRIGHT"); line:SetHeight(1)
+
+  qu.rows = {}
+  for i = 1, ROWS + 3 do
+    local r = CreateFrame("Button", nil, p)
+    r:SetHeight(ROW_H)
+    r:SetPoint("TOPLEFT", 8, -176 - (i - 1) * ROW_H)
+    r:SetPoint("RIGHT", -8, 0)
+    r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    r.bg = tex(r, C.stripe); r.bg:SetAllPoints()
+    queueCells(r)
+    r:SetScript("OnClick", function(self, button)
+      if not self.id then return end
+      if button == "RightButton" then
+        if IsShiftKeyDown() then ns.QueueSet(self.id, nil) else ns.QueueAdd(self.id, -1) end
+      else
+        state.qsel = state.qsel ~= self.id and self.id or nil
+        state.shopOffset = 0
+        ns.Refresh()
+      end
+    end)
+    r:SetScript("OnEnter", function(self)
+      if self.id then self.bg:SetColorTexture(hex(C.hover)); self.bg:Show(); itemTooltip(self, self.id) end
+    end)
+    r:SetScript("OnLeave", function() GameTooltip:Hide(); ns.RefreshQueue() end)
+    qu.rows[i] = r
+  end
+  p:EnableMouseWheel(true)
+  p:SetScript("OnMouseWheel", function(_, d)
+    state.qoffset = math.max(0, state.qoffset - d * 3)
+    ns.RefreshQueue()
+  end)
+  qu.foot = text(p, "GameFontHighlightSmall", C.dim)
+  qu.foot:SetPoint("BOTTOMRIGHT", -14, 10)
+  qu.foot:SetJustifyH("RIGHT")
+  qu.foot:SetText("Crafting: the helper beside the profession window · Prices: ForgeLedger app")
+  return p
+end
+
+function ns.RefreshQueue()
+  if not qu.rows then return end
+  local rows = ns.QueueRows()
+  local total, can, profit = 0, 0, 0
+  for _, q in ipairs(rows) do
+    total = total + q.n
+    can = can + math.min(q.n, q.canMake or 0)
+    profit = profit + (q.row and q.row.pr or 0) * q.n
+  end
+  local short, kinds = 0, 0
+  for id, e in pairs(ns.Needs(true)) do
+    local miss = math.ceil(e.need - 1e-6) - owned(id)
+    if miss > 0 then short = short + miss * (e.unit or 0); kinds = kinds + 1 end
+  end
+  qu.tiles[1]:Set(tostring(total), C.text, #rows .. " kinds of craft")
+  qu.tiles[2]:Set(tostring(can), can > 0 and C.good or C.text, "with what's in your bags")
+  qu.tiles[3]:Set(smoney(profit), profit > 0 and C.good or C.text, "after the AH cut and lost deposits")
+  qu.tiles[4]:Set(ns.Money(short), kinds > 0 and C.goldSoft or C.good,
+    kinds > 0 and (kinds .. " kinds missing") or "you have everything")
+  state.qoffset = math.max(0, math.min(state.qoffset, #rows - #qu.rows))
+  for i, r in ipairs(qu.rows) do
+    local q = rows[i + state.qoffset]
+    r.id = q and q.id
+    if not q then
+      r:Hide()
+    else
+      r:Show()
+      local c, row = r.cells, q.row
+      c[1]:SetText(row and row.n or ns.ItemName(q.id)); c[1]:SetTextColor(itemColor(q.id))
+      c[2]:SetText(row and NAMES[row.L] or "-"); paint(c[2], C.muted)
+      c[3]:SetText(tostring(q.n)); paint(c[3], C.text)
+      c[4]:SetText(tostring(math.min(q.n, q.canMake or 0))); paint(c[4], (q.canMake or 0) >= q.n and C.good or C.goldSoft)
+      c[5]:SetText(row and smoney(row.pr) or "-"); paint(c[5], row and (row.pr or 0) > 0 and C.good or C.bad)
+      c[6]:SetText(row and smoney((row.pr or 0) * q.n) or "-"); paint(c[6], row and (row.pr or 0) > 0 and C.good or C.bad)
+      c[7]:SetText(row and ns.Money((row.c or 0) * q.n) or "-"); paint(c[7], C.text)
+      r.bg:SetColorTexture(hex(state.qsel == q.id and C.sel or C.stripe))
+      r.bg:SetShown(state.qsel == q.id or i % 2 == 0)
+    end
+  end
+end
+
 -- ---------------------------------------------------------------- window
 local nav = {}
 
@@ -1185,13 +1385,15 @@ local function build()
   navP:SetPoint("TOPRIGHT"); navP:SetPoint("BOTTOMRIGHT"); navP:SetWidth(NAV_W)
   navButton(navP, "crafts", "Crafts", "Interface\\Icons\\INV_Hammer_20", -8)
   navButton(navP, "leveling", "Leveling", "Interface\\Icons\\INV_Misc_Book_09", -76)
-  navButton(navP, "scans", "Scans", "Interface\\Icons\\INV_Misc_Coin_02", -144)
+  navButton(navP, "queue", "Queue", "Interface\\Icons\\INV_Misc_Note_01", -144)
+  navButton(navP, "scans", "Scans", "Interface\\Icons\\INV_Misc_Coin_02", -212)
   local center = panel(body)
   center:SetPoint("TOPLEFT", l, "TOPRIGHT", PAD, 0)
   center:SetPoint("BOTTOMRIGHT", navP, "BOTTOMLEFT", -PAD, 0)
   buildCrafts(center)
   buildLeveling(center)
   buildScans(center)
+  buildQueue(center)
   F:SetScript("OnShow", function() ns.Refresh() end)
 end
 
@@ -1208,11 +1410,14 @@ function ns.Refresh()
   cr.frame:SetShown(state.page == "crafts")
   lv.frame:SetShown(state.page == "leveling")
   sc.frame:SetShown(state.page == "scans")
+  qu.frame:SetShown(state.page == "queue")
   left.frame:SetShown(state.page ~= "scans")
   if state.page == "crafts" then
     ns.RefreshCraftsPage(); ns.RefreshLeft()
   elseif state.page == "leveling" then
     ns.RefreshLeveling()
+  elseif state.page == "queue" then
+    ns.RefreshQueue(); ns.RefreshLeft()
   else
     ns.RefreshScans()
   end
@@ -1247,5 +1452,10 @@ end
 ev:RegisterEvent("BAG_UPDATE_DELAYED")   -- bags changed: redo the shopping list's check marks
 ev:SetScript("OnEvent", function(_, event)
   if not (F and F:IsShown() and state.page ~= "scans") then return end
-  if event == "BAG_UPDATE_DELAYED" then ns.RefreshLeft() else ns.Refresh() end
+  if event == "BAG_UPDATE_DELAYED" then
+    if state.page == "queue" then ns.RefreshQueue() end
+    ns.RefreshLeft()
+  else
+    ns.Refresh()
+  end
 end)

@@ -924,6 +924,8 @@ class AddonTests(unittest.TestCase):
         self.assertNotIn("ForgeLedgerDB", left)
         self.assertEqual(left["ForgeLedgerAccount"]["buys"], ["2842:29:694:1797600000:Auction:Orc"])
         self.assertEqual(left["ForgeLedgerAccount"]["chars"]["Orc-91"]["bags"], {2842: 29})
+        from fl import ledger as ledger_mod
+        self.assertEqual(ledger_mod.load()["buys"], ["2842:29:694:1797600000:Auction:Orc"])
         # the rewritten file isn't read again every poll; once the game writes it, it is
         time.sleep(0.01)
         self.assertEqual(self.addon.pending({}), [])
@@ -989,6 +991,45 @@ class AddonCraftsTests(unittest.TestCase):
         self.assertEqual(b["p"], "2840:2:900:craft")
         self.assertEqual(got["items"], {2835: "Rough Stone", 3470: "Grinding Stone",
                                         2840: "Copper Bar"})
+
+
+class LedgerTests(unittest.TestCase):
+    def test_summary(self):
+        from fl import ledger
+        now = 1_800_000_000
+        day = 86400
+        acc = {
+            "sales": ["2842:10:700:%d:Auction:Hamilcar Valka" % (now - day),
+                      "2842:5:600:%d:Auction:Hamilcar Valka" % (now - 40 * day),
+                      "4585:3:583:%d:Vendor:Orc Strange" % (now - 2 * day)],
+            "buys": ["2842:20:500:%d:Auction:Hamilcar Valka" % (now - 3 * day)],
+            "income": ["%d|Money Transfer|150000|Orc Strange|Hamilcar Valka" % (now - day)],
+            "expense": ["%d|Repair Bill|901|Merchant|Hamilcar Valka" % (now - day),
+                        "%d|Postage|30|Orc Strange|Hamilcar Valka" % (now - day)],
+            "gold": {"Hamilcar Valka": ["%d:%d" % ((now - 50 * day) // 60, 100000),
+                                        "%d:%d" % ((now - 10 * day) // 60, 300000)],
+                     "Orc Strange": ["%d:%d" % ((now - 5 * day) // 60, 50000)]},
+            "chars": {"Hamilcar Valka": {"name": "Hamilcar Valka", "bags": {2842: 4}}},
+            "names": {2842: "Silver Bar"},
+        }
+        data = ledger.normalize(acc)
+        self.assertEqual(data["names"], {"2842": "Silver Bar"})
+        self.assertEqual(data["chars"]["Hamilcar Valka"]["bags"], {"2842": 4})
+        sm = ledger.summary(data, 30, now=now)
+        self.assertEqual(sm["sales"], 10 * 700 + 3 * 583)        # the 40-day-old sale is out
+        self.assertEqual((sm["auction_sales"], sm["vendor_sales"]), (7000, 1749))
+        self.assertEqual(sm["purchases"], 20 * 500)
+        self.assertEqual((sm["income"], sm["expense"]), (150000, 931))
+        self.assertEqual(sm["expense_by"], {"Repair Bill": 901, "Postage": 30})
+        bar = sm["items"][2842]
+        self.assertEqual((bar["sold"], bar["avg_sale"], bar["avg_buy"]), (10, 700, 500))
+        self.assertEqual(bar["resale"], 10 * 700 - 10 * 500)
+        # gold: Hamilcar 300000 + Orc 50000 now; 30 days ago only Hamilcar's 100000
+        self.assertEqual(sm["gold_now"], 350000)
+        self.assertEqual(sm["gold_change"], 250000)
+        self.assertEqual([v for _, v in ledger.gold_series(data["gold"])], [100000, 300000, 350000])
+        everything = ledger.summary(data, None, now=now)
+        self.assertEqual(everything["items"][2842]["sold"], 15)
 
 
 class AddonPricesTests(unittest.TestCase):

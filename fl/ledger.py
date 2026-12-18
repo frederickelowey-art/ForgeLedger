@@ -1,0 +1,174 @@
+"""The Ledger tab: gold over time, sales, purchases, income and expenses, from what the addon keeps in
+ForgeLedgerAccount (Ledger.lua). collect() copies it to ledger.json in the app's data folder; this
+module reads it into totals.
+
+Record formats (as Ledger.lua writes them):
+    buys / sales:     "id:qty:unit copper:time:source:character"
+    income / expense: "time|type|copper|other|character"
+    gold[name]:       "minute:copper" (TSM's gold log format)
+"""
+
+from __future__ import annotations
+
+import time
+
+from . import store
+
+FILE = "ledger.json"
+DAY = 86400
+
+
+def normalize(account: dict) -> dict:
+    """ForgeLedgerAccount as parse_saved reads it -> plain lists and dicts for ledger.json."""
+    def rows(key):
+        v = account.get(key) or []
+        return [x for x in (v.values() if isinstance(v, dict) else v) if isinstance(x, str)]
+
+    gold = {}
+    for name, log in (account.get("gold") or {}).items():
+        gold[str(name)] = rows_of(log)
+    chars = {}
+    for key, c in (account.get("chars") or {}).items():
+        if not isinstance(c, dict):
+            continue
+        chars[str(key)] = {
+            "name": c.get("name") or str(key), "faction": c.get("faction"), "t": c.get("t"),
+            **{k: {str(i): int(n) for i, n in (c.get(k) or {}).items()}
+               for k in ("bags", "bank", "mail", "ah")},
+            "profs": {str(l): int(s) for l, s in (c.get("profs") or {}).items()},
+        }
+    names = {str(i): n for i, n in (account.get("names") or {}).items() if isinstance(n, str)}
+    return {"buys": rows("buys"), "sales": rows("sales"), "income": rows("income"),
+            "expense": rows("expense"), "gold": gold, "chars": chars, "names": names,
+            "saved": time.time()}
+
+
+def rows_of(v) -> list[str]:
+    return [x for x in (v.values() if isinstance(v, dict) else (v or [])) if isinstance(x, str)]
+
+
+def save(account: dict) -> None:
+    store._save(FILE, normalize(account))
+
+
+def load() -> dict | None:
+    return store._load(FILE, None)
+
+
+def trades(rows: list[str]) -> list[dict]:
+    """"id:qty:unit:time:source:character" -> [{"id", "qty", "unit", "t", "src", "who"}]"""
+    out = []
+    for r in rows:
+        p = r.split(":", 5)
+        if len(p) < 4:
+            continue
+        try:
+            out.append({"id": int(p[0]), "qty": int(p[1]), "unit": int(p[2]), "t": int(p[3]),
+                        "src": p[4] if len(p) > 4 else "", "who": p[5] if len(p) > 5 else ""})
+        except ValueError:
+            continue
+    return out
+
+
+def money(rows: list[str]) -> list[dict]:
+    """"time|type|copper|other|character" -> [{"t", "type", "copper", "other", "who"}]"""
+    out = []
+    for r in rows:
+        p = r.split("|")
+        if len(p) < 3:
+            continue
+        try:
+            out.append({"t": int(p[0]), "type": p[1], "copper": int(p[2]),
+                        "other": p[3] if len(p) > 3 else "", "who": p[4] if len(p) > 4 else ""})
+        except ValueError:
+            continue
+    return out
+
+
+def gold_series(gold: dict) -> list[tuple[int, int]]:
+    """Total gold of all characters over time: [(unix time, copper)], one point per change. Each
+    character counts at its last known amount (0 before its first point)."""
+    events = []
+    for name, log in gold.items():
+        for x in log:
+            try:
+                m, c = x.split(":")
+                events.append((int(m) * 60, name, int(c)))
+            except ValueError:
+                continue
+    events.sort()
+    last, total, out = {}, 0, []
+    for t, name, c in events:
+        total += c - last.get(name, 0)
+        last[name] = c
+        if out and out[-1][0] == t:
+            out[-1] = (t, total)
+        else:
+            out.append((t, total))
+    return out
+
+
+def gold_now(gold: dict) -> dict[str, int]:
+    """Each character's last known gold."""
+    out = {}
+    for name, log in gold.items():
+        if log:
+            try:
+                out[name] = int(log[-1].split(":")[1])
+            except (ValueError, IndexError):
+                pass
+    return out
+
+
+def summary(data: dict, days: int | None = 30, now: float | None = None) -> dict:
+    """Totals for the last `days` (None = everything): sales, purchases, income, expenses, the gold
+    change, and per item what was sold and bought."""
+    now = now or time.time()
+    since = now - days * DAY if days else 0
+    sales = [s for s in trades(data.get("sales", [])) if s["t"] >= since]
+    buys = [b for b in trades(data.get("buys", [])) if b["t"] >= since]
+    income = [m for m in money(data.get("income", [])) if m["t"] >= since]
+    expense = [m for m in money(data.get("expense", [])) if m["t"] >= since]
+    series = gold_series(data.get("gold", {}))
+    now_total = sum(gold_now(data.get("gold", {})).values())
+    before = next((c for t, c in reversed(series) if t <= since), series[0][1] if series else 0) \
+        if days else (series[0][1] if series else 0)
+
+    items: dict[int, dict] = {}
+
+    def item(i):
+        return items.setdefault(i, {"id": i, "sold": 0, "revenue": 0, "bought": 0, "spent": 0,
+                                    "auction": 0, "vendor": 0, "last_sold": 0, "last_bought": 0})
+    for s in sales:
+        e = item(s["id"])
+        e["sold"] += s["qty"]
+        e["revenue"] += s["qty"] * s["unit"]
+        e["auction" if s["src"] == "Auction" else "vendor"] += s["qty"] * s["unit"]
+        e["last_sold"] = max(e["last_sold"], s["t"])
+    for b in buys:
+        e = item(b["id"])
+        e["bought"] += b["qty"]
+        e["spent"] += b["qty"] * b["unit"]
+        e["last_bought"] = max(e["last_bought"], b["t"])
+    for e in items.values():
+        e["avg_sale"] = e["revenue"] / e["sold"] if e["sold"] else None
+        e["avg_buy"] = e["spent"] / e["bought"] if e["bought"] else None
+        # resale: what was sold, less what those units cost when bought (bought and sold both)
+        e["resale"] = (e["revenue"] - e["avg_buy"] * e["sold"]) if e["sold"] and e["avg_buy"] else None
+
+    def by_type(rows):
+        out: dict[str, int] = {}
+        for m in rows:
+            out[m["type"]] = out.get(m["type"], 0) + m["copper"]
+        return out
+    return {
+        "sales": sum(e["revenue"] for e in items.values()),
+        "auction_sales": sum(e["auction"] for e in items.values()),
+        "vendor_sales": sum(e["vendor"] for e in items.values()),
+        "purchases": sum(e["spent"] for e in items.values()),
+        "income": sum(m["copper"] for m in income), "expense": sum(m["copper"] for m in expense),
+        "income_by": by_type(income), "expense_by": by_type(expense),
+        "gold_now": now_total, "gold_change": now_total - before if series else None,
+        "items": items, "series": series, "since": since,
+        "n_sales": len(sales), "n_buys": len(buys),
+    }

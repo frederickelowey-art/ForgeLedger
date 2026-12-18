@@ -262,11 +262,15 @@ SlashCmdList.FORGELEDGER = function(msg)
   elseif msg == "auto on" or msg == "auto off" then
     opts().autoScan = msg == "auto on"
     say("reading by itself is " .. (opts().autoScan and "on" or "off") .. ".")
+  elseif msg == "helper" then
+    opts().helper = opts().helper == false
+    say("the bank / mail / vendor helper is " .. (opts().helper and "on" or "off") .. ".")
+    if ns.RefreshHelper then pcall(ns.RefreshHelper) end
   elseif msg == "tooltip" then
     opts().tooltip = opts().tooltip == false
     say("item tooltips are " .. (opts().tooltip and "on" or "off") .. ".")
   else
-    say("/forgeledger (window) | scan | send | auto on | auto off | tooltip." .. waiting())
+    say("/forgeledger (window) | scan | send | auto on | auto off | tooltip | helper." .. waiting())
   end
 end
 

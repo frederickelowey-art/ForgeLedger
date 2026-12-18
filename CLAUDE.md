@@ -129,6 +129,22 @@ that context.
   its next load. Checks: faction, and prices must match the API's (no ruleset in-game). State in
   addon.json. The collector also collects. Auctionator on Forever only does a browse scan and
   saves one daily min per item (CBOR); wowfah keeps its scan in memory only.
+- TSM replacements (owner's ask, 1.25.0; they use TSM's crafting queue, mailing, banking,
+  vendoring and ledger). Queue.lua: per-character queue {product item: crafts}, filled from the
+  Crafts page (Queue / Queue all) and shown on the window's Queue page; crafting matches the open
+  profession window's recipes to products (GetAllRecipeIDs + GetRecipeSchematic.outputItemID) and
+  calls C_TradeSkillUI.CraftRecipe from a click, as TSM does on Forever; casts take crafts off.
+  `ns.Needs()` = queue reagents + kept/shown leveling routes. Helpers.lua: a panel beside the bank
+  (take what I need / put away spare reagents; split + place into an empty slot, TSM's way),
+  mailbox (open all, recording invoices first; send spare reagents to the same-faction alt with the
+  highest skill in a profession using them) and vendors (sell junk, buy needed vendor reagents),
+  plus Craft next beside the profession window; `/forgeledger helper` hides it. Ledger.lua also
+  logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
+  TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
+  UnitName returns name + surname, which mail needs) and stores item names. collect() copies
+  ForgeLedgerAccount to ledger.json; the app's Ledger tab (`fl/ledger.py`) shows gold over time,
+  sales / purchases / income / expenses per period and per-item resale. Forever's bags: 0 to
+  NUM_BAG_SLOTS + reagent bag, then the character bank tabs.
 - Kept routes and spares (owner's ask, 1.24.0; a price update once swapped the route after they had
   bought its reagents, and they kept running short): the addon keeps a route per character
   (`ForgeLedgerOptions.routes[line]`, recipe copies + steps + ranks, at the prices then) once they

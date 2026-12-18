@@ -21,6 +21,7 @@ import sys
 
 from fl import addon as addon_mod
 from fl import craftlog, engine, gathering, leveling, shortcut, store, ui, updater, whatstraining
+from fl import ledger as ledger_mod
 from fl import umbral as umbral_mod
 from fl import zephras as zephras_mod
 from fl.ui import (BAD, BG, BORDER, DIM, GOLD, GOLD_SOFT, GOOD, MUTED, PANEL, PANEL_2, QUALITY,
@@ -115,7 +116,7 @@ class App(tk.Tk):
         self.msgs: queue.Queue = queue.Queue()
         self.busy = False
         self.sort = {"crafts": ("profit", True), "recipes": ("req", False), "plan": ("gold", True),
-                     "gathering": ("need", False)}
+                     "gathering": ("need", False), "ledger": ("revenue", True)}
         self.selected = None
         self.remote_version = None
         self.current_was, self.level = None, None
@@ -139,6 +140,7 @@ class App(tk.Tk):
         self.pages["plan"] = self._build_plan(self.center)
         self.pages["leveling"] = self._build_leveling(self.center)
         self.pages["gathering"] = self._build_gathering(self.center)
+        self.pages["ledger"] = self._build_ledger(self.center)
         self.pages["recipes"] = self._build_recipes(self.center)
         self.pages["settings"] = self._build_settings(self.center)
         self.nav_buttons = {
@@ -148,6 +150,7 @@ class App(tk.Tk):
                                      lambda: self.show("leveling")),
             "gathering": ui.NavButton(self.nav, "⛏", "Gathering", self.f,
                                       lambda: self.show("gathering")),
+            "ledger": ui.NavButton(self.nav, "⚖", "Ledger", self.f, lambda: self.show("ledger")),
             "recipes": ui.NavButton(self.nav, "☰", "Recipes", self.f, lambda: self.show("recipes")),
             "settings": ui.NavButton(self.nav, "⚙", "Settings", self.f, lambda: self.show("settings")),
         }
@@ -281,6 +284,8 @@ class App(tk.Tk):
 
     def _collect_addon(self, manual=False):
         def done(got):
+            if got.get("ledger"):
+                self.fill_ledger()
             if got["scans"]:
                 self.prices = store.load_prices()
                 self.refresh_all()
@@ -444,7 +449,9 @@ class App(tk.Tk):
             self._level_detail(None)
         elif name == "gathering":
             self._gather_detail(None)
-        elif self.current_was in ("leveling", "gathering"):
+        elif name == "ledger":
+            self.fill_ledger()
+        elif self.current_was in ("leveling", "gathering", "ledger"):
             self.show_detail(self.selected)
         self.current_was = name
 
@@ -1834,6 +1841,240 @@ class App(tk.Tk):
         c.create_text(w - 6, h - 2, text=engine.gold_short(lo), anchor="se", fill=DIM, font=self.f.small)
 
     # ================================================================== recipes page
+    # ================================================================== ledger page
+    LEDGER_PERIODS = (("7 days", 7), ("30 days", 30), ("90 days", 90), ("All", None))
+
+    def _build_ledger(self, parent):
+        """TSM's ledger and dashboard: gold over time, sales, purchases, income and expenses, from
+        the addon's records (and TSM's history, copied in once)."""
+        page = tk.Frame(parent, bg=PANEL)
+        head = tk.Frame(page, bg=PANEL)
+        head.pack(fill="x", padx=16, pady=(14, 4))
+        tk.Label(head, text="Ledger", bg=PANEL, fg=TITLE, font=self.f.title,
+                 anchor="w").pack(fill="x")
+        self.lg_note = tk.Label(head, text="", bg=PANEL, fg=DIM, font=self.f.small, anchor="w",
+                                justify="left", wraplength=900)
+        self.lg_note.pack(fill="x", pady=(2, 0))
+        head.bind("<Configure>", lambda e: self.lg_note.configure(wraplength=max(300, e.width - 10)))
+
+        chips = ui.Flow(page)
+        chips.pack(fill="x", padx=12, pady=(8, 0))
+        self.lg_period = {}
+        saved = self.settings.get("ledger_days", 30)
+
+        def pick(days):
+            def go():
+                self.settings["ledger_days"] = days
+                for d, v in self.lg_period.items():
+                    v.set(d == days)
+                store.save_settings(self.settings)
+                self.fill_ledger()
+            return go
+        for label, days in self.LEDGER_PERIODS:
+            self.lg_period[days] = tk.BooleanVar(value=days == saved)
+            chips.add(ui.Chip(chips, label, GOLD, self.lg_period[days], self.f, pick(days)))
+
+        tiles = tk.Frame(page, bg=PANEL)
+        tiles.pack(fill="x", padx=12, pady=10)
+        self.lg_tiles = [ui.Tile(tiles, l, self.f) for l in
+                         ("Gold now", "Gold change", "Sales", "Purchases", "Other income", "Expenses")]
+        for i, t in enumerate(self.lg_tiles):
+            t.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 8, 0))
+            tiles.columnconfigure(i, weight=1)
+
+        ui.Section(page, "Gold, all characters", self.f, "").pack(fill="x", padx=12, pady=(2, 4))
+        self.lg_chart = tk.Canvas(page, height=150, bg=PANEL_2, highlightthickness=1,
+                                  highlightbackground=BORDER)
+        self.lg_chart.pack(fill="x", padx=12)
+        self.lg_chart.bind("<Configure>", lambda e: self._draw_gold())
+
+        cols = [("item", "Item", 190, "w", True), ("sold", "Sold", 56, "e", False),
+                ("revenue", "Revenue", 92, "e", False), ("avg_sale", "Avg sale", 80, "e", False),
+                ("bought", "Bought", 60, "e", False), ("spent", "Spent", 92, "e", False),
+                ("avg_buy", "Avg buy", 80, "e", False), ("resale", "Resale profit", 96, "e", False),
+                ("last", "Last sold", 90, "e", False)]
+        self.lgt = ui.Table(page, cols, self.f, on_select=self._ledger_detail,
+                            on_sort=lambda k: self._sort_by("ledger", k, self.fill_ledger))
+        self.lgt.pack(fill="both", expand=True, padx=12, pady=(10, 8))
+        return page
+
+    def _ledger_days(self):
+        return next((d for d, v in getattr(self, "lg_period", {}).items() if v.get()), 30)
+
+    def _ledger_name(self, iid):
+        names = (getattr(self, "ledger", None) or {}).get("names", {})
+        return self.item_name(iid, names.get(str(iid), ""))
+
+    def fill_ledger(self):
+        if not hasattr(self, "lgt"):
+            return
+        self.ledger = ledger_mod.load()
+        if not self.ledger:
+            self.lg_note.configure(text=(
+                "Nothing from the addon yet. The ForgeLedger addon records your purchases, sales, "
+                "gold, repairs and postage in game (and copies TSM's history once); the game saves "
+                "them when you log out or /reload, and the app picks them up from there."))
+            for t in self.lg_tiles:
+                t.set("—", MUTED)
+            self.lgt.set_rows([])
+            self.lg_sum = None
+            self._draw_gold()
+            return
+        days = self._ledger_days()
+        sm = ledger_mod.summary(self.ledger, days)
+        self.lg_sum = sm
+        period = f"the last {days} days" if days else "everything recorded"
+        self.lg_note.configure(text=(
+            f"Totals for {period}, from the addon's records (the game saves them at logout or "
+            f"/reload; read {ago(self.ledger.get('saved'))}). Sales are auction sales from your "
+            f"mailbox and vendor sales; Other income and Expenses are gold moved between characters, "
+            f"repairs and postage. Resale profit = revenue less what the sold units cost you, for "
+            f"items you both bought and sold. Click an item for its history."))
+        n_chars = len(ledger_mod.gold_now(self.ledger.get("gold", {})))
+        self.lg_tiles[0].set(engine.gold_short(sm["gold_now"]), GOLD_SOFT,
+                             f"{n_chars} character{'s' if n_chars != 1 else ''}")
+        ch = sm["gold_change"]
+        self.lg_tiles[1].set((("+" if ch > 0 else "") + engine.gold_short(ch)) if ch is not None else "—",
+                             money_color(ch), f"over {period}")
+        self.lg_tiles[2].set(engine.gold_short(sm["sales"]), GOOD if sm["sales"] else TEXT,
+                             f"AH {engine.gold_short(sm['auction_sales'])} · vendor "
+                             f"{engine.gold_short(sm['vendor_sales'])}")
+        self.lg_tiles[3].set(engine.gold_short(sm["purchases"]), TEXT, f"{sm['n_buys']} purchases")
+        self.lg_tiles[4].set(engine.gold_short(sm["income"]), TEXT,
+                             ", ".join(sorted(sm["income_by"])) or "none")
+        self.lg_tiles[5].set(engine.gold_short(sm["expense"]), TEXT,
+                             ", ".join(sorted(sm["expense_by"])) or "none")
+        key, desc = self.sort["ledger"]
+        items = list(sm["items"].values())
+        keyf = {"item": lambda e: self._ledger_name(e["id"]).lower(), "last": lambda e: e["last_sold"]}
+        f = keyf.get(key, lambda e: e.get(key) if e.get(key) is not None else float("-inf"))
+        items.sort(key=f, reverse=desc)
+        rows = []
+        for i, e in enumerate(items):
+            rows.append({"iid": f"lg:{e['id']}", "stripe": i % 2 == 1, "cells": [
+                (self._ledger_name(e["id"]), self.quality_color(e["id"])),
+                (f"{e['sold']:,}" if e["sold"] else "—", TEXT if e["sold"] else DIM),
+                (engine.gold_short(e["revenue"]) if e["revenue"] else "—", GOOD if e["revenue"] else DIM),
+                (engine.gold_short(e["avg_sale"]), TEXT if e["avg_sale"] else DIM),
+                (f"{e['bought']:,}" if e["bought"] else "—", TEXT if e["bought"] else DIM),
+                (engine.gold_short(e["spent"]) if e["spent"] else "—", TEXT if e["spent"] else DIM),
+                (engine.gold_short(e["avg_buy"]), TEXT if e["avg_buy"] else DIM),
+                (engine.gold_short(e["resale"]), money_color(e["resale"])),
+                (ago(e["last_sold"]) if e["last_sold"] else "—", MUTED)]})
+        self.lgt.set_sort(key, desc)
+        self.lgt.set_rows(rows)
+        self._draw_gold()
+        if getattr(self, "current", None) == "ledger":
+            self._ledger_detail(None)
+
+    def _draw_gold(self):
+        """The gold chart: every character's gold added up, as a step line over the period."""
+        c = getattr(self, "lg_chart", None)
+        if c is None:
+            return
+        c.delete("all")
+        w, h = c.winfo_width(), c.winfo_height()
+        sm = getattr(self, "lg_sum", None)
+        series = sm["series"] if sm else []
+        since = sm["since"] if sm else 0
+        pts = [(t, v) for t, v in series if t >= since]
+        before = [(t, v) for t, v in series if t < since]
+        if before:
+            pts.insert(0, (since, before[-1][1]))
+        if len(pts) < 2 or w < 50:
+            c.create_text(w // 2, h // 2, text="No gold history yet" if not pts else "One point so far",
+                          fill=DIM, font=self.f.small)
+            return
+        now = time.time()
+        pts.append((now, pts[-1][1]))
+        t0, t1 = pts[0][0], now
+        lo, hi = min(v for _, v in pts), max(v for _, v in pts)
+        if hi == lo:
+            hi = lo + 10000
+        left, right, top, bottom = 64, 12, 12, 22
+
+        def x(t):
+            return left + (t - t0) / max(1, t1 - t0) * (w - left - right)
+
+        def y(v):
+            return top + (hi - v) / (hi - lo) * (h - top - bottom)
+        for v in (lo, (lo + hi) / 2, hi):
+            c.create_line(left, y(v), w - right, y(v), fill=BORDER)
+            c.create_text(left - 6, y(v), text=engine.gold_short(v).split(" ")[0], anchor="e",
+                          fill=MUTED, font=self.f.small)
+        for frac in (0, 0.5, 1):
+            t = t0 + frac * (t1 - t0)
+            c.create_text(min(max(x(t), left + 24), w - right - 24), h - 10,
+                          text=time.strftime("%d %b", time.localtime(t)), fill=MUTED, font=self.f.small)
+        line = []
+        for i, (t, v) in enumerate(pts):
+            if i:
+                line += [x(t), y(pts[i - 1][1])]   # steps: gold holds until it changes
+            line += [x(t), y(v)]
+        c.create_line(*line, fill=GOLD, width=2)
+
+    def _ledger_detail(self, iid):
+        """Left panel on the Ledger page: an item's history, or every character's gold."""
+        for w in self.detail.winfo_children():
+            w.destroy()
+        data = getattr(self, "ledger", None)
+        if not data:
+            tk.Label(self.detail, text="No ledger yet", bg=PANEL, fg=MUTED,
+                     font=self.f.body).pack(expand=True)
+            return
+        d = self._scrolling(self.detail)
+
+        def line(parent, left, right, color=TEXT):
+            row = tk.Frame(parent, bg=PANEL_2)
+            row.pack(fill="x", padx=14, pady=1)
+            tk.Label(row, text=left, bg=PANEL_2, fg=TEXT, font=self.f.body, anchor="w").pack(
+                side="left", padx=8, pady=3)
+            tk.Label(row, text=right, bg=PANEL_2, fg=color, font=self.f.bold).pack(side="right", padx=8)
+        item = int(str(iid).split(":")[1]) if iid and str(iid).startswith("lg:") else None
+        if item is None:
+            ui.Section(d, "Characters", self.f, "gold, last seen").pack(fill="x", padx=14, pady=(14, 4))
+            gold = ledger_mod.gold_now(data.get("gold", {}))
+            for name, copper in sorted(gold.items(), key=lambda kv: -kv[1]):
+                line(d, name, engine.gold_short(copper), GOLD_SOFT)
+            sm = getattr(self, "lg_sum", None) or {}
+            for title, by in (("Other income", sm.get("income_by", {})),
+                              ("Expenses", sm.get("expense_by", {}))):
+                ui.Section(d, title, self.f, "this period").pack(fill="x", padx=14, pady=(12, 4))
+                if not by:
+                    tk.Label(d, text="none", bg=PANEL, fg=DIM, font=self.f.small, anchor="w").pack(
+                        fill="x", padx=16)
+                for what, copper in sorted(by.items(), key=lambda kv: -kv[1]):
+                    line(d, what, engine.gold_short(copper))
+            return
+        top = tk.Frame(d, bg=PANEL)
+        top.pack(fill="x", padx=14, pady=(14, 4))
+        tk.Label(top, text=self._ledger_name(item), bg=PANEL, fg=self.quality_color(item),
+                 font=self.f.title, anchor="w", wraplength=DETAIL_WRAP, justify="left").pack(fill="x")
+        held = []
+        for c in (data.get("chars") or {}).values():
+            n = {k: int((c.get(k) or {}).get(str(item), 0)) for k in ("bags", "bank", "mail", "ah")}
+            if sum(n.values()):
+                held.append((c.get("name"), n))
+        if held:
+            ui.Section(d, "Inventory", self.f, "as last seen").pack(fill="x", padx=14, pady=(8, 4))
+            for name, n in held:
+                line(d, name, f"{sum(n.values())}  (bags {n['bags']}, bank {n['bank']}, "
+                              f"AH {n['ah']}, mail {n['mail']})")
+        rows = [("Sold", s) for s in ledger_mod.trades(data.get("sales", [])) if s["id"] == item]
+        rows += [("Bought", b) for b in ledger_mod.trades(data.get("buys", [])) if b["id"] == item]
+        rows.sort(key=lambda r: -r[1]["t"])
+        ui.Section(d, "History", self.f, f"{len(rows)} records").pack(fill="x", padx=14, pady=(10, 4))
+        for kind, r in rows[:80]:
+            row = tk.Frame(d, bg=PANEL_2)
+            row.pack(fill="x", padx=14, pady=1)
+            tk.Label(row, text=time.strftime("%d %b %H:%M", time.localtime(r["t"])), bg=PANEL_2,
+                     fg=MUTED, font=self.f.small, width=12, anchor="w").pack(side="left", padx=(8, 0))
+            tk.Label(row, text=f"{kind} {r['qty']}", bg=PANEL_2, fg=GOOD if kind == "Sold" else TEXT,
+                     font=self.f.small, anchor="w").pack(side="left", padx=4)
+            tk.Label(row, text=f"{engine.gold_short(r['unit'])} ea", bg=PANEL_2, fg=TEXT,
+                     font=self.f.small).pack(side="right", padx=8)
+            tk.Label(row, text=r["src"], bg=PANEL_2, fg=DIM, font=self.f.small).pack(side="right")
+
     def _build_recipes(self, parent):
         page = tk.Frame(parent, bg=PANEL)
         self.rv_prof = self._prof_chips(page, lambda: self.fill_recipes())
@@ -2624,6 +2865,8 @@ class App(tk.Tk):
             self._level_detail(None)
         elif getattr(self, "current", None) == "gathering":
             self._gather_detail(None)
+        elif getattr(self, "current", None) == "ledger":
+            self.fill_ledger()
         elif not self.selected:
             self.show_detail(None)
 

@@ -23,7 +23,7 @@ import statistics
 import time
 from pathlib import Path
 
-from . import engine, store, whatstraining
+from . import engine, ledger, store, whatstraining
 from .updater import APP_DIR
 
 NAME = "ForgeLedger"
@@ -345,7 +345,8 @@ def craft_rows(raw) -> list[dict]:
 def collect(settings, progress=print) -> dict:
     """Take every scan the addon saved into the app's data, then delete the saved files.
     -> {"scans": taken, "skipped": [reasons], "auctions": n, "files": n}"""
-    result = {"scans": 0, "skipped": [], "auctions": 0, "files": 0, "latest": None, "crafts": 0}
+    result = {"scans": 0, "skipped": [], "auctions": 0, "files": 0, "latest": None, "crafts": 0,
+              "ledger": False}
     files = pending(settings)
     if not files:
         return result
@@ -365,6 +366,12 @@ def collect(settings, progress=print) -> dict:
             except (OSError, LuaError) as e:
                 result["skipped"].append(f"{path.name}: couldn't read it yet ({e})")
                 continue
+            # the tooltips' inventory and buy/sell history, and the gold log (Ledger.lua): a copy for
+            # the Ledger tab (the file keeps it; the game reads it back at login)
+            account = found.get("ForgeLedgerAccount")
+            if isinstance(account, dict):
+                ledger.save(account)
+                result["ledger"] = True
             # recorded crafts (Leveling.lua), for measuring Working Overtime
             for c in craft_rows((found.get("ForgeLedgerDB") or {}).get("crafts") or []):
                 if c["t"] > state.get("collected", 0):
