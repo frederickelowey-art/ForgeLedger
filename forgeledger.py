@@ -303,7 +303,8 @@ class App(tk.Tk):
         cols = [("rank", "#", 34, "e", False), ("item", "Item", 160, "w", True),
                 ("req", "Req.", 52, "e", False), ("cost", "Craft cost", 86, "e", False),
                 ("sell", "Sells for", 86, "e", False), ("profit", "Profit", 86, "e", False),
-                ("gph", "Gold/hr", 80, "e", False), ("pday", "Profit/day", 86, "e", False),
+                ("gph", "Gold/hr", 80, "e", False), ("make", "Make", 52, "e", False),
+                ("pday", "Profit/day", 86, "e", False),
                 ("sold", "Sold/day", 70, "e", False), ("sellsin", "Sells in", 62, "e", False),
                 ("startup", "Plan", 86, "e", False), ("listed", "Listed", 54, "e", False)]
         self.ct = ui.Table(page, cols, self.f, on_select=self.show_detail,
@@ -400,6 +401,14 @@ class App(tk.Tk):
             plans = self.solo.get(r["recipe"]["item_id"])
             r["gph"] = plans[60]["gold"] if plans else None
         self.casts_known = len(casts)
+
+    def _make(self, r):
+        """How many to craft this session: what sells in the trade window (as on the Plan page),
+        0 if none sell or it doesn't make a profit."""
+        plan = self.session.get(r["recipe"]["item_id"])
+        if not plan or plan["gold"] <= 0:
+            return 0
+        return sum(s["n"] for s in plan["steps"])
 
     def _gph_cell(self, r):
         """Profit from an hour crafting this, stopping at what sells (as on the Plan page)."""
@@ -547,7 +556,8 @@ class App(tk.Tk):
                 "margin": lambda r: r["margin"], "startup": lambda r: r["startup"] or None,
                 "breakeven": lambda r: r["breakeven"], "listed": lambda r: r["listed"],
                 "sold": lambda r: self._per_day(r), "avgsold": lambda r: self._avg_sold(r),
-                "gph": lambda r: r.get("gph"), "pday": lambda r: self._profit_day(r),
+                "gph": lambda r: r.get("gph"), "make": lambda r: self._make(r),
+                "pday": lambda r: self._profit_day(r),
                 # negative, so "high to low" lists the fastest sellers first
                 "sellsin": lambda r: (-engine.hours_to_sell(self._per_day(r))
                                       if engine.hours_to_sell(self._per_day(r)) else None)}[key]
@@ -573,6 +583,8 @@ class App(tk.Tk):
                     (engine.gold_short(r["sell_unit"]), TEXT if r["sell_unit"] is not None else DIM),
                     (engine.gold_short(r["profit"]), money_color(r["profit"])),
                     self._gph_cell(r),
+                    (str(self._make(r)) if self._make(r) else "—",
+                     TEXT if self._make(r) else DIM),
                     (engine.gold_short(self._profit_day(r)) if self._profit_day(r) is not None
                      else "—", money_color(self._profit_day(r)) if self._profit_day(r) else DIM),
                     self._sold_cell(r),
