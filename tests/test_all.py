@@ -704,7 +704,9 @@ class GatheringTests(unittest.TestCase):
              3575: "Iron Bar", 3857: "Coal", 3859: "Steel Bar", 783: "Light Hide",
              4289: "Salt", 4231: "Cured Light Hide", 2318: "Light Leather",
              2319: "Medium Leather", 2309: "Handstitched Leather Boots", 279960: "Lodestone",
-             2835: "Rough Stone"}
+             2835: "Rough Stone", 12365: "Dense Stone", 12644: "Dense Sharpening Stone",
+             3470: "Rough Grinding Stone", 2862: "Rough Sharpening Stone",
+             3478: "Coarse Grinding Stone", 2836: "Coarse Stone"}
     RECIPES = [
         {"profession": "Mining", "item_id": 2840, "reagents": [[2770, 1]], "qty": 1,
          "required_skill": 1},
@@ -720,13 +722,23 @@ class GatheringTests(unittest.TestCase):
          "required_skill": 75},
         {"profession": "Leatherworking", "item_id": 2309, "reagents": [[2318, 2]], "qty": 1,
          "required_skill": 1},
+        {"profession": "Blacksmithing", "item_id": 12644, "reagents": [[12365, 1]], "qty": 1,
+         "required_skill": 230},
+        {"profession": "Blacksmithing", "item_id": 3470, "reagents": [[2835, 2]], "qty": 1,
+         "required_skill": 45},
+        # made from a crafted stone, not a mined one
+        {"profession": "Blacksmithing", "item_id": 2862, "reagents": [[3470, 1]], "qty": 1,
+         "required_skill": 1},
     ]
 
     def test_which_recipes(self):
         from fl import gathering
-        got = {r["item_id"]: gathering.is_refining(r, self.NAMES.get) for r in self.RECIPES}
+        crafted = {r["item_id"] for r in self.RECIPES}
+        got = {r["item_id"]: gathering.is_refining(r, self.NAMES.get, crafted)
+               for r in self.RECIPES}
         self.assertEqual(got, {2840: "Mining", 2842: "Mining", 3859: "Mining", 279960: None,
-                               4231: "Skinning", 2319: "Skinning", 2309: None})
+                               4231: "Skinning", 2319: "Skinning", 2309: None,
+                               12644: "Mining", 3470: "Mining", 2862: None})
 
     def test_compare(self):
         from fl import gathering

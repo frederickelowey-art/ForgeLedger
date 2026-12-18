@@ -93,7 +93,8 @@ that context.
   Working Overtime (legacy talent, 0-5 points in the Leveling bar, `working_overtime`) adds 4% a
   point to the skill-up chance, capped at 100%; gray stays 0 (owner's spec).
 - `fl/gathering.py`: the Gathering tab (owner's ask): refine or sell raw, for Mining (recipes
-  making a "... Bar") and Skinning (Leatherworking recipes curing hides or combining leather).
+  making a "... Bar", plus any craft made only from mined materials: ore, uncrafted stone, Coal,
+  Pitchblende, e.g. sharpening stones and blasting powder) and Skinning (Leatherworking recipes curing hides or combining leather).
   Per craft: product's net sale - raw inputs' net sale - bought reagents (vendor-sold ones:
   Coal, Salt, Flux; cheaper of vendor and AH). Net sale = after the cut and expected lost
   deposits, as on the Crafts tab.

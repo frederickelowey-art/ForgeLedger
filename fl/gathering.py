@@ -11,14 +11,28 @@ from . import engine
 
 GROUPS = {"Mining": "Mining", "Skinning": "Leatherworking"}
 RAW_WORDS = ("Leather", "Hide", "Scraps", "Salt")
+MINED = ("Coal", "Pitchblende")  # mined, but not named "... Ore" / "... Stone"
+SHORT = {"Leatherworking": "LW", "Blacksmithing": "BS", "Engineering": "Eng"}
 
 
-def is_refining(rec: dict, name_of) -> str | None:
-    """'Mining' for smelting (ore or bars into a bar), 'Skinning' for curing hides and
-    combining leather (Leatherworking recipes); None for anything else."""
+def is_mined(item_id, name_of, crafted=frozenset()) -> bool:
+    """Raw from a mining node: ore, stone (Rough to Dense; not crafted stones like Rough
+    Grinding Stone), Coal, Pitchblende."""
+    n = name_of(item_id) or ""
+    return item_id not in crafted and (n.endswith(" Ore") or n.endswith(" Stone") or n in MINED)
+
+
+def is_refining(rec: dict, name_of, crafted=frozenset()) -> str | None:
+    """'Mining' for smelting (ore or bars into a bar) and any craft made only from mined
+    materials (sharpening stones, blasting powder from stone); 'Skinning' for curing hides
+    and combining leather (Leatherworking recipes); None for anything else."""
     name = name_of(rec["item_id"]) or rec.get("name") or ""
+    if rec["profession"] == "Mining" and name.endswith(" Bar"):
+        return "Mining"
+    if rec["reagents"] and all(is_mined(r[0], name_of, crafted) for r in rec["reagents"]):
+        return "Mining"
     if rec["profession"] == "Mining":
-        return "Mining" if name.endswith(" Bar") else None
+        return None
     if rec["profession"] == "Leatherworking" and "Enchanted" not in name and \
             (name.startswith("Cured ") or name.endswith(" Leather")) and \
             len(rec["reagents"]) <= 2 and \
@@ -53,9 +67,10 @@ def compare(recipes, prices, vendor_prices, name_of, faction="Horde", price_fiel
         p = prices.get(iid) or prices.get(str(iid))
         return (p.get(price_field) or p.get("market")) if p else None
 
+    crafted = frozenset(r["item_id"] for r in recipes)
     rows = []
     for rec in recipes:
-        group = is_refining(rec, name_of)
+        group = is_refining(rec, name_of, crafted)
         if not group:
             continue
         raw_net, bought, parts, missing = 0.0, 0.0, [], []
@@ -85,7 +100,7 @@ def compare(recipes, prices, vendor_prices, name_of, faction="Horde", price_fiel
             missing.append(name_of(rec["item_id"]) or rec.get("name"))
         gain = None if missing else out_net - raw_net - bought
         raw_units = sum(p["n"] for p in parts if p["kind"] == "raw") or 1
-        prof = GROUPS[group]
+        prof = rec["profession"]
         have = skills.get(prof)
         rows.append({
             "recipe": rec, "group": group, "parts": parts, "missing": missing,
@@ -96,5 +111,6 @@ def compare(recipes, prices, vendor_prices, name_of, faction="Horde", price_fiel
             "need": (prof, rec.get("required_skill") or 1),
             "can": not skills or (have or 0) >= (rec.get("required_skill") or 1),
         })
-    rows.sort(key=lambda r: (r["group"], r["need"][1]))
+    rows.sort(key=lambda r: (r["group"], r["recipe"]["profession"] != "Mining",
+                             r["recipe"]["profession"], r["need"][1]))
     return rows

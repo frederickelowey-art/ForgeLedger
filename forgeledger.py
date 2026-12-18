@@ -846,13 +846,15 @@ class App(tk.Tk):
             f"Per craft: what the raw materials would sell for on the AH against what the "
             f"refined item sells for, both after the {cut:.0%} cut and the listing deposits "
             f"expected to be lost, minus reagents you have to buy (Coal, Salt, Flux: vendor or "
-            f"AH, whichever is cheaper). Refining hides and leather uses Leatherworking "
+            f"AH, whichever is cheaper). Mining also lists every craft made only from ore, stone "
+            f"or coal, like sharpening stones (Blacksmithing) and blasting powder "
+            f"(Engineering), which need that profession. Refining hides and leather uses Leatherworking "
             f"recipes, so it needs a Leatherworker. Sold/day is refined / raw: a gain on an "
             f"item nobody buys won't turn into gold. Dimmed rows need more skill than your "
             f"characters have. Click a row for the breakdown."))
         groups = [g for g, v in self.ga_groups.items() if v.get()]
         table, i = [], 0
-        subs = {"Mining": "smelting ore into bars", "Skinning": "curing hides and combining "
+        subs = {"Mining": "smelting, and crafts made only from ore and stone", "Skinning": "curing hides and combining "
                 "leather (Leatherworking recipes)"}
         for g in groups:
             mine = [r for r in rows if r["group"] == g]
@@ -882,8 +884,8 @@ class App(tk.Tk):
                 table.append({"iid": f"ga:{iid}", "stripe": i % 2 == 1, "cells": [
                     (self.item_name(iid, rec.get("name", "")),
                      MUTED if dim else self.quality_color(iid)),
-                    (f"{'LW' if r['need'][0] == 'Leatherworking' else r['need'][0]} "
-                     f"{r['need'][1]}", BAD if dim else MUTED),
+                    (f"{gathering.SHORT.get(r['need'][0], r['need'][0])} {r['need'][1]}",
+                     BAD if dim else MUTED),
                     (frm, MUTED if dim else TEXT),
                     (engine.gold_short(r["raw_net"]) if raw else "—", TEXT),
                     (engine.gold_short(r["bought"]) if r["bought"] else "—", MUTED),
