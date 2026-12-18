@@ -648,6 +648,25 @@ class LevelingTests(unittest.TestCase):
         self.assertIsNone(r["stuck_at"])
         self.assertEqual(engine.level_route(recs, 1, 70)["stuck_at"], 65)
 
+    def test_working_overtime(self):
+        # yellow at 80% + 5 points (20%) = 100%; capped; gray still gives nothing
+        self.assertAlmostEqual(engine.skillup_chance(74, 70, 100, 0), 26 / 30)
+        self.assertAlmostEqual(engine.skillup_chance(76, 70, 100, 0), 0.8)
+        self.assertEqual(engine.skillup_chance(76, 70, 100, 5), 1.0)
+        self.assertAlmostEqual(engine.skillup_chance(90, 70, 110, 2), 0.58)
+        self.assertEqual(engine.skillup_chance(110, 70, 110, 5), 0.0)
+        self.assertEqual(engine.skillup_chance(76, 70, 100, 9), 1.0)  # at most 5 points
+        recs = [{"key": "a", "learn_at": 1, "orange": None, "yellow": 10, "gray": 30, "each": 10,
+                 "learn": 0}]
+        plain = engine.level_route(recs, 1, 25)
+        ot = engine.level_route(recs, 1, 25, overtime=5)
+        self.assertLess(ot["crafts"], plain["crafts"])
+        self.assertLess(ot["total"], plain["total"])
+        # skill 1-9 orange; 10-14 reach 100% with +20% (16/20 + 0.2 at 14); then falling
+        self.assertAlmostEqual(ot["crafts"], 9 + 5 + sum(1 / ((30 - s) / 20 + 0.2)
+                                                         for s in range(15, 25)))
+
+
     def test_ranks_needed(self):
         from fl import leveling
         ranks = [{"rank": "Journeyman", "at": 50, "cap": 150, "cost": 500},
@@ -678,6 +697,57 @@ class LevelingTests(unittest.TestCase):
         recs, _ = leveling.candidates("Blacksmithing", rows, wt, pricer, {}, prices, {2851},
                                       set())
         self.assertEqual({r["name"]: r["how"] for r in recs}["Copper Chain Belt"], "Known")
+
+
+class GatheringTests(unittest.TestCase):
+    NAMES = {2770: "Copper Ore", 2840: "Copper Bar", 2775: "Silver Ore", 2842: "Silver Bar",
+             3575: "Iron Bar", 3857: "Coal", 3859: "Steel Bar", 783: "Light Hide",
+             4289: "Salt", 4231: "Cured Light Hide", 2318: "Light Leather",
+             2319: "Medium Leather", 2309: "Handstitched Leather Boots", 279960: "Lodestone",
+             2835: "Rough Stone"}
+    RECIPES = [
+        {"profession": "Mining", "item_id": 2840, "reagents": [[2770, 1]], "qty": 1,
+         "required_skill": 1},
+        {"profession": "Mining", "item_id": 2842, "reagents": [[2775, 1]], "qty": 1,
+         "required_skill": 100},
+        {"profession": "Mining", "item_id": 3859, "reagents": [[3575, 1], [3857, 1]], "qty": 1,
+         "required_skill": 165},
+        {"profession": "Mining", "item_id": 279960, "reagents": [[2835, 1], [2840, 1]],
+         "qty": 1, "required_skill": 20},
+        {"profession": "Leatherworking", "item_id": 4231, "reagents": [[783, 1], [4289, 1]],
+         "qty": 1, "required_skill": 50},
+        {"profession": "Leatherworking", "item_id": 2319, "reagents": [[2318, 4]], "qty": 1,
+         "required_skill": 75},
+        {"profession": "Leatherworking", "item_id": 2309, "reagents": [[2318, 2]], "qty": 1,
+         "required_skill": 1},
+    ]
+
+    def test_which_recipes(self):
+        from fl import gathering
+        got = {r["item_id"]: gathering.is_refining(r, self.NAMES.get) for r in self.RECIPES}
+        self.assertEqual(got, {2840: "Mining", 2842: "Mining", 3859: "Mining", 279960: None,
+                               4231: "Skinning", 2319: "Skinning", 2309: None})
+
+    def test_compare(self):
+        from fl import gathering
+        prices = {2770: {"recent": 200}, 2840: {"recent": 300}, 2775: {"recent": 1000},
+                  2842: {"recent": 500}, 3575: {"recent": 300}, 3857: {"recent": 900},
+                  3859: {"recent": 2000}, 783: {"recent": 100}, 4231: {"recent": 200},
+                  2318: {"recent": 50}, 2319: {"recent": 150}}
+        rows = gathering.compare(self.RECIPES, prices, {4289: 50, 3857: 500}, self.NAMES.get,
+                                 sale_rates={i: 1.0 for i in prices},
+                                 skills={"Mining": 120, "Leatherworking": 0})
+        by = {r["recipe"]["item_id"]: r for r in rows}
+        self.assertAlmostEqual(by[2840]["gain"], (300 - 200) * 0.95)
+        self.assertLess(by[2842]["gain"], 0)  # silver ore sells for more than the bar
+        steel = by[3859]
+        self.assertEqual(steel["bought"], 500)  # coal: vendor 5s beats the AH's 9s
+        self.assertAlmostEqual(steel["gain"], 2000 * 0.95 - 300 * 0.95 - 500)
+        self.assertFalse(steel["can"])  # Mining 120 < 165
+        self.assertTrue(by[2840]["can"])
+        self.assertAlmostEqual(by[4231]["gain"], 200 * 0.95 - 100 * 0.95 - 50)
+        self.assertAlmostEqual(by[2319]["per_raw"], (150 - 200) * 0.95 / 4)
+        self.assertNotIn(2309, by)
 
 
 if __name__ == "__main__":

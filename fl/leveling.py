@@ -119,11 +119,11 @@ def ranks_needed(ranks: list[dict], start: int, target: int) -> list[dict]:
 
 
 def plan(prof, rows, wt, pricer, items, prices, known_items, known_names, start, target,
-         faction="Horde", trainer_only=False, cooldown_items=frozenset()) -> dict:
+         faction="Horde", trainer_only=False, cooldown_items=frozenset(), overtime=0) -> dict:
     """Route, rank training and shopping list for one profession."""
     recs, skipped = candidates(prof, rows, wt, pricer, items, prices, known_items, known_names,
                                faction, trainer_only, cooldown_items)
-    route = engine.level_route(recs, start, target)
+    route = engine.level_route(recs, start, target, overtime)
     ranks = ranks_needed(wt.get("ranks", {}).get(_line(prof), []), start, target)
     shopping: dict[int, dict] = {}
     for st in route["steps"]:

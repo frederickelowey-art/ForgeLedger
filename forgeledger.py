@@ -19,7 +19,7 @@ from tkinter import filedialog, messagebox, ttk
 import os
 import sys
 
-from fl import engine, leveling, shortcut, store, ui, updater, whatstraining
+from fl import engine, gathering, leveling, shortcut, store, ui, updater, whatstraining
 from fl import umbral as umbral_mod
 from fl import zephras as zephras_mod
 from fl.ui import (BAD, BG, BORDER, DIM, GOLD, GOLD_SOFT, GOOD, MUTED, PANEL, PANEL_2, QUALITY,
@@ -130,6 +130,7 @@ class App(tk.Tk):
         self.pages["crafts"] = self._build_crafts(self.center)
         self.pages["plan"] = self._build_plan(self.center)
         self.pages["leveling"] = self._build_leveling(self.center)
+        self.pages["gathering"] = self._build_gathering(self.center)
         self.pages["recipes"] = self._build_recipes(self.center)
         self.pages["settings"] = self._build_settings(self.center)
         self.nav_buttons = {
@@ -137,6 +138,8 @@ class App(tk.Tk):
             "plan": ui.NavButton(self.nav, "⏱", "Plan", self.f, lambda: self.show("plan")),
             "leveling": ui.NavButton(self.nav, "⇧", "Leveling", self.f,
                                      lambda: self.show("leveling")),
+            "gathering": ui.NavButton(self.nav, "⛏", "Gathering", self.f,
+                                      lambda: self.show("gathering")),
             "recipes": ui.NavButton(self.nav, "☰", "Recipes", self.f, lambda: self.show("recipes")),
             "settings": ui.NavButton(self.nav, "⚙", "Settings", self.f, lambda: self.show("settings")),
         }
@@ -269,7 +272,9 @@ class App(tk.Tk):
             self.detail.pack(side="left", fill="y", padx=(0, 8), before=self.center)
         if name == "leveling":
             self._level_detail(None)
-        elif self.current_was == "leveling":
+        elif name == "gathering":
+            self._gather_detail(None)
+        elif self.current_was in ("leveling", "gathering"):
             self.show_detail(self.selected)
         self.current_was = name
 
@@ -723,6 +728,16 @@ class App(tk.Tk):
             sb.pack(side="left", padx=(0, 12))
             sb.bind("<Return>", lambda e: self.fill_leveling())
             sb.bind("<FocusOut>", lambda e: self.fill_leveling())
+        tk.Label(bar, text="Working Overtime", bg=PANEL, fg=MUTED, font=self.f.body).pack(
+            side="left", padx=(6, 6))
+        self.lv_overtime = tk.StringVar(value=str(self.settings.get("working_overtime", 0)))
+        sb = ttk.Spinbox(bar, from_=0, to=5, textvariable=self.lv_overtime, width=3,
+                         command=self.fill_leveling)
+        sb.pack(side="left")
+        sb.bind("<Return>", lambda e: self.fill_leveling())
+        sb.bind("<FocusOut>", lambda e: self.fill_leveling())
+        tk.Label(bar, text="/ 5", bg=PANEL, fg=DIM, font=self.f.small).pack(side="left",
+                                                                           padx=(4, 12))
         self.lv_trainer = tk.BooleanVar(value=self.settings.get("level_trainer_only", False))
         ui.Chip(bar, "Trainer recipes only", ui.CHIP.get("known", GOLD), self.lv_trainer, self.f,
                 self.fill_leveling).pack(side="left", padx=(6, 0))
@@ -749,6 +764,224 @@ class App(tk.Tk):
         self.lt.pack(fill="both", expand=True, padx=12, pady=(0, 6))
         return page
 
+    # ================================================================== gathering page
+    def _build_gathering(self, parent):
+        page = tk.Frame(parent, bg=PANEL)
+        head = tk.Frame(page, bg=PANEL)
+        head.pack(fill="x", padx=16, pady=(14, 4))
+        tk.Label(head, text="Refine or sell raw?", bg=PANEL, fg=TITLE, font=self.f.title,
+                 anchor="w").pack(fill="x")
+        self.ga_note = tk.Label(head, text="", bg=PANEL, fg=DIM, font=self.f.small, anchor="w",
+                                justify="left", wraplength=900)
+        self.ga_note.pack(fill="x", pady=(2, 0))
+        head.bind("<Configure>", lambda e: self.ga_note.configure(wraplength=max(300, e.width - 10)))
+
+        chips = ui.Flow(page)
+        chips.pack(fill="x", padx=12, pady=(8, 0))
+        shown = self.settings.get("gather_groups") or list(gathering.GROUPS)
+        self.ga_groups = {}
+
+        def changed():
+            self.settings["gather_groups"] = [g for g, v in self.ga_groups.items() if v.get()]
+            self.fill_gathering()
+        for g, prof in gathering.GROUPS.items():
+            self.ga_groups[g] = tk.BooleanVar(value=g in shown)
+            chips.add(ui.Chip(chips, g, ui.CHIP.get(prof, GOLD), self.ga_groups[g], self.f,
+                              changed))
+
+        tiles = tk.Frame(page, bg=PANEL)
+        tiles.pack(fill="x", padx=12, pady=10)
+        self.ga_tiles = [ui.Tile(tiles, l, self.f) for l in
+                         ("Worth refining", "Best smelt", "Best leather", "Sell raw")]
+        for i, t in enumerate(self.ga_tiles):
+            t.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 8, 0))
+            tiles.columnconfigure(i, weight=1)
+
+        cols = [("item", "Refined", 150, "w", True), ("need", "Needs", 108, "w", False),
+                ("from", "From", 180, "w", False), ("raw", "Raw sells", 76, "e", False),
+                ("buy", "Buy", 58, "e", False), ("out", "Refined sells", 88, "e", False),
+                ("gain", "Gain / craft", 82, "e", False), ("per", "Per raw", 66, "e", False),
+                ("verdict", "Do", 64, "w", False), ("sold", "Sold/day", 96, "e", False)]
+        self.gt = ui.Table(page, cols, self.f, on_select=self._gather_detail)
+        credit = tk.Label(page, text=f"Sales data: {umbral_mod.CREDIT}  ↗", bg=PANEL, fg=DIM,
+                          font=self.f.small, cursor="hand2")
+        credit.pack(side="bottom", anchor="e", padx=14, pady=(0, 8))
+        credit.bind("<Button-1>", lambda e: webbrowser.open(umbral_mod.HOME))
+        self.gt.pack(fill="both", expand=True, padx=12, pady=(0, 6))
+        return page
+
+    def _item_per_day(self, iid):
+        """Units of an item sold per day: own scans once there's a day of them, else TSM."""
+        d, t = self.demand.get(str(iid)), self.tsm.get(str(iid))
+        if self._own_ready() or not (t and t.get("sold_per_day") is not None):
+            return d["per_day"] if d and d.get("per_day") is not None else None
+        return float(t["sold_per_day"])
+
+    def fill_gathering(self):
+        if not hasattr(self, "gt"):
+            return
+        self.gather = []
+        if not getattr(self, "priced", None):
+            self.ga_note.configure(text="Waiting for prices…")
+            self.gt.set_rows([])
+            for t in self.ga_tiles:
+                t.set("—", MUTED)
+            return
+        items = self.recipes.get("items", {})
+        faction = self.settings.get("faction", "Horde")
+        cut = engine.AH_CUT.get(faction, 0.05)
+        vendor_sell = {int(k): it["vendor_sell"] for k, it in items.items()
+                       if it.get("vendor_sell")}
+        sale_rates = {int(k): t["sale_rate"] for k, t in self.tsm.items()
+                      if t.get("sale_rate") is not None}
+        rows = gathering.compare(
+            self.recipes.get("recipes", []), self.priced,
+            store.vendor_prices(self.settings, items),
+            lambda i: (items.get(str(i)) or {}).get("name"), faction=faction,
+            price_field=self.settings.get("price_field", "recent"), vendor_sell=vendor_sell,
+            sale_rates=sale_rates, listing_hours=int(self.settings.get("listing_hours", 24)),
+            skills=self._skills())
+        self.gather = rows
+        self.ga_note.configure(text=(
+            f"Per craft: what the raw materials would sell for on the AH against what the "
+            f"refined item sells for, both after the {cut:.0%} cut and the listing deposits "
+            f"expected to be lost, minus reagents you have to buy (Coal, Salt, Flux: vendor or "
+            f"AH, whichever is cheaper). Refining hides and leather uses Leatherworking "
+            f"recipes, so it needs a Leatherworker. Sold/day is refined / raw: a gain on an "
+            f"item nobody buys won't turn into gold. Dimmed rows need more skill than your "
+            f"characters have. Click a row for the breakdown."))
+        groups = [g for g, v in self.ga_groups.items() if v.get()]
+        table, i = [], 0
+        subs = {"Mining": "smelting ore into bars", "Skinning": "curing hides and combining "
+                "leather (Leatherworking recipes)"}
+        for g in groups:
+            mine = [r for r in rows if r["group"] == g]
+            if not mine:
+                continue
+            table.append({"section": g, "color": GOLD, "sub": subs[g]})
+            for r in mine:
+                rec = r["recipe"]
+                iid = rec["item_id"]
+                raw = [p for p in r["parts"] if p["kind"] == "raw"]
+                frm = " + ".join(f"{p['n']:g} {self.item_name(p['id'], p['name'])}"
+                                 for p in r["parts"])
+                if r["qty"] != 1:
+                    frm += f"  → {r['qty']:g}"
+                gain = r["gain"]
+                if gain is None:
+                    verdict, vc = "no price", DIM
+                elif gain > 0:
+                    verdict, vc = ("Smelt" if g == "Mining" else "Refine"), GOOD
+                else:
+                    verdict, vc = "Sell raw", BAD
+                out_day = self._item_per_day(iid)
+                raw_day = self._item_per_day(raw[0]["id"]) if raw else None
+                sold = (f"{out_day:,.0f}" if out_day is not None else "—") + " / " + \
+                       (f"{raw_day:,.0f}" if raw_day is not None else "—")
+                dim = not r["can"]
+                table.append({"iid": f"ga:{iid}", "stripe": i % 2 == 1, "cells": [
+                    (self.item_name(iid, rec.get("name", "")),
+                     MUTED if dim else self.quality_color(iid)),
+                    (f"{'LW' if r['need'][0] == 'Leatherworking' else r['need'][0]} "
+                     f"{r['need'][1]}", BAD if dim else MUTED),
+                    (frm, MUTED if dim else TEXT),
+                    (engine.gold_short(r["raw_net"]) if raw else "—", TEXT),
+                    (engine.gold_short(r["bought"]) if r["bought"] else "—", MUTED),
+                    (engine.gold_short(r["out_net"]) if r["out_net"] is not None else "—",
+                     TEXT),
+                    (engine.gold_short(gain) if gain is not None else "—", money_color(gain)),
+                    (engine.gold_short(r["per_raw"]) if r["per_raw"] is not None else "—",
+                     money_color(r["per_raw"])),
+                    (verdict, vc), (sold, MUTED)]})
+                i += 1
+        self.gt.set_rows(table, keep_selection=False)
+        shown = [r for r in rows if r["group"] in groups and r["gain"] is not None]
+        good = [r for r in shown if r["gain"] > 0]
+        self.ga_tiles[0].set(f"{len(good)} of {len(shown)}", GOOD if good else MUTED,
+                             "refines that gain gold")
+        for t, g in ((self.ga_tiles[1], "Mining"), (self.ga_tiles[2], "Skinning")):
+            best = max((r for r in rows if r["group"] == g and r["gain"] is not None),
+                       key=lambda r: r["gain"], default=None)
+            if best and g in groups:
+                t.set(engine.gold_short(best["gain"]), money_color(best["gain"]),
+                      f"{self.item_name(best['recipe']['item_id'])} per craft")
+            else:
+                t.set("—", MUTED)
+        worst = min(shown, key=lambda r: r["gain"], default=None)
+        if worst and worst["gain"] < 0:
+            self.ga_tiles[3].set(engine.gold_short(worst["gain"]), BAD,
+                                 f"{self.item_name(worst['recipe']['item_id'])}: sell raw")
+        else:
+            self.ga_tiles[3].set("—", MUTED)
+        if getattr(self, "current", None) == "gathering":
+            self._gather_detail(None)
+
+    def _gather_detail(self, iid):
+        """Left panel on the Gathering page: one refine's breakdown."""
+        for w in self.detail.winfo_children():
+            w.destroy()
+        r = next((x for x in getattr(self, "gather", []) or []
+                  if iid and f"ga:{x['recipe']['item_id']}" == str(iid)), None)
+        if not r:
+            tk.Label(self.detail, text="Click a row to see what\nrefining it gains or loses",
+                     bg=PANEL, fg=MUTED, font=self.f.body, justify="center").pack(expand=True)
+            return
+        d = self._scrolling(self.detail)
+        rec = r["recipe"]
+        top = tk.Frame(d, bg=PANEL)
+        top.pack(fill="x", padx=14, pady=(14, 4))
+        tk.Label(top, text=self.item_name(rec["item_id"], rec.get("name", "")), bg=PANEL,
+                 fg=self.quality_color(rec["item_id"]), font=self.f.title, anchor="w",
+                 wraplength=DETAIL_WRAP, justify="left").pack(fill="x")
+        need = f"{r['need'][0]} {r['need'][1]}"
+        tk.Label(top, text=f"Needs {need}" + ("" if r["can"] else "  ·  above your skill"),
+                 bg=PANEL, fg=MUTED if r["can"] else BAD, font=self.f.body,
+                 anchor="w").pack(fill="x")
+        grid = tk.Frame(d, bg=PANEL)
+        grid.pack(fill="x", padx=14, pady=8)
+        tiles = [("Raw sells for", engine.gold(r["raw_net"]), TEXT),
+                 ("Bought reagents", engine.gold(r["bought"]), TEXT),
+                 ("Refined sells for", engine.gold(r["out_net"]), TEXT),
+                 ("Gain / craft", engine.gold(r["gain"]), money_color(r["gain"]))]
+        for n, (label, value, color) in enumerate(tiles):
+            t = ui.Tile(grid, label, self.f)
+            t.set(value, color)
+            t.grid(row=n // 2, column=n % 2, sticky="ew", padx=(0 if n % 2 == 0 else 6, 0),
+                   pady=3)
+            grid.columnconfigure(n % 2, weight=1)
+        ui.Section(d, "Per craft", self.f, "net of cut and deposits").pack(
+            fill="x", padx=14, pady=(8, 4))
+        box = tk.Frame(d, bg=PANEL)
+        box.pack(fill="x", padx=14)
+        lines = [(p["id"], p["name"], p["n"], p["value"],
+                  "sell raw" if p["kind"] == "raw" else f"buy · {p['how']}")
+                 for p in r["parts"]]
+        lines.append((rec["item_id"], rec.get("name", ""), r["qty"], r["out_net"], "refined"))
+        for rid, name, qty, value, how in lines:
+            row = tk.Frame(box, bg=PANEL_2)
+            row.pack(fill="x", pady=1)
+            tk.Label(row, text=f"{qty:g}×", bg=PANEL_2, fg=MUTED, font=self.f.bold, width=5,
+                     anchor="e").pack(side="left")
+            tk.Label(row, text=self.item_name(rid, name), bg=PANEL_2, fg=self.quality_color(rid),
+                     font=self.f.body, anchor="w").pack(side="left", padx=4)
+            tk.Label(row, text=engine.gold_short(value) if value is not None else "no price",
+                     bg=PANEL_2, fg=TEXT if value is not None else BAD,
+                     font=self.f.body).pack(side="right", padx=6)
+            tk.Label(row, text=how, bg=PANEL_2, fg=DIM, font=self.f.small).pack(side="right",
+                                                                                padx=4)
+        ui.Section(d, "Demand", self.f, "units sold per day").pack(fill="x", padx=14,
+                                                                   pady=(10, 4))
+        for rid, name in [(p["id"], p["name"]) for p in r["parts"] if p["kind"] == "raw"] + \
+                [(rec["item_id"], rec.get("name", ""))]:
+            per = self._item_per_day(rid)
+            tk.Label(d, text=f"{self.item_name(rid, name)}: "
+                             f"{f'{per:,.1f}' if per is not None else 'no sales data'}",
+                     bg=PANEL, fg=MUTED, font=self.f.small, anchor="w").pack(fill="x", padx=16)
+        if r["missing"]:
+            tk.Label(d, text="No price for " + ", ".join(r["missing"]), bg=PANEL, fg=BAD,
+                     font=self.f.small, anchor="w", wraplength=DETAIL_WRAP,
+                     justify="left").pack(fill="x", padx=16, pady=(8, 0))
+
     def _level_start(self, prof):
         v = self.settings["skills"].get(prof)
         return max(1, int(v)) if v is not None else 1
@@ -769,6 +1002,11 @@ class App(tk.Tk):
         start, target = self._spin(self.lv_from, 1), self._spin(self.lv_to, 300)
         self.settings["level_target"] = target
         self.settings["level_trainer_only"] = self.lv_trainer.get()
+        try:
+            overtime = max(0, min(5, int(float(self.lv_overtime.get()))))
+        except (TypeError, ValueError):
+            overtime = 0
+        self.settings["working_overtime"] = overtime
         rows = (self.leveling_data.get("recipes") or {}).get(prof)
         self.level = None
         if not rows or not getattr(self, "priced", None):
@@ -800,7 +1038,8 @@ class App(tk.Tk):
         self.level = lv = leveling.plan(
             prof, rows, self.wt, pricer, items, self.priced, known, names, start, target,
             faction=self.settings.get("faction", "Horde"), trainer_only=self.lv_trainer.get(),
-            cooldown_items=cds)
+            cooldown_items=cds, overtime=overtime)
+        lv["overtime"] = overtime
         route = lv["route"]
         wt_note = ("Trainer fees, plan items and rank training from your What's Training "
                    "addon." if self.wt.get("path") else
@@ -809,8 +1048,9 @@ class App(tk.Tk):
         self.lv_note.configure(text=(
             f"The cheapest route from {start} to {target} at today's prices: each step crafts "
             f"one recipe for a run of skill points. Orange always gives a point; from yellow "
-            f"to gray the chance falls, (gray − skill) ÷ (gray − yellow), so Crafts counts "
-            f"the expected misses. Reagents use the cheapest of AH, vendor, or making them "
+            f"to gray the chance falls, (gray − skill) ÷ (gray − yellow)"
+            f"{f', plus {overtime * 4}% from Working Overtime (up to 100%; gray stays 0)' if overtime else ''}"
+            f", so Crafts counts the expected misses. Reagents use the cheapest of AH, vendor, or making them "
             f"with a profession you have. Learning a recipe: known ones are free, else "
             f"trainer fee or plan price (AH or vendor; Horde). Cooldown recipes are left out. "
             f"{wt_note} Click a step for its reagents; the left panel shows the shopping list."))
@@ -891,7 +1131,8 @@ class App(tk.Tk):
                          anchor="w", wraplength=DETAIL_WRAP, justify="left").pack(fill="x")
             per = []
             for s in range(step["from"], step["to"]):
-                per.append(engine.skillup_chance(s, rec["yellow"], rec["gray"]))
+                per.append(engine.skillup_chance(s, rec["yellow"], rec["gray"],
+                                                  lv.get("overtime", 0)))
             tk.Label(top, text=(f"Skill-up chance {per[0]:.0%} at {step['from']}, "
                                 f"{per[-1]:.0%} at {step['to'] - 1}. Expected "
                                 f"{step['crafts']:.1f} crafts; buy for {step['n']}."),
@@ -2072,9 +2313,12 @@ class App(tk.Tk):
         self.fill_crafts()
         self.fill_plan()
         self.fill_leveling()
+        self.fill_gathering()
         self.fill_recipes()
         if getattr(self, "current", None) == "leveling":
             self._level_detail(None)
+        elif getattr(self, "current", None) == "gathering":
+            self._gather_detail(None)
         elif not self.selected:
             self.show_detail(None)
 

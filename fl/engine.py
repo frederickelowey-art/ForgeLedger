@@ -528,15 +528,20 @@ def hours_to_sell(per_day):
 
 
 # ---------------------------------------------------------------- profession leveling
-def skillup_chance(skill: int, yellow: int, gray: int) -> float:
+OVERTIME_PER_POINT = 0.04  # Working Overtime legacy talent: +4% skill-up chance a point, 5 max
+
+
+def skillup_chance(skill: int, yellow: int, gray: int, overtime: int = 0) -> float:
     """Chance one craft raises the skill: certain while orange (below yellow), then falling in
     a straight line to nothing at gray, (gray - skill) / (gray - yellow), the formula players
-    measured in Classic."""
+    measured in Classic. Each point of the Working Overtime legacy talent adds 4%, capped at
+    100%; gray recipes still give nothing."""
     if skill >= gray:
         return 0.0
     if skill < yellow or gray <= yellow:
         return 1.0
-    return (gray - skill) / (gray - yellow)
+    bonus = max(0, min(5, overtime or 0)) * OVERTIME_PER_POINT
+    return min(1.0, (gray - skill) / (gray - yellow) + bonus)
 
 
 def learn_level(rec: dict) -> int:
@@ -548,14 +553,15 @@ def learn_level(rec: dict) -> int:
     return 1
 
 
-def level_route(recipes: list[dict], start: int, target: int) -> dict:
+def level_route(recipes: list[dict], start: int, target: int, overtime: int = 0) -> dict:
     """The cheapest way from skill `start` to `target`.
 
     recipes: {"key", "orange", "yellow", "gray", "each": copper per craft, "learn": one-time
     copper (trainer fee, plan price; 0 if known)}; recipes with each=None are skipped.
     Each step uses one recipe for a run of skill points; a point at skill s takes 1/chance(s)
-    crafts on average. Dynamic programming over skill points; a recipe's one-time cost is paid
-    once per run (a route that comes back to a recipe pays again, which rarely matters).
+    crafts on average (overtime: Working Overtime points). Dynamic programming over skill
+    points; a recipe's one-time cost is paid once per run (a route that comes back to a recipe
+    pays again, which rarely matters).
     Returns {"steps": [{"rec", "from", "to", "crafts", "reagents_cost", "learn"}], "total",
     "crafts", "stuck_at": skill no recipe can raise, or None}.
     """
@@ -580,7 +586,7 @@ def level_route(recipes: list[dict], start: int, target: int) -> dict:
             here = best[s] - st[0]
             if st[1] is None or here < st[1][0]:
                 st[1] = (here, s)
-            st[0] += r["each"] / skillup_chance(s, r["yellow"], r["gray"])
+            st[0] += r["each"] / skillup_chance(s, r["yellow"], r["gray"], overtime)
             total = st[1][0] + st[0] + (r.get("learn") or 0)
             if total < cand[0]:
                 cand = (total, r, st[1][1])
@@ -592,7 +598,8 @@ def level_route(recipes: list[dict], start: int, target: int) -> dict:
     steps, b = [], reached
     while b > start:
         r, a = back[b]
-        crafts = sum(1 / skillup_chance(s, r["yellow"], r["gray"]) for s in range(a, b))
+        crafts = sum(1 / skillup_chance(s, r["yellow"], r["gray"], overtime)
+                     for s in range(a, b))
         steps.append({"rec": r, "from": a, "to": b, "crafts": crafts,
                       "reagents_cost": crafts * r["each"], "learn": r.get("learn") or 0})
         b = a
