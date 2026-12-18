@@ -28,6 +28,7 @@ from fl.ui import (BAD, BG, BORDER, DIM, GOLD, GOLD_SOFT, GOOD, MUTED, PANEL, PA
 APP = "ForgeLedger"
 QUICK_HOURS = 6    # "Quick sale": the next sale at market price comes within this many hours
 QUICK_RATE = 0.6   # ...and at least this share of listings sell (TSM)
+SOURCE_ROWS = 5    # vendors/quests/drops listed per kind under "Where to get it"
 DETAIL_WRAP = 296  # text width in the detail panel, leaving room for its scrollbar
 UPDATE_CHECK_MINUTES = 10  # GitHub allows 60 unauthenticated checks an hour; this uses 6
 
@@ -102,6 +103,7 @@ class App(tk.Tk):
         self.umbral = store.load_umbral()
         self.rows, self.row_by_id, self.houses = [], {}, []
         self.caps, self.solo, self.casts_known = {}, {}, 0
+        self._source_fetching, self._source_errors = set(), {}
         self.msgs: queue.Queue = queue.Queue()
         self.busy = False
         self.sort = {"crafts": ("profit", True), "recipes": ("req", False), "plan": ("w60", True)}
@@ -665,8 +667,6 @@ class App(tk.Tk):
         if rec.get("required_estimated"):
             sub += " (trainer, est.)"
         tk.Label(top, text=sub, bg=PANEL, fg=MUTED, font=self.f.body, anchor="w").pack(fill="x")
-        tk.Label(top, text=rec.get("source") or "", bg=PANEL, fg=DIM, font=self.f.small,
-                 anchor="w", wraplength=DETAIL_WRAP, justify="left").pack(fill="x", pady=(2, 0))
 
         grid = tk.Frame(d, bg=PANEL)
         grid.pack(fill="x", padx=14, pady=8)
@@ -709,6 +709,7 @@ class App(tk.Tk):
                     "Included in profit.")
         tk.Label(d, text=rate, bg=PANEL, fg=DIM, font=self.f.small, anchor="w", justify="left",
                  wraplength=DETAIL_WRAP).pack(fill="x", padx=16)
+        self._source_section(d, rec, r)
         self._time_section(d, r)
 
         ui.Section(d, "Reagents", self.f, f"{len(r['parts'])} needed").pack(fill="x", padx=14,
@@ -809,6 +810,97 @@ class App(tk.Tk):
         canvas.bind("<Enter>", lambda e: canvas.bind_all("<MouseWheel>", wheel))
         canvas.bind("<Leave>", lambda e: canvas.unbind_all("<MouseWheel>"))
         return inner
+
+    def _source_section(self, d, rec, r):
+        """Where to get the recipe: trainer, or the plan's vendors/quests/drops (Zephras)."""
+        ui.Section(d, "Where to get it", self.f).pack(fill="x", padx=14, pady=(12, 4))
+        box = tk.Frame(d, bg=PANEL)
+        box.pack(fill="x", padx=16)
+
+        def line(text, color=TEXT, font=None, link=None, pady=0):
+            lb = tk.Label(box, text=text, bg=PANEL, fg=color, font=font or self.f.body,
+                          anchor="w", justify="left", wraplength=DETAIL_WRAP,
+                          cursor="hand2" if link else "")
+            lb.pack(fill="x", pady=(pady, 0))
+            if link:
+                lb.bind("<Button-1>", lambda e: webbrowser.open(link))
+            return lb
+
+        plan_id = rec.get("plan_item_id")
+        source = rec.get("source") or ""
+        if not plan_id:
+            if source.startswith("Learned automatically"):
+                line(source + ".")
+            else:
+                line(f"Taught by any {rec['profession']} trainer, at skill {req_text(rec)}.")
+            return
+        name = rec.get("plan_name") or f"Plan {plan_id}"
+        line(name + "  ↗", self.quality_color(plan_id), link=zephras_mod.item_url(plan_id))
+        extra = re.sub(r"^.*?skill \d+,?\s*", "", source) if "skill" in source else ""
+        if extra:
+            line("Needs " + extra, GOLD_SOFT)
+        if r["startup"]:
+            line(f"On the AH now: {engine.gold_short(r['startup'])}", GOLD_SOFT)
+        else:
+            line("Not on the AH right now", MUTED)
+
+        hit = store.cached_sources(plan_id)
+        if hit is None and plan_id in self._source_errors:
+            hit = {"error": self._source_errors.pop(plan_id)}
+        if hit is None:
+            line("Looking it up on Zephras…", DIM, self.f.small, pady=4)
+            self._fetch_sources(plan_id, rec["item_id"])
+            return
+        if hit.get("error"):
+            line(f"Couldn't reach Zephras: {hit['error']}", BAD, self.f.small, pady=4)
+            return
+        for lst in hit["lists"]:
+            limited = lst["title"].lower().startswith("sold in limited")
+            line(lst["title"] + (" (vendor restocks slowly)" if limited else ""), MUTED,
+                 self.f.small, pady=6)
+            rows = lst["rows"]
+            if limited:
+                line(", ".join(row[0] for row in rows))
+                continue
+            for row in rows[:SOURCE_ROWS]:
+                line(" · ".join(c for c in row if c))
+            if len(rows) > SOURCE_ROWS:
+                line(f"+ {len(rows) - SOURCE_ROWS} more on Zephras", DIM, self.f.small,
+                     link=zephras_mod.item_url(plan_id))
+        for note in hit["notes"]:
+            line(note, MUTED, self.f.small, pady=4)
+        if not hit["lists"] and not hit["notes"]:
+            new = " It's new in Forever." if rec.get("new_in_forever") else ""
+            line(f"Zephras has no vendor, quest or drop recorded for this plan yet.{new} "
+                 f"Players add these as they find them; the app checks again every few days. "
+                 f"Check the AH, or search for it on Wowhead ↗", MUTED, self.f.small, pady=4,
+                 link=f"https://www.wowhead.com/forever/item={plan_id}")
+        line("Sources: Zephras (player-recorded) ↗", DIM, self.f.small, pady=4,
+             link=zephras_mod.item_url(plan_id))
+
+    def _fetch_sources(self, plan_id, iid):
+        """Look a plan up on Zephras in the background, then redraw the detail if still shown."""
+        if plan_id in self._source_fetching:
+            return
+        self._source_fetching.add(plan_id)
+
+        def work():
+            try:
+                store.fetch_sources(plan_id)
+                err = None
+            except zephras_mod.ZephrasError as e:
+                err = str(e)
+            except Exception as e:  # a network or parsing surprise shouldn't kill the app
+                err = f"{type(e).__name__}: {e}"
+
+            def done():
+                self._source_fetching.discard(plan_id)
+                if err:
+                    self._source_errors[plan_id] = err
+                if str(self.selected) == str(iid):
+                    self.show_detail(iid)
+            self.after(0, done)
+        threading.Thread(target=work, daemon=True).start()
 
     def _time_section(self, d, r):
         rec = r["recipe"]

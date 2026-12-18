@@ -227,6 +227,29 @@ def update_cast_times(progress=print, client=None) -> int:
     return found
 
 
+SOURCE_RETRY = 3 * 24 * 3600  # Zephras's vendor/drop records grow as players upload
+
+
+def cached_sources(plan_id, now: float | None = None):
+    """Where a plan comes from, if looked up recently: parse_sources() output plus "checked",
+    or {"missing": True, ...} if Zephras has no page. None if it's due a (re)look."""
+    hit = _load("sources.json", {}).get(str(plan_id))
+    if hit and (now or time.time()) - hit.get("checked", 0) < SOURCE_RETRY:
+        return hit
+    return None
+
+
+def fetch_sources(plan_id, client=None) -> dict:
+    """Look a plan up on Zephras and cache it in sources.json. Raises ZephrasError."""
+    found = (client or zephras.ZephrasClient(pause=0)).item_sources(int(plan_id))
+    hit = {**(found or {"lists": [], "notes": []}), "missing": found is None,
+           "checked": time.time()}
+    cache = _load("sources.json", {})
+    cache[str(plan_id)] = hit
+    _save("sources.json", cache)
+    return hit
+
+
 # ------------------------------------------------------------------ prices
 def load_prices() -> dict:
     return _load("prices.json", {"updated": None, "house_id": None, "items": {}, "history": {}})

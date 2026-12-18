@@ -1,4 +1,4 @@
-"""Craft times (cast times) for WoW Forever recipes, from Zephras (zephras.com).
+"""Craft times (cast times) and plan sources for WoW Forever recipes, from Zephras (zephras.com).
 
 Zephras reads the Forever client's game files. Blizzard's API has no cast times, and SeeMeta
 doesn't list them. Zephras's robots.txt allows every public page; this reads two profession
@@ -6,11 +6,16 @@ pages and, for recipes learned from plans (whose cast time isn't on those pages)
 item's page, whose "Created by" table names the recipe and its cast time. Results are cached in
 recipes.json, so each item is read once.
 
+Where a plan comes from (vendors, quests, drops) is on the plan item's page, in the tab panels of
+its "comes from and what uses it" section. Zephras records vendors and drops from what players
+upload, so a new-in-Forever plan may have nothing recorded yet.
+
 Parsed by the text the game uses ("3 sec cast", "1 min cast") and Zephras's record links
 (/forever/enUS/spell/ID/, /forever/enUS/item/ID/), not by CSS class names.
 """
 from __future__ import annotations
 
+import html
 import re
 import time
 import urllib.error
@@ -28,6 +33,13 @@ CELL_RE = re.compile(r"<td[^>]*>(.*?)</td>", re.S)
 SPELL_RE = re.compile(r'href="/forever/enUS/spell/(\d+)/"')
 ITEM_RE = re.compile(r'href="/forever/enUS/item/(\d+)/"')
 CAST_RE = re.compile(r">\s*(\d+(?:\.\d+)?)\s+(sec|min)\s+cast\s*<")
+PANEL_RE = re.compile(r'<section[^>]*\bid="([\w-]+)"[^>]*role="tabpanel"[^>]*>(.*?)</section>', re.S)
+H2_RE = re.compile(r"<h2[^>]*>(.*?)</h2>", re.S)
+P_RE = re.compile(r"<p[^>]*>(.*?)</p>", re.S)
+A_RE = re.compile(r"<a[^>]*>(.*?)</a>(.*)", re.S)
+SPAN_RE = re.compile(r"<span[^>]*>(.*?)</span>", re.S)
+SKIP_PANELS = {"classic"}  # "Compared with Classic": not a source
+BOILERPLATE = ("The vendor seen most often", "No player has looted")
 
 
 class ZephrasError(Exception):
@@ -82,6 +94,45 @@ def parse_item(html: str):
     return None
 
 
+def _text(fragment: str) -> str:
+    t = re.sub(r"<[^>]+>", " ", fragment)
+    return html.unescape(re.sub(r"\s+", " ", t)).strip()
+
+
+def _cell(fragment: str) -> str:
+    """A table cell as text; a link with a subtitle reads "Sumi (Blacksmithing Supplier)"."""
+    m = A_RE.search(fragment)
+    if not m:
+        return _text(fragment)
+    extra = [_text(x) for x in SPAN_RE.findall(m.group(2))]
+    extra = [x for x in extra if x]
+    return _text(m.group(1)) + (f" ({', '.join(extra)})" if extra else "")
+
+
+def parse_sources(page: str) -> dict:
+    """Where an item comes from, from its page's tab panels:
+    {"lists": [{"title": "Sold by", "rows": [["Sumi (Blacksmithing Supplier)", "Orgrimmar",
+    "30 silver"], ...]}, ...], "notes": ["A world drop: ..."]}. Empty lists: nothing recorded."""
+    lists, notes = [], []
+    for pid, body in PANEL_RE.findall(page):
+        if pid in SKIP_PANELS:
+            continue
+        h = H2_RE.search(body)
+        title = re.sub(r"\s*\d+$", "", _text(h.group(1))) if h else pid.replace("-", " ").title()
+        rows = []
+        for row in ROW_RE.finditer(body.split("<tbody", 1)[-1] if "<tbody" in body else ""):
+            cells = [_cell(c) for c in CELL_RE.findall(row.group(1))]
+            if any(cells):
+                rows.append(cells)
+        if rows:
+            lists.append({"title": title, "rows": rows})
+        for p in P_RE.findall(body):
+            t = _text(p)
+            if t and not t.startswith(BOILERPLATE) and t not in notes:
+                notes.append(t)
+    return {"lists": lists, "notes": notes}
+
+
 class ZephrasClient:
     def __init__(self, opener=None, pause=PAUSE):
         self._get = opener or _http
@@ -97,3 +148,14 @@ class ZephrasClient:
             return parse_item(self._get(f"{BASE}/item/{item_id}/"))
         except NotFound:
             return None
+
+    def item_sources(self, item_id: int):
+        """parse_sources() for an item, or None if Zephras has no page for it."""
+        try:
+            return parse_sources(self._get(f"{BASE}/item/{item_id}/"))
+        except NotFound:
+            return None
+
+
+def item_url(item_id: int) -> str:
+    return f"{BASE}/item/{item_id}/"

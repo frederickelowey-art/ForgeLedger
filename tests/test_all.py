@@ -3,6 +3,7 @@ import json
 import os
 import re
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -282,6 +283,53 @@ class TimeTests(unittest.TestCase):
         item = '<h2>Created by</h2><table><tr><td>Azure Skyforged Chain <span>3 sec cast</span>'
         self.assertEqual(zephras.parse_item(item), 3.0)
         self.assertIsNone(zephras.parse_item("<p>No recipe makes this</p>"))
+
+
+class SourceTests(unittest.TestCase):
+    """Zephras plan pages: markup copied from real ones (12162, 7975), trimmed."""
+    VENDOR = ('<section id="sold-by" role="tabpanel"><div><h2 id="sold-title">Sold by <span>2'
+              '</span></h2></div><div><table><thead><tr><th>Vendor</th><th>Zone</th><th>Price</th>'
+              '</tr></thead><tbody><tr><td><a href="/forever/enUS/npc/3356/">Sumi</a><span>'
+              'Blacksmithing Supplier</span></td><td>Orgrimmar</td><td><span><span>30<span> '
+              'silver</span></span></span></td></tr></tbody></table></div><p>The vendor seen most '
+              'often is first.</p></section><section id="limited-stock" role="tabpanel"><div><h2>'
+              'Sold in limited stock <span>1</span></h2></div><table><thead><tr><th>Vendor</th>'
+              '</tr></thead><tbody><tr><td><a href="/forever/enUS/npc/2843/">Jutak</a></td><td>1'
+              '</td></tr></tbody></table></section><section id="classic" role="tabpanel"><h2>'
+              'Compared with Classic</h2><p>Same as Classic</p></section>')
+    DROP = ('<section id="dropped-by" role="tabpanel"><div><h2>Dropped by <span>0</span></h2>'
+            '</div><p>No player has looted this item from a kill yet.</p><h3>In WoW Classic&#39;s '
+            'data</h3><p>A world drop: it can drop from many creatures.</p></section>')
+
+    def test_parse(self):
+        from fl import zephras
+        got = zephras.parse_sources(self.VENDOR)
+        self.assertEqual(got["lists"], [
+            {"title": "Sold by", "rows": [["Sumi (Blacksmithing Supplier)", "Orgrimmar",
+                                           "30 silver"]]},
+            {"title": "Sold in limited stock", "rows": [["Jutak", "1"]]}])
+        self.assertEqual(got["notes"], [])  # boilerplate and the Classic comparison left out
+        got = zephras.parse_sources(self.DROP)
+        self.assertEqual(got, {"lists": [], "notes": ["A world drop: it can drop from many "
+                                                      "creatures."]})
+        self.assertEqual(zephras.parse_sources("<p>new plan</p>"), {"lists": [], "notes": []})
+
+    def test_cache(self):
+        from fl import zephras
+        calls = []
+
+        def opener(url):
+            calls.append(url)
+            if "/404/" in url:
+                raise zephras.NotFound("404")
+            return self.VENDOR
+        client = zephras.ZephrasClient(opener, pause=0)
+        self.assertIsNone(store.cached_sources(12162))
+        hit = store.fetch_sources(12162, client)
+        self.assertEqual(hit["lists"][0]["rows"][0][1], "Orgrimmar")
+        self.assertEqual(store.cached_sources(12162)["lists"], hit["lists"])
+        self.assertIsNone(store.cached_sources(12162, now=time.time() + store.SOURCE_RETRY + 1))
+        self.assertTrue(store.fetch_sources(404, client)["missing"])
 
 
 class SalesTests(unittest.TestCase):

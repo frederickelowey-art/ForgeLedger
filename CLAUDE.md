@@ -46,6 +46,9 @@ that context.
   (Blizzard's API and SeeMeta have none). Two profession pages give trainer recipes; plan
   recipes need one item page each ("Created by" table). Cached per recipe in recipes.json
   (`cast`, `cast_checked`); robots.txt allows it. Credit "Craft times: Zephras" on the Plan page.
+  The detail panel's "Where to get it" reads the plan item's page too (vendors, quests, drops;
+  player-recorded, so new Forever plans often show nothing yet), cached in sources.json for 3 days
+  and fetched in the background when a craft is clicked.
 - Time planning (`engine.TimePlanner`, `plan_window`): per craft, every buy-or-craft choice for
   its reagents (e.g. smelt your own bars) as Pareto options of (cost, seconds); seconds = cast
   times only (the owner asked to leave posting time out). Each window (15/30/45/60 min) is filled
