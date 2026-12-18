@@ -70,42 +70,86 @@ local function ranksNeeded(ranks, start, target)
   return out
 end
 
--- -> { steps = { { rec, from, to, crafts, n, cost } }, ranks, shopping = { { id, qty, unit, src } }, reagents,
---      learn, rankFees, total, crafts, stuckAt } or nil, why
-function ns.Route(line, start, target, ot)
-  local data = ForgeLedgerData
-  if not data then return nil, "No data from the ForgeLedger app yet. Open the app, then /reload." end
-  local p = data.profs and data.profs[line]
-  if not p then return nil, "The app has no leveling data for this profession." end
-  ot = math.max(0, math.min(5, ot or data.overtime or 0))
-  local ch = chain(line, target, ot)
-  if not ch then return nil, "No route to " .. target .. ". Update the ForgeLedger app, then /reload." end
+-- Spare reagents: crafting from yellow up is luck, so buying for the expected number of crafts runs
+-- short about half the time. Each step's crafts are a sum of geometric tries (one per skill point, chance
+-- p each: mean 1/p, variance (1-p)/p^2); buying for mean + z * sd covers the step with that confidence
+-- (normal approximation). ForgeLedgerOptions.spare = the confidence in percent, 0 for none; default 90.
+ns.SPARE = { 0, 75, 90, 98 }
+local Z = { [0] = 0, [75] = 0.674, [90] = 1.282, [98] = 2.054 }
+
+function ns.Spare()
+  local o = ns.opts and ns.opts()
+  local v = o and o.spare
+  if v == nil or not Z[v] then v = 90 end
+  return v
+end
+
+-- the steps the app's chain gives from `start`: { { rec, from, to } }, and where it stops
+local function chainSteps(p, ch, start, target)
   local steps, a = {}, math.max(1, start)
-  local stuckAt
   while a < target do
     local c = ch[a]
-    if not c then stuckAt = a; break end
+    if not c then return steps, a end
     local rec, b = p.recipes[c[1]], c[2]
     local last = steps[#steps]
     if last and last.rec == rec and last.to == a then
       last.to = b
     else
-      last = { rec = rec, from = a, to = b, crafts = 0 }
-      steps[#steps + 1] = last
-    end
-    for s = a, b - 1 do
-      local chance = ns.Chance(s, rec, ot)
-      last.crafts = last.crafts + (chance > 0 and 1 / chance or 0)
+      steps[#steps + 1] = { rec = rec, from = a, to = b }
     end
     a = b
   end
+  return steps, nil
+end
+
+-- a kept route's steps from `start` on (the ones already passed drop off)
+local function lockedSteps(lock, start, target)
+  local steps, reached = {}, start
+  for _, st in ipairs(lock.steps or {}) do
+    if st.to > start then
+      steps[#steps + 1] = { rec = st.rec, from = math.max(st.from, start), to = st.to }
+      reached = st.to
+    end
+  end
+  return steps, reached < target and reached or nil
+end
+
+-- -> { steps = { { rec, from, to, crafts, n, spare, cost } }, ranks, shopping = { { id, qty, unit, src } },
+--      reagents, learn, rankFees, total, crafts, stuckAt, locked } or nil, why
+-- With `lock` (a kept route, see ns.Lock) its steps are followed, at the prices it was kept with.
+function ns.Route(line, start, target, ot, lock)
+  local data = ForgeLedgerData
+  if not data then return nil, "No data from the ForgeLedger app yet. Open the app, then /reload." end
+  local p = data.profs and data.profs[line]
+  if not p and not lock then return nil, "The app has no leveling data for this profession." end
+  ot = math.max(0, math.min(5, ot or data.overtime or 0))
+  local steps, stuckAt
+  if lock then
+    steps, stuckAt = lockedSteps(lock, math.max(1, start), target)
+  else
+    local ch = chain(line, target, ot)
+    if not ch then return nil, "No route to " .. target .. ". Update the ForgeLedger app, then /reload." end
+    steps, stuckAt = chainSteps(p, ch, start, target)
+  end
+  local z = Z[ns.Spare()] or 0
   local shop, byId = {}, {}
-  local reagents, learn, crafts = 0, 0, 0
+  local reagents, learn, crafts, spareCost = 0, 0, 0, 0
   for _, st in ipairs(steps) do
-    st.n = math.ceil(st.crafts - 1e-9)
-    st.cost = st.crafts * (st.rec.e or 0)
+    local mean, var = 0, 0
+    for s = st.from, st.to - 1 do
+      local chance = ns.Chance(s, st.rec, ot)
+      if chance > 0 then
+        mean = mean + 1 / chance
+        var = var + (1 - chance) / (chance * chance)
+      end
+    end
+    st.crafts = mean
+    st.n = math.ceil(mean - 1e-9)
+    st.spare = math.max(0, math.ceil(mean + z * math.sqrt(var) - 1e-9) - st.n)
+    st.cost = mean * (st.rec.e or 0)
     learn = learn + (st.rec.c or 0)
     crafts = crafts + st.n
+    spareCost = spareCost + st.spare * (st.rec.e or 0)
     for _, part in ipairs(ns.Parts(st.rec)) do
       local s = byId[part.id]
       if not s then
@@ -113,17 +157,116 @@ function ns.Route(line, start, target, ot)
         byId[part.id] = s
         shop[#shop + 1] = s
       end
-      s.qty = s.qty + part.n * st.n
+      s.qty = s.qty + part.n * (st.n + st.spare)
     end
   end
   for _, s in ipairs(shop) do reagents = reagents + s.qty * s.unit end
   table.sort(shop, function(x, y) return x.qty * x.unit > y.qty * y.unit end)
-  local ranks = ranksNeeded(p.ranks, start, target)
+  local ranks = ranksNeeded(p and p.ranks or lock.ranks, start, target)
   local rankFees = 0
   for _, r in ipairs(ranks) do rankFees = rankFees + (r.cost or 0) end
   return { steps = steps, ranks = ranks, shopping = shop, reagents = reagents, learn = learn, rankFees = rankFees,
-           total = reagents + learn + rankFees, crafts = crafts, stuckAt = stuckAt, left = p.left or 0 }
+           total = reagents + learn + rankFees, crafts = crafts, stuckAt = stuckAt, left = p and p.left or 0,
+           spareCost = spareCost, locked = lock }
 end
+
+-- ------------------------------------------------------------------ keeping a route
+-- Prices change, and with them the cheapest route; once you've started on one (bought one of its
+-- reagents, or gained a point in the profession while it was shown) it's kept until the target or
+-- until you let it go. Per character: ForgeLedgerOptions.routes[line] =
+--   { target, t = when kept, prices = the app's price time, steps = { { rec = copy, from, to } }, ranks }
+-- and the last route shown from the character's own skill waits in ForgeLedgerOptions.shown[line].
+local function store(key)
+  local o = ns.opts and ns.opts()
+  if not o then return {} end
+  if type(o[key]) ~= "table" then o[key] = {} end
+  return o[key]
+end
+
+local function copyRec(rec)
+  local out = {}
+  for k, v in pairs(rec) do
+    if type(k) == "string" and k:sub(1, 1) ~= "_" then out[k] = v end
+  end
+  return out
+end
+
+local function snapshot(line, route, target, from)
+  local data = ForgeLedgerData
+  local p = data and data.profs and data.profs[line]
+  local steps = {}
+  for _, st in ipairs(route.steps) do
+    steps[#steps + 1] = { rec = copyRec(st.rec), from = st.from, to = st.to }
+  end
+  local items = {}
+  for _, s in ipairs(route.shopping) do items[s.id] = true end
+  return { target = target, from = from, prices = data and data.prices or 0, steps = steps,
+           ranks = p and p.ranks, items = items }
+end
+
+-- the route kept for a profession, or nil (dropped once the character reaches its target)
+function ns.Lock(line, skill)
+  local kept = store("routes")
+  local lock = kept[line]
+  if lock and skill and skill >= (lock.target or 0) then kept[line] = nil; return nil end
+  return lock
+end
+
+function ns.Unlock(line)
+  store("routes")[line] = nil
+end
+
+local function keep(line, why)
+  local pending = store("shown")[line]
+  if not pending or store("routes")[line] then return end
+  pending.t, pending.why = time(), why
+  pending.items = nil
+  store("routes")[line] = pending
+  store("shown")[line] = nil
+  if ns.say then
+    ns.say(string.format("kept your %s route to %d (%s); it won't change with new prices. Unlock it in the window.",
+      (ForgeLedgerData and ForgeLedgerData.profs and ForgeLedgerData.profs[line] and ForgeLedgerData.profs[line].name)
+        or "leveling", pending.target or 0, why))
+  end
+end
+
+function ns.KeepNow(line, route, target, from)
+  store("shown")[line] = snapshot(line, route, target, from)
+  keep(line, "kept by hand")
+end
+
+-- the window shows a route from the character's own skill: remember it, in case they start on it
+function ns.Shown(line, route, target, from)
+  if store("routes")[line] or not route or #route.steps == 0 then return end
+  local pending = store("shown")[line]
+  -- the skill rose since the route was last shown (whichever event handler runs first): keep that one
+  if type(pending) == "table" and pending.from and from > pending.from and from < (pending.target or 0) then
+    keep(line, "you started leveling")
+    return
+  end
+  store("shown")[line] = snapshot(line, route, target, from)
+end
+
+-- a purchase of one of a shown route's reagents keeps that route
+function ns.BoughtFor(id)
+  for line, pending in pairs(store("shown")) do
+    if type(pending) == "table" and pending.items and pending.items[id] then keep(line, "you bought its reagents") end
+  end
+end
+
+-- a skill point gained in a profession whose route was shown keeps it
+local watch = CreateFrame("Frame")
+pcall(watch.RegisterEvent, watch, "SKILL_LINES_CHANGED")
+watch:SetScript("OnEvent", function()
+  pcall(function()
+    for line, p in pairs(ns.MyProfessions()) do
+      local pending = store("shown")[line]
+      if type(pending) == "table" and pending.from and p.skill > pending.from and p.skill < (pending.target or 0) then
+        keep(line, "you started leveling")
+      end
+    end
+  end)
+end)
 
 -- Working Overtime, from the character's Legacy Professions tree (a trait tree: Blizzard's
 -- Constants.LegacyConsts.LEGACY_TREE_PROFESSIONS_ID = 1187; the perk is node 110290, spell 1225451).
@@ -226,6 +369,7 @@ local function record(id, n)
   b.n, b.t = b.n + n, time()
   list[id] = b
   if mailOpen then mailSeen[id] = bagCount(id) end
+  pcall(ns.BoughtFor, id)
   if ns.RefreshLeft then ns.RefreshLeft() end
 end
 

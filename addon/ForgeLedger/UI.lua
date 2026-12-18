@@ -197,6 +197,25 @@ local function buildLeft(parent)
   left.title = text(p, "GameFontHighlightLarge", C.title, 17)
   left.title:SetPoint("TOPLEFT", 14, -14)
   left.title:SetWidth(LEFT_W - 28)
+  -- spare reagents for bad luck on the leveling route (click to change)
+  left.spare = flatButton(p, "", 72, 18, function()
+    local cur, nxt = ns.Spare(), ns.SPARE[1]
+    for i, v in ipairs(ns.SPARE) do
+      if v == cur then nxt = ns.SPARE[i % #ns.SPARE + 1] end
+    end
+    ns.opts().spare = nxt
+    ns.Refresh()
+  end)
+  left.spare:SetPoint("TOPRIGHT", -12, -62)
+  left.spare:SetScript("OnEnter", function(self)
+    self:SetBackdropColor(hex(C.hover))
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:AddLine("Spare reagents", 1, 0.82, 0)
+    GameTooltip:AddLine("From yellow up a craft can miss, so the number of crafts is luck. The list buys enough "
+      .. "for each step to finish this often; orange steps never need spares. Click to change.", 0.8, 0.8, 0.8, true)
+    GameTooltip:Show()
+  end)
+  left.spare:HookScript("OnLeave", function() GameTooltip:Hide() end)
   left.sub = text(p, "GameFontHighlightSmall", C.muted)
   left.sub:SetPoint("TOPLEFT", left.title, "BOTTOMLEFT", 0, -4)
   left.sub:SetWidth(LEFT_W - 28)
@@ -303,17 +322,25 @@ function ns.RefreshLeft()
   local cfoot
   if state.page == "crafts" then
     list, title, sub, cfoot = craftsLeft()
+  end
+  left.spare:SetShown(state.page ~= "crafts" and route ~= nil)
+  local spare = ns.Spare()
+  left.spare.label:SetText(spare > 0 and string.format("Spare: %d%%", spare) or "Spare: none")
+  if state.page == "crafts" then
+    -- the Crafts page's list, from craftsLeft above
   elseif route then
     local st = state.sel and route.steps[state.sel]
     if st then
       title = st.rec.n
-      sub = string.format("%d-%d · ×%d crafts · %s  (click again for all)", st.from, st.to, st.n, ns.Money(st.cost))
+      sub = string.format("%d-%d · ×%d crafts%s · %s  (click again for all)", st.from, st.to, st.n,
+        st.spare > 0 and (" +" .. st.spare .. " spare") or "", ns.Money(st.cost))
       for _, part in ipairs(ns.Parts(st.rec)) do
-        list[#list + 1] = { id = part.id, qty = part.n * st.n, unit = part.unit, src = part.src }
+        list[#list + 1] = { id = part.id, qty = part.n * (st.n + st.spare), unit = part.unit, src = part.src }
       end
     else
       list = route.shopping
       sub = "Everything for the route · " .. ns.Money(route.reagents)
+        .. (route.spareCost > 0 and (" (spares " .. ns.Money(route.spareCost) .. ")") or "")
     end
   end
   left.title:SetText(title)
@@ -322,7 +349,7 @@ function ns.RefreshLeft()
   for _, s in ipairs(list) do
     if owned(s.id) >= math.ceil(s.qty - 1e-6) then done = done + 1 end
   end
-  left.section.sub:SetText(#list > 0 and (#list .. " kinds · " .. done .. " done") or "")
+  left.section.sub:SetText(#list > 0 and (done .. "/" .. #list .. " done") or "")
   state.shopOffset = math.max(0, math.min(state.shopOffset, #list - SHOP_ROWS))
   for i, r in ipairs(left.rows) do
     local s = list[i + state.shopOffset]
@@ -361,8 +388,8 @@ end
 
 -- ---------------------------------------------------------------- leveling page
 local lv = {}
-local COLS = { { "Skill", 66, "LEFT" }, { "Recipe", 176, "LEFT" }, { "Crafts", 46, "RIGHT" }, { "Or.", 34, "RIGHT" },
-               { "Ye.", 34, "RIGHT" }, { "Gr.", 34, "RIGHT" }, { "Gy.", 34, "RIGHT" }, { "Learn from", 146, "LEFT" },
+local COLS = { { "Skill", 66, "LEFT" }, { "Recipe", 176, "LEFT" }, { "Crafts", 58, "RIGHT" }, { "Or.", 34, "RIGHT" },
+               { "Ye.", 34, "RIGHT" }, { "Gr.", 34, "RIGHT" }, { "Gy.", 34, "RIGHT" }, { "Learn from", 134, "LEFT" },
                { "Reagents", 70, "RIGHT" } }
 
 local function placeCells(row, fontTemplate)
@@ -385,6 +412,31 @@ local function buildLeveling(parent)
   local title = text(p, "GameFontHighlightLarge", C.title, 17)
   title:SetPoint("TOPLEFT", 16, -14)
   title:SetText("Cheapest way to level")
+  lv.keep = flatButton(p, "Keep this route", 112, 22, function()
+    if not route then return end
+    if route.locked then
+      ns.Unlock(state.line)
+    else
+      ns.KeepNow(state.line, route, state.target, state.shownFrom)
+    end
+    state.sel, state.offset = nil, 0
+    ns.Refresh()
+  end)
+  lv.keep:SetPoint("TOPRIGHT", -16, -12)
+  lv.keep:SetScript("OnEnter", function(self)
+    self:SetBackdropColor(hex(C.hover))
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+    if route and route.locked then
+      GameTooltip:AddLine("Let this route go", 1, 0.82, 0)
+      GameTooltip:AddLine("Go back to the cheapest route at the app's latest prices.", 0.8, 0.8, 0.8, true)
+    else
+      GameTooltip:AddLine("Keep this route", 1, 0.82, 0)
+      GameTooltip:AddLine("New prices from the app won't change it. A route is also kept by itself once you buy "
+        .. "one of its reagents or gain a point while it's shown; it's let go at the target.", 0.8, 0.8, 0.8, true)
+    end
+    GameTooltip:Show()
+  end)
+  lv.keep:HookScript("OnLeave", function() GameTooltip:Hide() end)
   lv.note = text(p, "GameFontHighlightSmall", C.muted)
   lv.note:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -6)
   lv.note:SetPoint("RIGHT", -16, 0)
@@ -573,7 +625,7 @@ function ns.RefreshTable()
         local c = r.cells
         c[1]:SetText(st.from .. "-" .. st.to); paint(c[1], C.text)
         c[2]:SetText(rec.n); c[2]:SetTextColor(itemColor(rec.i))
-        c[3]:SetText("×" .. st.n); paint(c[3], C.text)
+        c[3]:SetText("×" .. st.n .. (st.spare > 0 and (" +" .. st.spare) or "")); paint(c[3], C.text)
         local colors = { { "o", C.orange }, { "y", C.yellow }, { "g", C.green }, { "x", C.gray } }
         for j, k in ipairs(colors) do
           c[3 + j]:SetText(rec[k[1]] and tostring(rec[k[1]]) or "-")
@@ -635,7 +687,13 @@ function ns.RefreshLeveling()
     c:SetShown(shown(c.line, mine, open, data))
   end
   layoutChips()
-  local from = state.from or (mine[state.line] and mine[state.line].skill) or 1
+  local skill = mine[state.line] and mine[state.line].skill
+  local lock = ns.Lock(state.line, skill)
+  -- a kept route: its target, unless another one was picked
+  if lock and state.lockedLine ~= state.line then
+    state.lockedLine, state.target = state.line, lock.target
+  end
+  local from = state.from or skill or 1
   from = math.max(1, math.min(299, from))
   if state.target <= from then
     for _, t in ipairs(ns.TARGETS) do
@@ -648,7 +706,19 @@ function ns.RefreshLeveling()
   -- Working Overtime: the character's own rank from its Legacy tree; the app's setting if unreadable
   local ot, otSource = ns.ReadOvertime(), "Legacy tree"
   if not ot then ot, otSource = data and data.overtime or 0, "app setting" end
-  route, why = ns.Route(state.line, from, state.target, ot)
+  local live
+  if lock and lock.target == state.target then
+    route, why = ns.Route(state.line, from, state.target, ot, lock)
+    live = ns.Route(state.line, from, state.target, ot)
+  else
+    route, why = ns.Route(state.line, from, state.target, ot)
+    -- shown from the character's own skill: remembered, so starting on it keeps it
+    if route and not state.from and skill then ns.Shown(state.line, route, state.target, from) end
+  end
+  state.shownFrom = from
+  lv.keep:SetShown(route ~= nil)
+  lv.keep.label:SetText(route and route.locked and "Unlock route" or "Keep this route")
+  lv.keep:SetBackdropBorderColor(hex(route and route.locked and C.gold or C.border))
   lv.ot:SetText(ot .. "/5")
   -- the chance is multiplied: x1.20 at 5/5
   lv.otWhere:SetText(otSource == "Legacy tree" and string.format("×%.2f", 1 + ot * 0.04)
@@ -657,13 +727,25 @@ function ns.RefreshLeveling()
     lv.note:SetText(why or "")
     for _, t in ipairs(lv.tiles) do t:Set("-", C.muted) end
   else
-    lv.note:SetText(string.format("From %d to %d at the app's prices (%s). Orange always gives a point; from yellow "
-      .. "to gray the chance falls, so Crafts counts the expected misses. Click a step for its reagents.",
-      from, state.target, data.prices and data.prices > 0 and ("prices " .. ago(data.prices)) or "no prices"))
+    if route.locked then
+      local diff = live and (live.total - route.total)
+      local cmp = ""
+      if live and math.abs(diff) >= 100 then
+        cmp = diff < 0 and (" Today's cheapest route costs " .. ns.Money(-diff) .. " less (for reagents you don't have yet).")
+          or (" It's still cheaper than today's route by " .. ns.Money(diff) .. ".")
+      end
+      lv.note:SetText(string.format("Kept route (%s, %s): followed at the prices then; new prices won't change it.%s",
+        route.locked.why or "kept", route.locked.t and ago(route.locked.t) or "", cmp))
+    else
+      lv.note:SetText(string.format("From %d to %d at the app's prices (%s). Orange always gives a point; from yellow "
+        .. "to gray the chance falls, so Crafts counts the expected misses (+ spares). Click a step for its reagents.",
+        from, state.target, data.prices and data.prices > 0 and ("prices " .. ago(data.prices)) or "no prices"))
+    end
     local name = data.profs[state.line].name
     local reached = route.steps[#route.steps] and route.steps[#route.steps].to or from
     lv.tiles[1]:Set(ns.Money(route.total), C.goldSoft, name .. " " .. from .. "-" .. reached)
-    lv.tiles[2]:Set(ns.Money(route.reagents), C.text, #route.shopping .. " kinds of reagent")
+    lv.tiles[2]:Set(ns.Money(route.reagents), C.text, #route.shopping .. " kinds of reagent"
+      .. (route.spareCost > 0 and (" · spares " .. ns.Money(route.spareCost)) or ""))
     lv.tiles[3]:Set(ns.Money(route.learn + route.rankFees), C.text,
       "recipes " .. ns.Money(route.learn) .. " · ranks " .. ns.Money(route.rankFees))
     lv.tiles[4]:Set(ns.num and ns.num(route.crafts) or tostring(route.crafts), C.text, #route.steps .. " steps")

@@ -129,6 +129,14 @@ that context.
   its next load. Checks: faction, and prices must match the API's (no ruleset in-game). State in
   addon.json. The collector also collects. Auctionator on Forever only does a browse scan and
   saves one daily min per item (CBOR); wowfah keeps its scan in memory only.
+- Kept routes and spares (owner's ask, 1.24.0; a price update once swapped the route after they had
+  bought its reagents, and they kept running short): the addon keeps a route per character
+  (`ForgeLedgerOptions.routes[line]`, recipe copies + steps + ranks, at the prices then) once they
+  buy one of its reagents or gain a point while it was shown (`shown[line]`), or by the "Keep this
+  route" button; dropped at the target or with Unlock, and the note compares today's route. The
+  shopping list buys for mean + z·sd crafts per step (sum of geometric tries; `spare` = 0/75/90/98%,
+  default 90; simulated coverage 91-95% at 90, against 61-73% for the plain expected count).
+  In game only; the app's Leveling tab still shows expected crafts.
 - Item tooltips (owner's ask, 1.23.0, replacing TSM's): Tooltip.lua adds the app's price
   (`ForgeLedgerPrices` in Data.lua, `addon.prices_lua`: value / min / sold per day / avg sale per
   item), the cheapest listing in the session's in-game read, vendor price, crafting cost and

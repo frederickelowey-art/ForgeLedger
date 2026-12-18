@@ -218,6 +218,7 @@ if hooksecurefunc then
       if id and price and price > 0 then
         stack = math.max(1, stack or 1)
         ns.RecordBuy(id, qty or stack, price / stack, "Vendor")
+        if ns.BoughtFor then pcall(ns.BoughtFor, id) end
       end
     end)
   end)
