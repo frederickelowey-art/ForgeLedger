@@ -75,6 +75,11 @@ that context.
   Blizzard, SeeMeta and Umbral responses copied from real ones.
 - Keep it to the standard library (no pip installs on the owner's PC).
 - Don't scrape **wowfah.com**: its terms forbid automated collection. Linking to it is fine.
+- Don't fetch from **Wowhead** either: ZAM's EULA (Section 8, corp.fanbyte.com/legal/terms) bans
+  access by "spiders, robots, crawlers, data mining tools", and their staff say scraping is against
+  the terms. Links that open Wowhead in the owner's browser are fine (the detail panel has one per
+  plan). SeeMeta has no item pages of its own (it links to Wowhead), so Zephras is the plan-source
+  data.
 - Recipe data and some endpoint shapes are unofficial for Forever. Fail with a clear message,
   never with silently wrong numbers.
 

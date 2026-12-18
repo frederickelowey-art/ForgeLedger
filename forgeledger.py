@@ -887,10 +887,11 @@ class App(tk.Tk):
         if not hit["lists"] and not hit["notes"]:
             new = " It's new in Forever." if rec.get("new_in_forever") else ""
             line(f"Zephras has no vendor, quest or drop recorded for this plan yet.{new} "
-                 f"Players add these as they find them; the app checks again every few days. "
-                 f"Check the AH, or search for it on Wowhead ↗", MUTED, self.f.small, pady=4,
-                 link=f"https://www.wowhead.com/forever/item={plan_id}")
-        line("Sources: Zephras (player-recorded) ↗", DIM, self.f.small, pady=4,
+                 f"Players add these as they find them; the app checks again every few days.",
+                 MUTED, self.f.small, pady=4)
+        line("Look it up on Wowhead ↗  (opens in your browser)", GOLD_SOFT, self.f.body,
+             pady=6, link=f"https://www.wowhead.com/forever/item={plan_id}")
+        line("Sources: Zephras (player-recorded) ↗", DIM, self.f.small, pady=2,
              link=zephras_mod.item_url(plan_id))
 
     def _fetch_sources(self, plan_id, iid):
