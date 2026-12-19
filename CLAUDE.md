@@ -169,7 +169,7 @@ that context.
 - Item tooltips (owner's ask, 1.23.0, replacing TSM's): Tooltip.lua adds the app's price
   (`ForgeLedgerPrices` in Data.lua, `addon.prices_lua`: value / min / sold per day / avg sale per
   item), the cheapest listing in the session's in-game read, vendor price, crafting cost and
-  profit (ForgeLedgerCrafts), inventory per character and buy/sell history. Ledger.lua keeps
+  profit (ForgeLedgerCrafts), inventory per character and buy/sell history (Sold shows the count and the latest unit price only, owner's ask 1.28.2). Ledger.lua keeps
   those in `ForgeLedgerAccount` (account-wide): bags always, bank / mail / own auctions when
   open; buys from the AH purchase hooks (price from the commodity results or the buyout) and
   BuyMerchantItem; sales from mailbox "seller" invoices (once each, keyed by item, count, bid

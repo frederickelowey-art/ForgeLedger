@@ -125,9 +125,11 @@ local function addLines(tt, id)
     line(tt, "Last purchased", ago(hist.buys[#hist.buys].t), true)
   end
   if hist and #hist.sales > 0 then
-    local n, av, lo, hi = spread(hist.sales)
-    line(tt, "Sold", string.format("%d (%s / %s / %s)", n, money(lo), money(av), money(hi)), false, GOLD)
-    line(tt, "Last sold", ago(hist.sales[#hist.sales].t), true)
+    local n = spread(hist.sales)
+    local last = hist.sales[1]
+    for _, r in ipairs(hist.sales) do if (r.t or 0) >= (last.t or 0) then last = r end end
+    line(tt, "Sold", n .. " (last " .. money(last.unit) .. ")", false, GOLD)   -- owner's ask: the latest price only
+    line(tt, "Last sold", ago(last.t), true)
   end
   tt:Show()
 end
