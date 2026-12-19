@@ -142,8 +142,10 @@ that context.
   mailbox (open all, recording invoices first; send spare reagents to the same-faction alt with the
   highest skill in a profession using them) and vendors (sell junk, buy needed vendor reagents),
   plus Craft next beside the profession window; `/forgeledger helper` hides it. Mail.lua (owner's ask, 1.28.0):
-  TSM's mailing screen in the app's style, over the mailbox (MailFrame is made invisible, not hidden:
-  hiding it closes the mailbox; "WoW UI" switches back, `mailUI` per character). Inbox (search, click to
+  TSM's mailing screen in the app's style, instead of the mailbox (owner's ask, 1.28.3: MailFrame can't be
+  hidden, that closes the mailbox, so it's moved off-screen with a SetPoint hook as TSM does, and put back
+  after; "WoW UI" switches back for that visit only; the window drags by its header, position in
+  ForgeLedgerAccount `mailing.pos`). Inbox (search, click to
   take one, Open Mail, All Sold/Bought/Cancelled/Expired/Other by TSM's invoice + subject rules,
   CheckInbox every 15 s as TSM does on Forever, Reload UI countdown), Send (recipient with Recents /
   Alts / Friends / Guild, subject, items by drop or bag right-click, postage, gold / COD), Reagents

@@ -309,11 +309,47 @@ local function recipientBox(parent, w)
 end
 
 -- ------------------------------------------------------------------ the game's mailbox underneath
--- MailFrame stays open (hiding it closes the mailbox): it's made invisible and our window covers it.
+-- MailFrame stays open (hiding it closes the mailbox), so it's moved off the screen while this window is
+-- up, and put back after (TSM's way: a hook on its SetPoint sends it away again when the game places it).
+local away, ignore, hooked, restore = false, false, false, nil
+
+local function savePoint()
+  local p, rel, rp, x, y = MailFrame:GetPoint(1)
+  if p then restore = { p, rel, rp, x, y } end
+end
+
+local function moveAway()
+  if InCombatLockdown() and MailFrame:IsProtected() then return end
+  ignore = true
+  MailFrame:ClearAllPoints()
+  MailFrame:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 100000, 100000)
+  ignore = false
+end
+
 local function defaultUI(show)
   if not MailFrame then return end
-  MailFrame:SetAlpha(show and 1 or 0)
-  if switch then switch:SetShown(show) end
+  if not hooked then
+    hooked = true
+    hooksecurefunc(MailFrame, "SetPoint", function()
+      if away and not ignore then savePoint(); moveAway() end
+    end)
+  end
+  MailFrame:SetAlpha(1)
+  if show then
+    if away then
+      away = false
+      if restore and not (InCombatLockdown() and MailFrame:IsProtected()) then
+        ignore = true
+        MailFrame:ClearAllPoints()
+        MailFrame:SetPoint(unpack(restore))
+        ignore = false
+      end
+    end
+  else
+    if not away then savePoint(); away = true end
+    moveAway()
+  end
+  if switch then switch:SetShown(show and MailFrame:IsShown()) end
 end
 
 -- which of the game's tabs is active: Send for our Send page, so right-clicking a bag item attaches it
@@ -872,6 +908,15 @@ local function build()
   M:Hide()
   local head = CreateFrame("Frame", nil, M)
   head:SetPoint("TOPLEFT", 0, 0); head:SetPoint("TOPRIGHT", 0, 0); head:SetHeight(46)
+  -- drag the header to move the window; where it's left is remembered (account-wide)
+  M:SetMovable(true); M:SetClampedToScreen(true)
+  head:EnableMouse(true)
+  head:RegisterForDrag("LeftButton")
+  head:SetScript("OnDragStart", function() M:StartMoving() end)
+  head:SetScript("OnDragStop", function()
+    M:StopMovingOrSizing()
+    acct().mailing.pos = { M:GetLeft(), M:GetTop() }
+  end)
   local icon = head:CreateTexture(nil, "ARTWORK")
   icon:SetTexture("Interface\\Icons\\Trade_BlackSmithing")
   icon:SetSize(24, 24); icon:SetPoint("LEFT", PAD + 2, 0)
@@ -900,8 +945,7 @@ local function build()
   end)
   close:SetPoint("RIGHT", -PAD, 0)
   local wow = flatButton(head, "WoW UI", 90, 28, function()
-    ns.opts().mailUI = "wow"
-    M:Hide()
+    M:Hide()        -- this visit only: the next mailbox opens this window again (owner's ask)
     defaultUI(true)
     defaultTab(1)
     pcall(ns.RefreshHelper)
@@ -931,7 +975,6 @@ local function build()
   -- the game's mailbox gets a button back to this window
   if MailFrame then
     switch = flatButton(MailFrame, "ForgeLedger", 96, 22, function()
-      ns.opts().mailUI = nil
       ns.ShowMail()
     end, true)
     switch:SetPoint("BOTTOMRIGHT", MailFrame, "TOPRIGHT", 0, 4)
@@ -939,7 +982,8 @@ local function build()
     -- whatever closes the mailbox (walking away, Escape, the game) hides the game's frame: follow it
     MailFrame:HookScript("OnHide", function()
       if M:IsShown() then M:Hide() end
-      MailFrame:SetAlpha(1)
+      defaultUI(true)
+      if switch then switch:Hide() end
       if ns.MailClosed then pcall(ns.MailClosed) end
     end)
   end
@@ -968,7 +1012,16 @@ function ns.ShowMail()
   if not M then build() end
   if not (MailFrame and MailFrame:IsShown()) then return end
   M:ClearAllPoints()
-  M:SetPoint("TOPLEFT", MailFrame, "TOPLEFT", 0, 0)
+  local pos = acct().mailing.pos
+  if type(pos) == "table" and pos[1] then
+    M:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", pos[1], pos[2])
+  elseif not away and MailFrame:GetLeft() then
+    -- first time: where the game's mailbox is
+    local k = MailFrame:GetEffectiveScale() / M:GetEffectiveScale()
+    M:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", MailFrame:GetLeft() * k, MailFrame:GetTop() * k)
+  else
+    M:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 20, -100)
+  end
   defaultUI(false)
   M.lastPage = nil
   M:Show()
@@ -1012,13 +1065,10 @@ ev:SetScript("OnEvent", function(_, event, arg)
     lastCheck = GetTime()
     if not M then build() end
     -- after the game has shown its mailbox (its own MAIL_SHOW handler may run after this one)
+    ns.opts().mailUI = nil      -- the old remembered "WoW UI" choice: this window always opens now
     C_Timer.After(0, function()
-      if ns.opts().mailUI == "wow" then
-        defaultUI(true)
-      else
-        page = "inbox"
-        ns.ShowMail()
-      end
+      page = "inbox"
+      ns.ShowMail()
     end)
     return
   elseif event == "MAIL_CLOSED" then
