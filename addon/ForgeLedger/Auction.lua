@@ -394,7 +394,7 @@ local function buildSell(p)
   sell.sub = label(right, "", C.muted)
   sell.sub:SetPoint("TOPLEFT", sell.name, "BOTTOMLEFT", 0, -4); sell.sub:SetPoint("RIGHT", 0, 0)
   sell.pick = label(right, "Pick an item on the left.", C.muted, 13)
-  sell.pick:SetPoint("TOP", 0, -120)
+  sell.pick:SetPoint("TOPLEFT", 0, -160)
 
   local y = -52
   local pl = label(right, "Price each", C.text, 12); pl:SetPoint("TOPLEFT", 0, y - 6)
