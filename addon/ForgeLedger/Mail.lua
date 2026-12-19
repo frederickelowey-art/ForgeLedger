@@ -894,7 +894,9 @@ local function build()
     prev = b
   end
   local close = flatButton(head, "x", 28, 28, function()
-    if not pcall(HideUIPanel, MailFrame) then CloseMail() end
+    pcall(HideUIPanel, MailFrame)
+    if MailFrame and MailFrame:IsShown() then pcall(CloseMail) end
+    M:Hide()
   end)
   close:SetPoint("RIGHT", -PAD, 0)
   local wow = flatButton(head, "WoW UI", 90, 28, function()
@@ -934,6 +936,12 @@ local function build()
     end, true)
     switch:SetPoint("BOTTOMRIGHT", MailFrame, "TOPRIGHT", 0, 4)
     switch:Hide()
+    -- whatever closes the mailbox (walking away, Escape, the game) hides the game's frame: follow it
+    MailFrame:HookScript("OnHide", function()
+      if M:IsShown() then M:Hide() end
+      MailFrame:SetAlpha(1)
+      if ns.MailClosed then pcall(ns.MailClosed) end
+    end)
   end
 end
 
@@ -970,12 +978,20 @@ end
 
 -- ------------------------------------------------------------------ events
 local ev = CreateFrame("Frame")
-for _, e in ipairs({ "MAIL_SHOW", "MAIL_CLOSED", "MAIL_INBOX_UPDATE", "MAIL_SEND_INFO_UPDATE", "MAIL_SEND_SUCCESS",
+for _, e in ipairs({ "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE", "MAIL_SHOW", "MAIL_CLOSED", "MAIL_INBOX_UPDATE", "MAIL_SEND_INFO_UPDATE", "MAIL_SEND_SUCCESS",
                      "MAIL_FAILED", "BAG_UPDATE_DELAYED", "PLAYER_MONEY", "PLAYER_LOGIN" }) do
   pcall(ev.RegisterEvent, ev, e)
 end
 local pending = false
-ev:SetScript("OnEvent", function(_, event)
+local function closed()
+  if M then M:Hide() end
+  defaultUI(true)
+  if switch then switch:Hide() end
+end
+
+ev:SetScript("OnEvent", function(_, event, arg)
+  event = ns.Interaction(event, arg)
+  if not event then return end
   if event == "PLAYER_LOGIN" then
     -- remember who was mailed, for Recents (any mail: this window, the game's, or a job)
     hooksecurefunc("SendMail", function(to)
@@ -992,6 +1008,7 @@ ev:SetScript("OnEvent", function(_, event)
     return
   end
   if event == "MAIL_SHOW" then
+    if M and M:IsShown() then return end     -- MAIL_SHOW and the interaction event can both come
     lastCheck = GetTime()
     if not M then build() end
     -- after the game has shown its mailbox (its own MAIL_SHOW handler may run after this one)
@@ -1005,9 +1022,7 @@ ev:SetScript("OnEvent", function(_, event)
     end)
     return
   elseif event == "MAIL_CLOSED" then
-    if M then M:Hide() end
-    defaultUI(true)
-    if switch then switch:Hide() end
+    closed()
     return
   elseif event == "MAIL_SEND_SUCCESS" and send.pending then
     send.pending = false

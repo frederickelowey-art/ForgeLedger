@@ -149,7 +149,9 @@ that context.
   Alts / Friends / Guild, subject, items by drop or bag right-click, postage, gold / COD), Reagents
   (in place of TSM's Groups: the helper's send-to-alts plan) and Other (disenchantables, excess gold
   above a reserve). Jobs run through Helpers' runner (`ns.Mailing`); recents and the Other page's names
-  live in ForgeLedgerAccount (`recent`, `mailing`). Ledger.lua also
+  live in ForgeLedgerAccount (`recent`, `mailing`). Forever doesn't send MAIL_CLOSED (found 1.28.1: the window
+  stayed after walking away); it uses PLAYER_INTERACTION_MANAGER_FRAME_SHOW/HIDE like retail (TSM listens to
+  those), so every handler passes events through `ns.Interaction` and Mail.lua also follows MailFrame's OnHide. Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies

@@ -281,6 +281,20 @@ end
 -- for the window (UI.lua)
 ns.say, ns.num, ns.opts, ns.waiting, ns.db = say, num, opts, waiting, db
 
+-- Forever opens and closes the mailbox, bank and vendors with PLAYER_INTERACTION_MANAGER_FRAME_SHOW / HIDE
+-- (as retail does; TSM listens to those on Forever); MAIL_CLOSED and the like may never come. Each event
+-- handler passes its event through this: the interaction events become the old names, nil if unrelated.
+local PI = Enum and Enum.PlayerInteractionType or {}
+local OPENED = { [PI.MailInfo or -1] = "MAIL_SHOW", [PI.Banker or -2] = "BANKFRAME_OPENED",
+                 [PI.CharacterBanker or -3] = "BANKFRAME_OPENED", [PI.Merchant or -4] = "MERCHANT_SHOW" }
+local CLOSED = { [PI.MailInfo or -1] = "MAIL_CLOSED", [PI.Banker or -2] = "BANKFRAME_CLOSED",
+                 [PI.CharacterBanker or -3] = "BANKFRAME_CLOSED", [PI.Merchant or -4] = "MERCHANT_CLOSED" }
+function ns.Interaction(event, kind)
+  if event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW" then return OPENED[kind] end
+  if event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" then return CLOSED[kind] end
+  return event
+end
+
 -- the cheapest listing of an item in this session's newest whole-house read: unit copper, units at
 -- that price, and when it was read (nil when no read has it)
 function ns.LiveMin(id)

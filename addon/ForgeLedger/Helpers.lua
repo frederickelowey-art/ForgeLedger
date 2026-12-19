@@ -599,12 +599,23 @@ function ns.RefreshHelper()
 end
 ns.RefreshQueueHelper = function() pcall(ns.RefreshHelper) end
 
+-- the mailbox closed (Mail.lua sees the game's frame hide)
+function ns.MailClosed()
+  if not ctx.mail then return end
+  ctx.mail = false
+  if jobMail then stop() end
+  pcall(ns.RefreshHelper)
+end
+
 local f = CreateFrame("Frame")
 for _, e in ipairs({ "BANKFRAME_OPENED", "BANKFRAME_CLOSED", "MAIL_SHOW", "MAIL_CLOSED", "MAIL_INBOX_UPDATE",
-                     "MAIL_SEND_SUCCESS", "MAIL_FAILED", "MERCHANT_SHOW", "MERCHANT_CLOSED", "BAG_UPDATE_DELAYED" }) do
+                     "MAIL_SEND_SUCCESS", "MAIL_FAILED", "MERCHANT_SHOW", "MERCHANT_CLOSED", "BAG_UPDATE_DELAYED",
+                     "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" }) do
   pcall(f.RegisterEvent, f, e)
 end
-f:SetScript("OnEvent", function(_, event)
+f:SetScript("OnEvent", function(_, event, arg)
+  event = ns.Interaction(event, arg)
+  if not event then return end
   if event == "BANKFRAME_OPENED" then ctx.bank = true
   elseif event == "BANKFRAME_CLOSED" then ctx.bank = false; if jobName == "taking from the bank" or jobName == "putting reagents in the bank" then stop() end
   elseif event == "MAIL_SHOW" then ctx.mail = true

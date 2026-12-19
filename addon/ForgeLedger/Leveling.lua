@@ -459,10 +459,12 @@ end
 
 local buyer = CreateFrame("Frame")
 for _, e in ipairs({ "COMMODITY_PURCHASE_SUCCEEDED", "COMMODITY_PURCHASE_FAILED", "AUCTION_HOUSE_PURCHASE_COMPLETED",
-                     "MAIL_SHOW", "MAIL_CLOSED", "BAG_UPDATE_DELAYED" }) do
+                     "MAIL_SHOW", "MAIL_CLOSED", "BAG_UPDATE_DELAYED", "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" }) do
   pcall(buyer.RegisterEvent, buyer, e)
 end
 buyer:SetScript("OnEvent", function(_, event, arg)
+  event = ns.Interaction(event, arg)
+  if not event then return end
   if event == "COMMODITY_PURCHASE_SUCCEEDED" then
     if pendingBuy and GetTime() - pendingBuy.t < 120 then
       record(pendingBuy.id, pendingBuy.n)
