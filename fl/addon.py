@@ -481,7 +481,8 @@ def _take(scan, prices, tracked, faction, state, progress) -> str | None:
 # ------------------------------------------------------------------ data for the in-game window
 DATA = "Data.lua"
 TARGETS = (75, 150, 225, 300)  # the rank caps: the window levels to one of these
-OVERTIMES = range(6)  # Working Overtime ranks: the addon reads the character's own from its Legacy tree
+OVERTIMES = range(1)  # Working Overtime ranks written: only 0, since it measured as doing nothing
+                      # (engine.OVERTIME_EFFECT); the addon falls back to routes[0] for any rank
 
 
 def _lua_str(s) -> str:

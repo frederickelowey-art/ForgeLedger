@@ -926,16 +926,9 @@ class App(tk.Tk):
             sb.pack(side="left", padx=(0, 12))
             sb.bind("<Return>", lambda e: self.fill_leveling())
             sb.bind("<FocusOut>", lambda e: self.fill_leveling())
-        tk.Label(bar, text="Working Overtime", bg=PANEL, fg=MUTED, font=self.f.body).pack(
-            side="left", padx=(6, 6))
-        self.lv_overtime = tk.StringVar(value=str(self.settings.get("working_overtime", 0)))
-        sb = ttk.Spinbox(bar, from_=0, to=5, textvariable=self.lv_overtime, width=3,
-                         command=self.fill_leveling)
-        sb.pack(side="left")
-        sb.bind("<Return>", lambda e: self.fill_leveling())
-        sb.bind("<FocusOut>", lambda e: self.fill_leveling())
-        tk.Label(bar, text="/ 5", bg=PANEL, fg=DIM, font=self.f.small).pack(side="left",
-                                                                           padx=(4, 12))
+        # Working Overtime measured as doing nothing for crafting (1.27.0): no setting any more
+        tk.Label(bar, text="Working Overtime: no effect (measured)", bg=PANEL, fg=DIM,
+                 font=self.f.small).pack(side="left", padx=(6, 12))
         self.lv_trainer = tk.BooleanVar(value=self.settings.get("level_trainer_only", False))
         ui.Chip(bar, "Trainer recipes only", ui.CHIP.get("known", GOLD), self.lv_trainer, self.f,
                 self.fill_leveling).pack(side="left", padx=(6, 0))
@@ -1287,11 +1280,7 @@ class App(tk.Tk):
         start, target = self._spin(self.lv_from, 1), self._spin(self.lv_to, 300)
         self.settings["level_target"] = target
         self.settings["level_trainer_only"] = self.lv_trainer.get()
-        try:
-            overtime = max(0, min(5, int(float(self.lv_overtime.get()))))
-        except (TypeError, ValueError):
-            overtime = 0
-        self.settings["working_overtime"] = overtime
+        overtime = 0   # measured to do nothing for crafting (engine.OVERTIME_EFFECT)
         rows = (self.leveling_data.get("recipes") or {}).get(prof)
         self.level = None
         if not rows or not getattr(self, "priced", None):
@@ -1334,7 +1323,6 @@ class App(tk.Tk):
             f"The cheapest route from {start} to {target} at today's prices: each step crafts "
             f"one recipe for a run of skill points. Orange always gives a point; from yellow "
             f"to gray the chance falls, (gray − skill) ÷ (gray − yellow)"
-            f"{f', made {overtime * 4}% larger by Working Overtime (up to 100%; gray stays 0)' if overtime else ''}"
             f", so Crafts counts the expected misses. Reagents use the cheapest of AH, vendor, or making them "
             f"with a profession you have. Learning a recipe: known ones are free, else "
             f"trainer fee or plan price (AH or vendor; Horde). Cooldown recipes are left out. "

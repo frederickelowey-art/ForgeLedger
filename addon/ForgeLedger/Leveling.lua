@@ -3,7 +3,7 @@
 -- For every rank cap (75, 150, 225, 300) the app worked out, at today's prices, the best next step from every
 -- skill below it: "craft recipe r from skill a to b". Following that chain from the character's own skill gives
 -- the same route as the app's Leveling tab. Crafts count the expected misses: orange always gives a point, from
--- yellow to gray the chance falls, (gray - skill) / (gray - yellow), made 4% larger per Working Overtime point.
+-- yellow to gray the chance falls, (gray - skill) / (gray - yellow). Working Overtime measured as doing nothing.
 
 local _, ns = ...
 
@@ -16,7 +16,8 @@ local function chain(line, target, ot)
   local key = line .. ":" .. ot .. ":" .. target
   if parsed[key] then return parsed[key] end
   local p = ForgeLedgerData and ForgeLedgerData.profs and ForgeLedgerData.profs[line]
-  local byOt = p and p.routes and p.routes[ot]
+  -- the app writes only rank 0 now (Overtime measured as doing nothing), so any rank uses it
+  local byOt = p and p.routes and (p.routes[ot] or p.routes[0])
   local text = type(byOt) == "table" and byOt[target] or nil
   if not text then return nil end
   local out, a = {}, 1
@@ -34,8 +35,8 @@ function ns.Chance(skill, rec, overtime)
   if not (y and x) then return 1 end
   if skill >= x then return 0 end
   if skill < y or x <= y then return 1 end
-  local bonus = math.max(0, math.min(5, overtime or 0)) * 0.04
-  return math.min(1, (x - skill) / (x - y) * (1 + bonus))   -- Working Overtime multiplies
+  -- Working Overtime: measured to do nothing for crafting (app 1.27.0), so no bonus
+  return math.min(1, (x - skill) / (x - y))
 end
 
 -- "id:n:unit:src;..." -> { { id, n, unit, src } }

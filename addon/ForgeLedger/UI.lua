@@ -758,8 +758,7 @@ function ns.RefreshLeveling()
   lv.keep:SetBackdropBorderColor(hex(route and route.locked and C.gold or C.border))
   lv.ot:SetText(ot .. "/5")
   -- the chance is multiplied: x1.20 at 5/5
-  lv.otWhere:SetText(otSource == "Legacy tree" and string.format("×%.2f", 1 + ot * 0.04)
-    or string.format("×%.2f (app)", 1 + ot * 0.04))
+  lv.otWhere:SetText("no effect (measured)")
   if not route then
     lv.note:SetText(why or "")
     for _, t in ipairs(lv.tiles) do t:Set("-", C.muted) end

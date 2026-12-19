@@ -649,25 +649,19 @@ class LevelingTests(unittest.TestCase):
         self.assertEqual(engine.level_route(recs, 1, 70)["stuck_at"], 65)
 
     def test_working_overtime(self):
-        # Working Overtime multiplies: yellow at 80% x 1.2 (5 points) = 96%; 26/30 x 1.2 caps at
-        # 100%; gray still gives nothing
-        self.assertAlmostEqual(engine.skillup_chance(74, 70, 100, 0), 26 / 30)
+        # Working Overtime measured as doing nothing for crafting (1.27.0): the chance is the plain
+        # (gray - skill) / (gray - yellow) at any rank, and routes don't change with it
+        self.assertEqual(engine.OVERTIME_EFFECT, 0.0)
         self.assertAlmostEqual(engine.skillup_chance(76, 70, 100, 0), 0.8)
-        self.assertAlmostEqual(engine.skillup_chance(76, 70, 100, 5), 0.96)
-        self.assertEqual(engine.skillup_chance(74, 70, 100, 5), 1.0)
-        self.assertAlmostEqual(engine.skillup_chance(90, 70, 110, 2), 0.54)
+        self.assertAlmostEqual(engine.skillup_chance(76, 70, 100, 5), 0.8)
+        self.assertEqual(engine.skillup_chance(74, 70, 100, 5), 26 / 30)
         self.assertEqual(engine.skillup_chance(110, 70, 110, 5), 0.0)
-        self.assertAlmostEqual(engine.skillup_chance(76, 70, 100, 9), 0.96)  # at most 5 points
         recs = [{"key": "a", "learn_at": 1, "orange": None, "yellow": 10, "gray": 30, "each": 10,
                  "learn": 0}]
         plain = engine.level_route(recs, 1, 25)
         ot = engine.level_route(recs, 1, 25, overtime=5)
-        self.assertLess(ot["crafts"], plain["crafts"])
-        self.assertLess(ot["total"], plain["total"])
-        # skill 1-9 orange; 10-13 reach 100% with x1.2 (17/20 x 1.2 at 13); then falling
-        self.assertAlmostEqual(ot["crafts"], 9 + 4 + sum(1 / ((30 - s) / 20 * 1.2)
-                                                         for s in range(14, 25)))
-
+        self.assertAlmostEqual(ot["crafts"], plain["crafts"])
+        self.assertAlmostEqual(plain["crafts"], 9 + sum(1 / ((30 - s) / 20) for s in range(10, 25)))
 
     def test_ranks_needed(self):
         from fl import leveling
@@ -1044,14 +1038,6 @@ class AddonPricesTests(unittest.TestCase):
 
 
 class CraftLogTests(unittest.TestCase):
-    def test_crafts_before_the_rank_fix_are_left_out(self):
-        from fl import craftlog
-        old = [{"t": craftlog.RANK_FIXED - 10, "spell": 1, "before": 25, "after": 26, "difficulty": 1,
-                "overtime": 5}]
-        m = craftlog.measure(old, {"Engineering": [{"spell": 1, "yellow": 20, "gray": 40}]})
-        self.assertEqual((m["n"], m["old"]), (0, 1))
-        self.assertIn("1 earlier crafts left out", craftlog.summary(m))
-
     def test_measure_finds_the_reading_that_made_the_crafts(self):
         import random
         from fl import craftlog
@@ -1065,18 +1051,18 @@ class CraftLogTests(unittest.TestCase):
                 y, g = (20, 40) if spell == 1 else (50, 70)
                 s = rnd.randint(y, g - 1)
                 up = rnd.random() < craftlog.chance(truth, s, y, g, 5)
-                crafts.append({"t": craftlog.RANK_FIXED + i, "spell": spell, "line": 202, "before": s,
+                crafts.append({"t": i, "spell": spell, "line": 202, "before": s,
                                "after": s + up, "difficulty": 1, "overtime": 5})
             m = craftlog.measure(crafts, recipes)
             self.assertEqual(m["n"], 1000)
             self.assertEqual(m["best"], truth)
             self.assertIn("points to", craftlog.summary(m))
         # orange, gray, no Overtime and unknown recipes don't count; too few to decide
-        few = [{"t": craftlog.RANK_FIXED + 1, "spell": 1, "before": 25, "after": 26, "difficulty": 1, "overtime": 5},
-               {"t": craftlog.RANK_FIXED + 2, "spell": 1, "before": 10, "after": 11, "difficulty": 0, "overtime": 5},
-               {"t": craftlog.RANK_FIXED + 3, "spell": 1, "before": 25, "after": 26, "difficulty": 1, "overtime": 0},
-               {"t": craftlog.RANK_FIXED + 4, "spell": 9, "before": 25, "after": 26, "difficulty": 1, "overtime": 5},
-               {"t": craftlog.RANK_FIXED + 5, "spell": 1, "before": 25, "after": 25, "difficulty": 3, "overtime": 5}]
+        few = [{"t": 1, "spell": 1, "before": 25, "after": 26, "difficulty": 1, "overtime": 5},
+               {"t": 2, "spell": 1, "before": 10, "after": 11, "difficulty": 0, "overtime": 5},
+               {"t": 3, "spell": 1, "before": 25, "after": 26, "difficulty": 1, "overtime": 0},
+               {"t": 4, "spell": 9, "before": 25, "after": 26, "difficulty": 1, "overtime": 5},
+               {"t": 5, "spell": 1, "before": 25, "after": 25, "difficulty": 3, "overtime": 5}]
         m = craftlog.measure(few, recipes)
         self.assertEqual((m["n"], m["gains"], m["best"]), (1, 1, None))
         self.assertIn("Too few", craftlog.summary(m))
@@ -1131,8 +1117,8 @@ class AddonDataTests(unittest.TestCase):
         by_name = {r["n"]: r for r in p["recipes"]}
         self.assertEqual(by_name['Minor "Healing" Potion']["p"], "2447:1:20:AH;3371:1:10:vendor")
         # following the exported chain gives level_choices' route
-        self.assertEqual(sorted(p["routes"]), [0, 1, 2, 3, 4, 5])
-        cells = p["routes"][2][150].split(",")
+        self.assertEqual(sorted(p["routes"]), [0])   # one set: Overtime changes nothing
+        cells = p["routes"][0][150].split(",")
         self.assertEqual(len(cells), 149)
         ch = engine.level_choices(recs, 150, 2)
         a, got = 1, []
