@@ -93,9 +93,66 @@ def aggregate(listings: list[tuple[int, int, int]]) -> dict[int, dict]:
             taken += take
             if taken >= target:
                 break
+        # the cheapest price levels, for buying a quantity and spotting stray cheap listings
+        ladder: list[list[int]] = []
+        held = 0
+        for unit, qty in rows:
+            if ladder and ladder[-1][0] == unit:
+                ladder[-1][1] += qty
+            elif len(ladder) >= LADDER_LEVELS or held >= total * LADDER_SHARE:
+                break
+            else:
+                ladder.append([unit, qty])
+            held += qty
         out[item_id] = {"min": rows[0][0], "market": round(cost / taken),
-                        "qty": total, "listings": len(rows)}
+                        "qty": total, "listings": len(rows), "ladder": ladder}
     return out
+
+
+LADDER_LEVELS = 12   # price levels kept per item (cheapest first)...
+LADDER_SHARE = 0.5   # ...until they hold half the units listed
+STRAY_SHARE = 0.05   # cheapest listings holding under 5% of the units...
+STRAY_GAP = 0.85     # ...and more than 15% below the next price level are strays
+
+
+def sell_price(p: dict):
+    """The "smart" price basis (owner's ask, 1.31.0), selling side: what an item sells for now is
+    the cheapest listing (you undercut it), unless that's a few stray units well below the rest
+    (under STRAY_SHARE of the units, over 15% below the next level); then the price where real
+    supply starts. Without a ladder (older data), the cheapest listing."""
+    lad = p.get("ladder")
+    if not lad:
+        return p.get("min") or p.get("market")
+    total = p.get("qty") or sum(q for _, q in lad)
+    held = 0
+    for i, (unit, qty) in enumerate(lad):
+        held += qty
+        nxt = lad[i + 1][0] if i + 1 < len(lad) else None
+        if nxt and held < total * STRAY_SHARE and unit < STRAY_GAP * nxt:
+            continue
+        return unit
+    return lad[-1][0]
+
+
+def buy_price(p: dict, n: float = 1):
+    """The "smart" basis, buying side: the average unit price of actually buying n units, cheapest
+    listings first (one unit: the cheapest listing, strays included: you can buy them). Units past
+    the kept ladder cost the higher of its last level and the market value."""
+    lad = p.get("ladder")
+    cheapest = p.get("min") or p.get("market")
+    n = int(-(-n // 1)) if n else 1
+    if not lad or n <= 1:
+        return cheapest
+    left, cost = n, 0
+    for unit, qty in lad:
+        take = min(qty, left)
+        cost += take * unit
+        left -= take
+        if not left:
+            break
+    if left:
+        cost += left * max(lad[-1][0], p.get("market") or 0)
+    return cost / n
 
 
 def buy_cost(rows: list[tuple[int, int]], n: int):
@@ -131,16 +188,22 @@ class Pricer:
         self.can_craft = can_craft
         self._memo: dict[int, tuple] = {}
 
-    def ah(self, item_id):
+    def ah(self, item_id, n=1):
         p = self.prices.get(item_id) or self.prices.get(str(item_id))
-        return p[self.field] if p else None
+        if not p:
+            return None
+        if self.field == "smart":
+            return buy_price(p, n)
+        return p[self.field]
 
-    def cost(self, item_id, _stack=()):
-        """(copper per unit, how) or (None, 'no price')."""
-        if item_id in self._memo:
-            return self._memo[item_id]
+    def cost(self, item_id, _stack=(), n=1):
+        """(copper per unit, how) or (None, 'no price'); n = units bought (the "smart" basis
+        prices buying that many)."""
+        key = (item_id, n)
+        if key in self._memo:
+            return self._memo[key]
         options = []
-        a = self.ah(item_id)
+        a = self.ah(item_id, n)
         if a:
             options.append((a, "AH"))
         v = self.vendor.get(item_id) or self.vendor.get(str(item_id))
@@ -149,18 +212,20 @@ class Pricer:
         if item_id not in _stack:
             rec = self.recipes_by_item.get(item_id)
             if rec and self.can_craft(rec):
-                c = self.recipe_cost(rec, _stack + (item_id,))
+                c = self.recipe_cost(rec, _stack + (item_id,),
+                                     crafts=max(1, -(-n // rec.get("qty", 1))))
                 if c["total"] is not None:
                     options.append((c["total"] / rec.get("qty", 1), "craft"))
         best = min(options, default=(None, "no price"))
         if not _stack:
-            self._memo[item_id] = best
+            self._memo[key] = best
         return best
 
-    def recipe_cost(self, rec, _stack=()):
+    def recipe_cost(self, rec, _stack=(), crafts=1):
+        """Reagent cost of one craft, buying for `crafts` crafts at once."""
         total, parts, missing = 0, [], []
         for rid, n, *rest in rec["reagents"]:
-            unit, how = self.cost(rid, _stack + (rec["item_id"],))
+            unit, how = self.cost(rid, _stack + (rec["item_id"],), n * crafts if crafts > 1 else n)
             name = rest[0] if rest else str(rid)
             if unit is None:
                 missing.append(name)
@@ -173,13 +238,15 @@ class Pricer:
 
 def evaluate(recipes, prices, vendor_prices, faction="Horde", skills=None, known=None,
              price_field="market", only_craftable=False, owned=None, vendor_sell=None,
-             sale_rates=None, listing_hours=24):
+             sale_rates=None, listing_hours=24, crafts=None):
     """One row per recipe with cost, sell value, profit and margin (all in copper).
 
     known:       if given, only these crafted-item IDs count as craftable (filter + make-vs-buy).
     owned:       recipes you already have; their plan start-up cost is 0.
     vendor_sell: {item id: vendor sell price}, for the listing deposit.
     sale_rates:  {item id: share of listings that sell}, for the deposits expected to be lost.
+    crafts:      {item id: crafts in a session}: with the "smart" basis, reagents are priced at
+                 buying that many crafts' worth (walking up the listings).
     Profit = sale after the cut - craft cost - deposits expected to be lost per sale.
     """
     vendor_sell = vendor_sell or {}
@@ -200,9 +267,14 @@ def evaluate(recipes, prices, vendor_prices, faction="Horde", skills=None, known
         craftable = can_craft(rec)
         if only_craftable and not craftable:
             continue
-        c = pricer.recipe_cost(rec)
+        c = pricer.recipe_cost(rec, crafts=max(1, (crafts or {}).get(rec["item_id"]) or 1))
         p = prices.get(rec["item_id"]) or prices.get(str(rec["item_id"]))
-        sell_unit = p[price_field] if p else None
+        if not p:
+            sell_unit = None
+        elif price_field == "smart":
+            sell_unit = sell_price(p)
+        else:
+            sell_unit = p[price_field]
         qty = rec.get("qty", 1)
         revenue = sell_unit * qty * (1 - cut) if sell_unit else None
         iid = rec["item_id"]
@@ -216,7 +288,7 @@ def evaluate(recipes, prices, vendor_prices, faction="Horde", skills=None, known
         plan_price = None
         if plan_id and rec["item_id"] not in owned:
             pp = prices.get(plan_id) or prices.get(str(plan_id))
-            plan_price = pp[price_field] if pp else None
+            plan_price = (buy_price(pp) if price_field == "smart" else pp[price_field]) if pp else None
         startup = plan_price or 0
         breakeven = None
         if startup and profit and profit > 0:

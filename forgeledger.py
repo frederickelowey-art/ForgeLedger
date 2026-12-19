@@ -212,7 +212,7 @@ class App(tk.Tk):
                 return bool(skills) and (skills.get(r["profession"]) or 0) >= \
                     (r.get("required_skill") or 0)
             pricer = engine.Pricer(self.priced, by_item, vendor,
-                                   self.settings.get("price_field", "min"), can_craft)
+                                   self.settings.get("price_field", "smart"), can_craft)
             known_names = self.settings.get("known_names") or {}
             known = set(self.settings.get("known", []))
             cds = frozenset(r["item_id"] for r in recs if r.get("cooldown"))
@@ -237,7 +237,7 @@ class App(tk.Tk):
                                          self._sell_hours(), bool(self.tsm))
             text += addon_mod.prices_lua(self._addon_prices(), time.time(),
                                          self.prices.get("updated"),
-                                         self.settings.get("price_field", "min"), bool(self.tsm))
+                                         self.settings.get("price_field", "smart"), bool(self.tsm))
             text += addon_mod.characters_lua(self.settings.get("characters") or [])
             addon_mod.write_data(text, self.settings)
             self._addon_export_key = key
@@ -247,7 +247,7 @@ class App(tk.Tk):
     def _addon_prices(self):
         """Every priced item for the addon's tooltips: the price basis, the cheapest listing,
         sold per day and the average sale, as the Crafts tab works them out."""
-        field = self.settings.get("price_field", "min")
+        field = self.settings.get("price_field", "smart")
         out = {}
         for iid, p in (self.priced or {}).items():
             fake = {"recipe": {"item_id": iid}}
@@ -564,7 +564,20 @@ class App(tk.Tk):
             for days, _ in engine.BLEND:
                 p[f"avg{days}"] = avgs[days][0] if days in avgs else p["market"]
             p["recent"] = engine.blend(avgs, p["market"])
+            p["smart"] = engine.sell_price(p)   # the smart basis's selling price (stray cheap listings skipped)
         self.priced = prices
+        field = self.settings.get("price_field", "smart")
+        # smart basis: reagents priced at buying a session's worth (what sells in the trade window)
+        crafts = None
+        if field == "smart":
+            share, hours = float(self.settings.get("sales_share", 0.5)), self._sell_hours()
+            crafts = {}
+            for rec in recs:
+                try:
+                    crafts[rec["item_id"]] = engine.craft_cap(
+                        self._per_day({"recipe": rec}), share, hours, rec.get("qty", 1), rec.get("cooldown"))
+                except Exception:
+                    pass
         known = set(self.settings.get("known", [])) if self.v_known.get() else None
         skills = self._skills()
         vendor_sell = {int(k): it["vendor_sell"] for k, it in items.items() if it.get("vendor_sell")}
@@ -573,21 +586,24 @@ class App(tk.Tk):
         self.rows = engine.evaluate(recs, prices, vendor, faction=self.settings.get("faction", "Horde"),
                                     skills=skills, known=known,
                                     owned=set(self.settings.get("known", [])),
-                                    price_field=self.settings.get("price_field", "min"),
+                                    price_field=field,
                                     vendor_sell=vendor_sell, sale_rates=sale_rates,
-                                    listing_hours=int(self.settings.get("listing_hours", 24)))
+                                    listing_hours=int(self.settings.get("listing_hours", 24)),
+                                    crafts=crafts)
         self.row_by_id = {str(r["recipe"]["item_id"]): r for r in self.rows}
         self._compute_time(recs, prices, vendor, known, skills)
         self._rows_gen = getattr(self, "_rows_gen", 0) + 1  # the addon's Crafts page follows it
 
     def _compute_time(self, recs, prices, vendor, known, skills):
         """Crafting-time options per craft, gold/hour, and the 15/30/45/60-minute plans."""
-        field = self.settings.get("price_field", "min")
+        field = self.settings.get("price_field", "smart")
 
         def buy_price(iid):
             p = prices.get(iid)
-            opts = [x for x in ((p.get(field) or p["market"]) if p else None,
-                                vendor.get(iid)) if x]
+            ah = None
+            if p:
+                ah = engine.buy_price(p) if field == "smart" else (p.get(field) or p["market"])
+            opts = [x for x in (ah, vendor.get(iid)) if x]
             return min(opts) if opts else None
 
         def can_craft(rec):
@@ -1033,7 +1049,7 @@ class App(tk.Tk):
             self.recipes.get("recipes", []), self.priced,
             store.vendor_prices(self.settings, items),
             lambda i: (items.get(str(i)) or {}).get("name"), faction=faction,
-            price_field=self.settings.get("price_field", "min"), vendor_sell=vendor_sell,
+            price_field=self.settings.get("price_field", "smart"), vendor_sell=vendor_sell,
             sale_rates=sale_rates, listing_hours=int(self.settings.get("listing_hours", 24)),
             skills=self._skills())
         self.gather = rows
@@ -1306,7 +1322,7 @@ class App(tk.Tk):
             return bool(skills) and (skills.get(r["profession"]) or 0) >= \
                 (r.get("required_skill") or 0)
         pricer = engine.Pricer(self.priced, by_item, vendor,
-                               self.settings.get("price_field", "min"), can_craft)
+                               self.settings.get("price_field", "smart"), can_craft)
         names = set((self.settings.get("known_names") or {}).get(prof, []))
         known = set(self.settings.get("known", [])) if (names or self.settings.get("known")) \
             else set()
@@ -2096,7 +2112,10 @@ class App(tk.Tk):
             self.prices.get("items", {}).get(str(plan_id))
         if not p:
             return None
-        return p.get(self.settings.get("price_field", "min")) or p["market"]
+        field = self.settings.get("price_field", "smart")
+        if field == "smart":
+            return engine.buy_price(p)   # buying one plan: the cheapest listing
+        return p.get(field) or p["market"]
 
     def fill_recipes(self):
         q = self.rv_search.get().strip().lower()
@@ -2256,9 +2275,15 @@ class App(tk.Tk):
         r.pack(fill="x", pady=(8, 3))
         tk.Label(r, text="Price items at", bg=PANEL, fg=MUTED, font=self.f.body, width=16,
                  anchor="w").pack(side="left")
-        self.v_field = tk.StringVar(value=s.get("price_field", "min"))
-        # owner's ask (1.30.0): the lowest listing is the price; averages lag the frequent patches
-        ttk.Radiobutton(r, text="Lowest listing now (default)", value="min",
+        self.v_field = tk.StringVar(value=s.get("price_field", "smart"))
+        # owner's ask (1.31.0): smart = cheapest where it makes sense (see engine.sell_price/buy_price)
+        ttk.Radiobutton(r, text="Smart (default): cheapest listing, skipping stray cheap ones; "
+                                "reagents at what buying a session's worth costs", value="smart",
+                        variable=self.v_field).pack(side="left")
+        r = tk.Frame(left, bg=PANEL)
+        r.pack(fill="x")
+        tk.Label(r, text="", bg=PANEL, width=16).pack(side="left")
+        ttk.Radiobutton(r, text="Lowest listing now", value="min",
                         variable=self.v_field).pack(side="left")
         r = tk.Frame(left, bg=PANEL)
         r.pack(fill="x")

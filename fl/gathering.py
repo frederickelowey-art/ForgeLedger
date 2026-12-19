@@ -70,7 +70,11 @@ def compare(recipes, prices, vendor_prices, name_of, faction="Horde", price_fiel
 
     def price(iid):
         p = prices.get(iid) or prices.get(str(iid))
-        return (p.get(price_field) or p.get("market")) if p else None
+        if not p:
+            return None
+        if price_field == "smart":
+            return engine.sell_price(p)   # raw and refined goods are sold: strays skipped
+        return p.get(price_field) or p.get("market")
 
     crafted = frozenset(r["item_id"] for r in recipes)
     rows = []

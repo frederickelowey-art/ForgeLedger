@@ -1026,6 +1026,41 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(everything["items"][2842]["sold"], 15)
 
 
+class SmartPriceTests(unittest.TestCase):
+    def test_aggregate_keeps_the_cheap_price_levels(self):
+        items = engine.aggregate([(1, 500, 1), (1, 800, 3), (1, 800, 2), (1, 900, 10), (1, 950, 4)])
+        self.assertEqual(items[1]["ladder"], [[500, 1], [800, 5], [900, 10]])   # half of 20 units
+
+    def test_sell_price_skips_stray_cheap_listings(self):
+        p = {"min": 500, "market": 820, "qty": 100,
+             "ladder": [[500, 1], [800, 30], [900, 40]]}
+        self.assertEqual(engine.sell_price(p), 800)          # one unit far below 99 others
+        p["ladder"][0] = [760, 1]
+        self.assertEqual(engine.sell_price(p), 760)          # close to the rest: it's the price
+        thin = {"min": 74, "qty": 2, "ladder": [[74, 1], [120, 1]]}
+        self.assertEqual(engine.sell_price(thin), 74)        # few listings: the cheapest
+        self.assertEqual(engine.sell_price({"min": 74, "market": 80}), 74)   # older data
+
+    def test_buy_price_walks_up_the_listings(self):
+        p = {"min": 100, "market": 130, "qty": 60, "ladder": [[100, 5], [120, 10], [150, 15]]}
+        self.assertEqual(engine.buy_price(p, 1), 100)
+        self.assertEqual(engine.buy_price(p, 5), 100)
+        self.assertEqual(engine.buy_price(p, 10), (5 * 100 + 5 * 120) / 10)
+        self.assertEqual(engine.buy_price(p, 40), (500 + 1200 + 2250 + 10 * 150) / 40)
+
+    def test_evaluate_smart(self):
+        recs = [{"item_id": 10, "name": "Bar", "profession": "Mining", "qty": 1,
+                 "reagents": [(20, 2, "Ore")]}]
+        prices = {10: {"min": 300, "market": 500, "qty": 100, "listings": 50,
+                       "ladder": [[300, 1], [500, 60]]},
+                  20: {"min": 100, "market": 110, "qty": 100, "listings": 20,
+                       "ladder": [[100, 4], [150, 50]]}}
+        one = engine.evaluate(recs, prices, {}, price_field="smart")[0]
+        self.assertEqual((one["sell_unit"], one["cost"]), (500, 200))
+        many = engine.evaluate(recs, prices, {}, price_field="smart", crafts={10: 5})[0]
+        self.assertEqual(many["cost"], 2 * (4 * 100 + 6 * 150) / 10)   # 10 ore for 5 crafts
+
+
 class AddonPricesTests(unittest.TestCase):
     def test_prices_lua_round_trip(self):
         from fl import addon
@@ -1047,7 +1082,7 @@ class AddonPricesTests(unittest.TestCase):
                 importlib.reload(store)
                 with open(os.path.join(home, "settings.json"), "w") as f:
                     json.dump({"price_field": "recent", "pricing_v2": True}, f)
-                self.assertEqual(store.load_settings()["price_field"], "min")
+                self.assertEqual(store.load_settings()["price_field"], "smart")
                 with open(os.path.join(home, "settings.json"), "w") as f:
                     json.dump({"price_field": "avg7", "pricing_v2": True}, f)
                 self.assertEqual(store.load_settings()["price_field"], "avg7")

@@ -63,9 +63,14 @@ that context.
 - `fl/engine.py`: market value = average of the cheapest 15% of units. Profit is calculated
   after the 5% cut (15% on Blackwater) and minus the listing deposits expected to be lost per
   sale: deposit × (1 − p) / p, p = the item's TSM sale rate. The default price basis is
-  "min", the lowest listing at the latest scan (owner's ask, 1.30.0: the lowest price is the price;
-  averages mislead with Forever's frequent patches swinging prices; `pricing_v3` moved "recent" /
-  "market" settings to it). "recent" blends the 1/3/7-day market averages 50/30/20 (own scans when
+  "smart" (owner's ask, 1.31.0, after 1.30.0's "min": the lowest price is the price, averages
+  mislead with Forever's frequent patches; "use cheapest where it makes sense"). Scans keep a ladder
+  per item (`engine.aggregate`: cheapest price levels, up to 12 or half the units). Selling
+  (`engine.sell_price`): the cheapest listing unless it's stray units (under 5% of units and over 15%
+  below the next level). Buying (`engine.buy_price`, Pricer with n): the average of buying n units up
+  the ladder; evaluate prices reagents for a session's crafts (`crafts` = craft_cap per recipe); one
+  plan = the cheapest listing. No ladder (older data) = the cheapest listing. `pricing_v4` moved
+  "min" settings to "smart". "recent" blends the 1/3/7-day market averages 50/30/20 (own scans when
   they cover the window, else Umbral's daily history) and stays as an option and a tooltip reference. Make-vs-buy is
   recursive, so a reagent's cost is the lowest of AH price, vendor price or crafting it yourself.
   Sales are detected by diffing hourly snapshots: a listing that vanished counts as sold only

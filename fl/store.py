@@ -61,7 +61,7 @@ DEFAULT_SETTINGS = {
     "skills": {p: None for p in zephras.PROFESSIONS},
     "use_known_recipes": False,
     "known": [],
-    "price_field": "min",
+    "price_field": "smart",
     "listing_hours": 24,
     "sales_share": 0.5,  # share of an item's daily sales you expect to win
     "sell_hours": 8,     # the trade window: how long you'll wait for a session's crafts to sell
@@ -86,6 +86,10 @@ def load_settings() -> dict:
         if s.get("price_field") in (None, "recent", "market"):
             s["price_field"] = "min"
         s["pricing_v3"] = True
+    if not s.get("pricing_v4"):  # 1.31.0 (owner's ask): smart (cheapest where it makes sense) is the default
+        if s.get("price_field") == "min":
+            s["price_field"] = "smart"
+        s["pricing_v4"] = True
     s["skills"] = {**{p: None for p in PROFESSIONS}, **(s.get("skills") or {})}
     if "characters" not in s:  # 1.11: a saved list replaces the comma-separated field
         s["characters"] = [c.strip() for c in re.split(r"[,;]", s.get("character") or "")

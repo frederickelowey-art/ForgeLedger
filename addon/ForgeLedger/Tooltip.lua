@@ -114,7 +114,12 @@ local function addLines(tt, id)
     end
   end
   if recent and recent ~= cheap then line(tt, "Recent average (1/3/7 days)", money(recent), true, MUTED) end
-  if v and basis ~= "min" and basis ~= "recent" then line(tt, "Price (" .. basis .. ")", money(v), true) end
+  if v and basis == "smart" then
+    -- the app's selling price: the cheapest listing unless that's a few stray cheap units
+    if m and v > m then line(tt, "Sells for (stray cheap listings skipped)", money(v), true) end
+  elseif v and basis ~= "min" and basis ~= "recent" then
+    line(tt, "Price (" .. basis .. ")", money(v), true)
+  end
   if sd or avg then
     local left = sd and (sd < 10 and string.format("%.1f", sd) or string.format("%d", sd)) .. " sold a day" or ""
     line(tt, left ~= "" and left or "Average sale", avg and ("avg " .. money(avg)) or "", true)
