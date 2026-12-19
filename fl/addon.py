@@ -660,7 +660,7 @@ def refine_lua(rows: list[dict]) -> str:
     """ForgeLedgerRefine for raw materials' tooltips: the Gathering tab's refine-or-sell-raw rows,
     keyed by raw item (`raw`), with product names (`names`). Per raw item a list of "product:qty:gain:per craft of this raw:liquidity:
     bought:skill:profession" (gain in copper after the cut and lost deposits on both sides; liquidity =
-    refined ÷ raw crafts sold a day, empty when unknown), best gain first."""
+    refined ÷ raw crafts sold a day, empty when unknown), highest gain per unit of the raw first."""
     by_raw: dict[int, list[tuple]] = {}
     names = {}
     for r in rows:
@@ -670,7 +670,7 @@ def refine_lua(rows: list[dict]) -> str:
         liq = "" if liq is None or liq == float("inf") else f"{liq:.2f}"
         for rid, n in r.get("raw") or []:
             by_raw.setdefault(int(rid), []).append((
-                r["gain"], f"{int(r['item'])}:{r.get('qty') or 1:g}:{int(round(r['gain']))}:{n:g}:"
+                r["gain"] / (n or 1), f"{int(r['item'])}:{r.get('qty') or 1:g}:{int(round(r['gain']))}:{n:g}:"
                 f"{liq}:{int(round(r.get('bought') or 0))}:{int(r.get('skill') or 0)}:"
                 f"{r.get('prof') or ''}"))
     out = ["ForgeLedgerRefine = {", "raw = {"]

@@ -124,7 +124,7 @@ that context.
   sold a day, refined (units ÷ qty) ÷ raw (slowest raw input, units ÷ per craft); ▲ > 1 means
   refining makes it easier to sell. Raw materials' item tooltips show it too (owner's ask, 1.34.0): Data.lua's
   `ForgeLedgerRefine` (`addon.refine_lua` from `App._addon_refine_rows`, the same compare rows) lists per raw
-  item "product:qty:gain:n:liquidity:bought:skill:profession", best first; Tooltip.lua shows the top 3 as
+  item "product:qty:gain:n:liquidity:bought:skill:profession", highest gain per raw unit first; Tooltip.lua shows the top 3 as
   "+X each (+Y per n)", green/red, with the liquidity ratio.
 - `addon/ForgeLedger/` + `fl/addon.py`: the companion addon. In game it reads the whole house
   (`C_AuctionHouse.ReplicateItems`, once per 15 min; works on Forever, ~320k auctions). If wowfah

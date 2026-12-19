@@ -83,6 +83,8 @@ local function refinesOf(id)
                           or ("item " .. it) }
     end
   end
+  -- highest profit per unit of this raw first (owner's ask, 1.34.1)
+  table.sort(out, function(a, b) return a.gain / a.n > b.gain / b.n end)
   return #out > 0 and out or nil
 end
 
