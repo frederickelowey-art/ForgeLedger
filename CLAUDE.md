@@ -62,9 +62,11 @@ that context.
   In Umbral's `/houses`, set A = PvP and US Horde = house 113.
 - `fl/engine.py`: market value = average of the cheapest 15% of units. Profit is calculated
   after the 5% cut (15% on Blackwater) and minus the listing deposits expected to be lost per
-  sale: deposit × (1 − p) / p, p = the item's TSM sale rate. The default price basis "recent"
-  blends the 1/3/7-day market averages 50/30/20 (own scans when they cover the window, else
-  Umbral's daily history); the owner wants recent days weighted most. Make-vs-buy is
+  sale: deposit × (1 − p) / p, p = the item's TSM sale rate. The default price basis is
+  "min", the lowest listing at the latest scan (owner's ask, 1.30.0: the lowest price is the price;
+  averages mislead with Forever's frequent patches swinging prices; `pricing_v3` moved "recent" /
+  "market" settings to it). "recent" blends the 1/3/7-day market averages 50/30/20 (own scans when
+  they cover the window, else Umbral's daily history) and stays as an option and a tooltip reference. Make-vs-buy is
   recursive, so a reagent's cost is the lowest of AH price, vendor price or crafting it yourself.
   Sales are detected by diffing hourly snapshots: a listing that vanished counts as sold only
   if it couldn't have expired (judged by time-left bucket) and nothing cheaper is still listed.
@@ -173,7 +175,8 @@ that context.
   In game only; the app's Leveling tab still shows expected crafts.
 - Item tooltips (owner's ask, 1.23.0, replacing TSM's): Tooltip.lua adds the app's price
   (`ForgeLedgerPrices` in Data.lua, `addon.prices_lua`: value / min / sold per day / avg sale per
-  item), the cheapest listing at the latest in-game read that had the item, with how long ago
+  item; 1.30.0 adds recent as a fifth field), headed by "Price: cheapest listing" from the newer of
+  the in-game read and the app's scan, with how long ago; the cheapest listing at the latest in-game read that had the item
   (owner's ask 1.29.0: kept across reloads in ForgeLedgerAccount `cheapest` = {t, items = {id =
   "unit:units:time"}}, 30 days; an exception to "scans only in the app folder" the owner chose; "Not
   listed at the last scan" when a later read lacked it; ledger.normalize ignores it), vendor price, crafting cost and

@@ -635,10 +635,11 @@ def crafts_lua(rows: list[dict], made: float, prices_at: float | None, share: fl
 # ------------------------------------------------------------------ item tooltips
 def prices_lua(items: dict, made: float, prices_at: float | None, basis: str, umbral: bool) -> str:
     """ForgeLedgerPrices for the addon's item tooltips: per item "value:min:sold per day:average
-    sale" (copper; sold per day with one decimal; empty when unknown). value is the app's price
-    basis (recent / market / ...), min the cheapest listing at the last scan.
+    sale:recent" (copper; sold per day with one decimal; empty when unknown). value is the app's
+    price basis (min / recent / market / ...), min the cheapest listing at the last scan, recent the
+    1/3/7-day blend (shown as a reference under the cheapest price).
 
-    items: {item id: {"value", "min", "sold", "avg"}}."""
+    items: {item id: {"value", "min", "sold", "avg", "recent"}}."""
     out = ["ForgeLedgerPrices = {", f"made = {int(made)},", f"prices = {int(prices_at or 0)},",
            f"basis = {_lua_str(basis)},", f"umbral = {'true' if umbral else 'false'},", "items = {"]
 
@@ -649,7 +650,7 @@ def prices_lua(items: dict, made: float, prices_at: float | None, basis: str, um
     for iid in sorted(items, key=int):
         p = items[iid]
         out.append(f"[{int(iid)}] = \"{cell(p.get('value'))}:{cell(p.get('min'))}:"
-                   f"{cell(p.get('sold'), False)}:{cell(p.get('avg'))}\",")
+                   f"{cell(p.get('sold'), False)}:{cell(p.get('avg'))}:{cell(p.get('recent'))}\",")
     out.append("},")
     out.append("}")
     return "\n".join(out) + "\n"

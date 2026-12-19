@@ -21,12 +21,12 @@ local function ago(t)
   return d .. (d == 1 and " day ago" or " days ago")
 end
 
--- "value:min:sold per day:average sale" from the app
+-- "value:min:sold per day:average sale:recent" from the app (recent since 1.30.0)
 local function appPrice(id)
   local p = ForgeLedgerPrices and ForgeLedgerPrices.items and ForgeLedgerPrices.items[id]
   if not p then return nil end
-  local v, m, sd, avg = p:match("^([^:]*):([^:]*):([^:]*):([^:]*)$")
-  return tonumber(v), tonumber(m), tonumber(sd), tonumber(avg)
+  local v, m, sd, avg, rec = p:match("^([^:]*):([^:]*):([^:]*):([^:]*):?([^:]*)$")
+  return tonumber(v), tonumber(m), tonumber(sd), tonumber(avg), tonumber(rec)
 end
 
 -- the craft that makes an item (the most profitable, when several do)
@@ -73,7 +73,7 @@ end
 
 local function addLines(tt, id)
   if not id or (ns.opts and ns.opts().tooltip == false) then return end
-  local v, m, sd, avg = appPrice(id)
+  local v, m, sd, avg, recent = appPrice(id)
   local live, liveUnits, liveT, lastRead
   if ns.LiveMin then live, liveUnits, liveT, lastRead = ns.LiveMin(id) end
   local sell = select(11, (C_Item and C_Item.GetItemInfo or GetItemInfo)(id))
@@ -94,15 +94,27 @@ local function addLines(tt, id)
   tt:AddLine(" ")
   tt:AddLine("ForgeLedger", GOLD[1], GOLD[2], GOLD[3])
   local basis = ForgeLedgerPrices and ForgeLedgerPrices.basis or "market"
-  if v then line(tt, "Price (" .. basis .. ")", money(v), true) end
-  if live then
-    line(tt, "AH cheapest, scanned " .. ago(liveT), money(live) .. " x" .. (liveUnits or 0), true)
-    if lastRead and lastRead > liveT + 60 then
-      line(tt, "Not listed at the last scan (" .. ago(lastRead) .. ")", "", true, MUTED)
-    end
+  -- the price: the cheapest listing (owner's ask, 1.30.0), from whichever scan is newer, the in-game read
+  -- or the app's, with how long ago it was scanned
+  local appT = ForgeLedgerPrices and ForgeLedgerPrices.prices
+  local cheap, cheapN, cheapT, inGame
+  if live and (not m or not appT or appT == 0 or liveT >= appT) then
+    cheap, cheapN, cheapT, inGame = live, liveUnits, liveT, true
   elseif m then
-    line(tt, "Cheapest at the app's scan", money(m), true)
+    cheap, cheapT = m, appT
   end
+  if cheap then
+    tt:AddDoubleLine("Price: cheapest listing", money(cheap) .. (cheapN and (" x" .. cheapN) or ""),
+      GOLD[1], GOLD[2], GOLD[3], GOLD[1], GOLD[2], GOLD[3])
+    if cheapT and cheapT > 0 then
+      line(tt, "scanned " .. ago(cheapT) .. (inGame and " (in game)" or " (app)"), "", true, MUTED)
+    end
+    if inGame and lastRead and lastRead > liveT + 60 then
+      line(tt, "not listed at the last scan (" .. ago(lastRead) .. ")", "", true, MUTED)
+    end
+  end
+  if recent and recent ~= cheap then line(tt, "Recent average (1/3/7 days)", money(recent), true, MUTED) end
+  if v and basis ~= "min" and basis ~= "recent" then line(tt, "Price (" .. basis .. ")", money(v), true) end
   if sd or avg then
     local left = sd and (sd < 10 and string.format("%.1f", sd) or string.format("%d", sd)) .. " sold a day" or ""
     line(tt, left ~= "" and left or "Average sale", avg and ("avg " .. money(avg)) or "", true)

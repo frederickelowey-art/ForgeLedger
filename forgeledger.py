@@ -212,7 +212,7 @@ class App(tk.Tk):
                 return bool(skills) and (skills.get(r["profession"]) or 0) >= \
                     (r.get("required_skill") or 0)
             pricer = engine.Pricer(self.priced, by_item, vendor,
-                                   self.settings.get("price_field", "recent"), can_craft)
+                                   self.settings.get("price_field", "min"), can_craft)
             known_names = self.settings.get("known_names") or {}
             known = set(self.settings.get("known", []))
             cds = frozenset(r["item_id"] for r in recs if r.get("cooldown"))
@@ -237,7 +237,7 @@ class App(tk.Tk):
                                          self._sell_hours(), bool(self.tsm))
             text += addon_mod.prices_lua(self._addon_prices(), time.time(),
                                          self.prices.get("updated"),
-                                         self.settings.get("price_field", "recent"), bool(self.tsm))
+                                         self.settings.get("price_field", "min"), bool(self.tsm))
             text += addon_mod.characters_lua(self.settings.get("characters") or [])
             addon_mod.write_data(text, self.settings)
             self._addon_export_key = key
@@ -247,12 +247,13 @@ class App(tk.Tk):
     def _addon_prices(self):
         """Every priced item for the addon's tooltips: the price basis, the cheapest listing,
         sold per day and the average sale, as the Crafts tab works them out."""
-        field = self.settings.get("price_field", "recent")
+        field = self.settings.get("price_field", "min")
         out = {}
         for iid, p in (self.priced or {}).items():
             fake = {"recipe": {"item_id": iid}}
             out[iid] = {"value": p.get(field) or p.get("market"), "min": p.get("min"),
-                        "sold": self._per_day(fake), "avg": self._avg_sold(fake)}
+                        "sold": self._per_day(fake), "avg": self._avg_sold(fake),
+                        "recent": p.get("recent") or p.get("market")}
         return out
 
     def _addon_craft_rows(self):
@@ -572,7 +573,7 @@ class App(tk.Tk):
         self.rows = engine.evaluate(recs, prices, vendor, faction=self.settings.get("faction", "Horde"),
                                     skills=skills, known=known,
                                     owned=set(self.settings.get("known", [])),
-                                    price_field=self.settings.get("price_field", "recent"),
+                                    price_field=self.settings.get("price_field", "min"),
                                     vendor_sell=vendor_sell, sale_rates=sale_rates,
                                     listing_hours=int(self.settings.get("listing_hours", 24)))
         self.row_by_id = {str(r["recipe"]["item_id"]): r for r in self.rows}
@@ -581,7 +582,7 @@ class App(tk.Tk):
 
     def _compute_time(self, recs, prices, vendor, known, skills):
         """Crafting-time options per craft, gold/hour, and the 15/30/45/60-minute plans."""
-        field = self.settings.get("price_field", "recent")
+        field = self.settings.get("price_field", "min")
 
         def buy_price(iid):
             p = prices.get(iid)
@@ -1032,7 +1033,7 @@ class App(tk.Tk):
             self.recipes.get("recipes", []), self.priced,
             store.vendor_prices(self.settings, items),
             lambda i: (items.get(str(i)) or {}).get("name"), faction=faction,
-            price_field=self.settings.get("price_field", "recent"), vendor_sell=vendor_sell,
+            price_field=self.settings.get("price_field", "min"), vendor_sell=vendor_sell,
             sale_rates=sale_rates, listing_hours=int(self.settings.get("listing_hours", 24)),
             skills=self._skills())
         self.gather = rows
@@ -1305,7 +1306,7 @@ class App(tk.Tk):
             return bool(skills) and (skills.get(r["profession"]) or 0) >= \
                 (r.get("required_skill") or 0)
         pricer = engine.Pricer(self.priced, by_item, vendor,
-                               self.settings.get("price_field", "recent"), can_craft)
+                               self.settings.get("price_field", "min"), can_craft)
         names = set((self.settings.get("known_names") or {}).get(prof, []))
         known = set(self.settings.get("known", [])) if (names or self.settings.get("known")) \
             else set()
@@ -2095,7 +2096,7 @@ class App(tk.Tk):
             self.prices.get("items", {}).get(str(plan_id))
         if not p:
             return None
-        return p.get(self.settings.get("price_field", "recent")) or p["market"]
+        return p.get(self.settings.get("price_field", "min")) or p["market"]
 
     def fill_recipes(self):
         q = self.rv_search.get().strip().lower()
@@ -2255,15 +2256,16 @@ class App(tk.Tk):
         r.pack(fill="x", pady=(8, 3))
         tk.Label(r, text="Price items at", bg=PANEL, fg=MUTED, font=self.f.body, width=16,
                  anchor="w").pack(side="left")
-        self.v_field = tk.StringVar(value=s.get("price_field", "recent"))
-        ttk.Radiobutton(r, text="Recent: 1-day 50% · 3-day 30% · 7-day 20%", value="recent",
+        self.v_field = tk.StringVar(value=s.get("price_field", "min"))
+        # owner's ask (1.30.0): the lowest listing is the price; averages lag the frequent patches
+        ttk.Radiobutton(r, text="Lowest listing now (default)", value="min",
                         variable=self.v_field).pack(side="left")
         r = tk.Frame(left, bg=PANEL)
         r.pack(fill="x")
         tk.Label(r, text="", bg=PANEL, width=16).pack(side="left")
-        ttk.Radiobutton(r, text="Market value now (cheapest 15%)", value="market",
+        ttk.Radiobutton(r, text="Recent: 1-day 50% · 3-day 30% · 7-day 20%", value="recent",
                         variable=self.v_field).pack(side="left")
-        ttk.Radiobutton(r, text="Lowest listing", value="min",
+        ttk.Radiobutton(r, text="Market value now (cheapest 15%)", value="market",
                         variable=self.v_field).pack(side="left", padx=10)
         r = tk.Frame(left, bg=PANEL)
         r.pack(fill="x")

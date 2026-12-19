@@ -1029,12 +1029,34 @@ class LedgerTests(unittest.TestCase):
 class AddonPricesTests(unittest.TestCase):
     def test_prices_lua_round_trip(self):
         from fl import addon
-        text = addon.prices_lua({2842: {"value": 694.4, "min": 650, "sold": 3.25, "avg": 700},
+        text = addon.prices_lua({2842: {"value": 694.4, "min": 650, "sold": 3.25, "avg": 700,
+                                        "recent": 720},
                                  "118": {"value": 12, "min": None, "sold": None, "avg": None}},
                                 1000, 900, "recent", False)
         got = addon.parse_saved(text)["ForgeLedgerPrices"]
         self.assertEqual((got["basis"], got["umbral"]), ("recent", False))
-        self.assertEqual(got["items"], {118: "12:::", 2842: "694:650:3.2:700"})
+        self.assertEqual(got["items"], {118: "12::::", 2842: "694:650:3.2:700:720"})
+
+    def test_lowest_listing_is_the_default_price(self):
+        from fl import store
+        old = os.environ.get("FORGELEDGER_HOME")
+        with tempfile.TemporaryDirectory() as home:
+            os.environ["FORGELEDGER_HOME"] = home
+            try:
+                import importlib
+                importlib.reload(store)
+                with open(os.path.join(home, "settings.json"), "w") as f:
+                    json.dump({"price_field": "recent", "pricing_v2": True}, f)
+                self.assertEqual(store.load_settings()["price_field"], "min")
+                with open(os.path.join(home, "settings.json"), "w") as f:
+                    json.dump({"price_field": "avg7", "pricing_v2": True}, f)
+                self.assertEqual(store.load_settings()["price_field"], "avg7")
+            finally:
+                if old is None:
+                    os.environ.pop("FORGELEDGER_HOME", None)
+                else:
+                    os.environ["FORGELEDGER_HOME"] = old
+                importlib.reload(store)
 
 
 class CraftLogTests(unittest.TestCase):
