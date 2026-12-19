@@ -10,10 +10,10 @@
 
 local _, ns = ...
 
-local W, H, PAD = 660, 580, 10
+local W, H, PAD = 860, 640, 10
 local LIST_W, ROW_H = 260, 22
-local BAG_ROWS, RESULT_ROWS, CANCEL_ROWS = 21, 7, 19
-local DURATIONS = { { 12, 1 }, { 24, 2 }, { 48, 3 } }
+local BAG_ROWS, RESULT_ROWS, CANCEL_ROWS = 24, 13, 23
+local DUR_HOURS = { 2, 8, 24 }          -- Forever's three auction durations (index 1 / 2 / 3)
 
 local U, C, hex, text, tex, panel, flatButton, paint
 local A                                -- the window
@@ -26,7 +26,9 @@ local function o()
   local opts = ns.opts()
   opts.auction = opts.auction or {}
   local a = opts.auction
-  if a.duration == nil then a.duration = 24 end
+  -- the duration as the game's index (1.35.0; before, "duration" held 12/24/48, Auctionator's names for 1/2/3,
+  -- which on Forever are 2 / 8 / 24 h)
+  if a.dur == nil then a.dur = ({ [12] = 1, [24] = 2, [48] = 3 })[a.duration] or 2 end
   if a.undercut == nil then a.undercut = 0 end
   if a.open == nil then a.open = true end
   return a
@@ -175,14 +177,38 @@ local function actionButton(parent, s, w, h, onClick, accent)
 end
 
 -- ------------------------------------------------------------------ Sell
+-- (1.35.0, owner's ask: Auctionator's information) header with the item and what you hold; quantity, price,
+-- duration, deposit / total / after the cut; then Current prices (price, bid, available, item level, time
+-- left, yours), Price info (ForgeLedger's numbers) and Your history (posts, sales, purchases).
+-- Locked items (owner's ask): right-click in the list; hidden unless "Show locked", and posting one asks first.
+
+local function acct()
+  local a = ns.acct and ns.acct() or {}
+  a.locked = a.locked or {}
+  a.posts = a.posts or {}
+  return a
+end
+
+local function isLocked(id) return acct().locked[id] and true or false end
+
+local function setLocked(e, on)
+  acct().locked[e.id] = on or nil
+  say((on and "locked " or "unlocked ") .. (e.link or e.name) .. (on and ": it won't be offered for sale." or "."))
+  if on and sell.sel and sell.sel.id == e.id and not o().showLocked then sell.sel = nil end
+  ns.RefreshAuction()
+end
+
 local function selected() return sell.sel end
 
 local function price() return parseMoney(sell.price:GetText()) end
 local function quantity() return tonumber(sell.qty:GetText()) end
-local function duration()
-  for _, d in ipairs(DURATIONS) do if d[1] == o().duration then return d[2] end end
-  return 2
+
+-- the game's three durations: on Forever 2 / 8 / 24 h (Auctionator's Source_Forever/Constants.lua)
+local function durLabel(i)
+  local h = DUR_HOURS[i] or 8
+  return h .. " h", h
 end
+local function duration() return o().dur end
 
 local function postLimit(e)
   local loc = findLoc(e)
@@ -211,16 +237,13 @@ local function suggest()
   local e = selected()
   if not e then return end
   local lowest = sell.results[1]
-  local v = e.value
   if lowest then
-    if lowest.mine then
-      return lowest.unit, "matches your own cheapest listing"
-    end
+    if lowest.mine then return lowest.unit, "matches your own cheapest listing" end
     local cut = tonumber(o().undercut) or 0
     local p = math.max(1, math.floor(lowest.unit * (1 - cut / 100)))
     return p, cut > 0 and string.format("%s%% under the cheapest listing", cut) or "matches the cheapest listing"
   end
-  if v then return v, "nothing listed: ForgeLedger's price" end
+  if e.value then return e.value, "nothing listed: ForgeLedger's price" end
 end
 
 local function search(e)
@@ -243,6 +266,7 @@ end
 local function choose(e)
   sell.sel = e
   sell.userPrice = false
+  sell.resOffset = 0
   setPrice(nil)
   if e then
     sell.filling = true
@@ -253,17 +277,25 @@ local function choose(e)
   ns.RefreshAuction()
 end
 
--- why a price needs a yes first: below what a vendor pays, or under half ForgeLedger's price
-local function lowWhy(e, qty, p)
+-- why a post needs a yes first: locked, below what a vendor pays, or under half ForgeLedger's price
+local function confirmWhy(e, qty, p)
+  local why = {}
+  if isLocked(e.id) then why[#why + 1] = e.name .. " is locked from sale." end
   local vendor = select(11, (C_Item and C_Item.GetItemInfo or GetItemInfo)(e.link or e.id))
-  if vendor and vendor > 0 and vendor * qty > p * qty * 0.95 then
-    return string.format("%s at %s each sells for less than a vendor pays (%s each). Post anyway?",
-      e.name, money(p), money(vendor))
+  if vendor and vendor > 0 and vendor > p * 0.95 then
+    why[#why + 1] = string.format("At %s each it sells for less than a vendor pays (%s each).", money(p), money(vendor))
+  elseif e.value and p < e.value * 0.5 then
+    why[#why + 1] = string.format("%s each is less than half ForgeLedger's price (%s).", money(p), money(e.value))
   end
-  if e.value and p < e.value * 0.5 then
-    return string.format("%s at %s each is less than half ForgeLedger's price (%s). Post anyway?",
-      e.name, money(p), money(e.value))
-  end
+  if #why == 0 then return nil end
+  return table.concat(why, "\n") .. string.format("\n\nPost %d x %s anyway?", qty, e.name)
+end
+
+local function logPost(e, qty, p)
+  local list = acct().posts[e.id] or {}
+  list[#list + 1] = string.format("%d:%d:%d:%d", time(), qty, p, select(2, durLabel(duration())))
+  while #list > 30 do table.remove(list, 1) end
+  acct().posts[e.id] = list
 end
 
 local function post(confirmed)
@@ -279,11 +311,8 @@ local function post(confirmed)
   local dep = deposit(e, qty) or 0
   if dep > GetMoney() then say("you can't pay the " .. money(dep) .. " deposit."); return end
   if not confirmed then
-    local why = lowWhy(e, qty, p)
-    if why then
-      StaticPopup_Show("FORGELEDGER_LOW_PRICE", why)
-      return
-    end
+    local why = confirmWhy(e, qty, p)
+    if why then StaticPopup_Show("FORGELEDGER_CONFIRM_POST", why); return end
   end
   local loc = findLoc(e)
   if not loc then say(e.name .. " is no longer in your bags."); return end
@@ -297,11 +326,12 @@ local function post(confirmed)
       pcall(AuctionHouseFrame.ItemSellFrame.CachePendingPost, AuctionHouseFrame.ItemSellFrame, loc, dur, qty, nil, p)
     end
   end
-  say(string.format("posted %d x %s at %s each (%s h).", qty, e.link or e.name, money(p), o().duration))
+  logPost(e, qty, p)
+  say(string.format("posted %d x %s at %s each (%s).", qty, e.link or e.name, money(p), (durLabel(dur))))
   sell.posted = e.key
 end
 
-StaticPopupDialogs["FORGELEDGER_LOW_PRICE"] = {
+StaticPopupDialogs["FORGELEDGER_CONFIRM_POST"] = {
   text = "%s", button1 = ACCEPT or "Accept", button2 = CANCEL or "Cancel",
   OnAccept = function() post(true) end,
   timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
@@ -313,7 +343,7 @@ local function readCommodity(id)
     local r = C_AuctionHouse.GetCommoditySearchResultInfo(id, i)
     if r then
       out[#out + 1] = { unit = r.unitPrice, qty = r.quantity, mine = r.containsOwnerItem and true or false,
-                        left = r.timeLeftSeconds }
+                        left = r.timeLeftSeconds, owned = r.numOwnerItems }
     end
   end
   return out
@@ -323,11 +353,13 @@ local function readItems(key)
   local out = {}
   for i = 1, C_AuctionHouse.GetNumItemSearchResults(key) or 0 do
     local r = C_AuctionHouse.GetItemSearchResultInfo(key, i)
-    if r and r.buyoutAmount then
-      out[#out + 1] = { unit = r.buyoutAmount, qty = r.quantity or 1, mine = r.containsOwnerItem and true or false }
+    if r and (r.buyoutAmount or r.bidAmount) then
+      out[#out + 1] = { unit = r.buyoutAmount, bid = r.bidAmount, qty = r.quantity or 1,
+                        mine = r.containsOwnerItem and true or false, band = r.timeLeft,
+                        ilvl = r.itemKey and r.itemKey.itemLevel, link = r.itemLink }
     end
   end
-  table.sort(out, function(a, b) return a.unit < b.unit end)
+  table.sort(out, function(a, b) return (a.unit or math.huge) < (b.unit or math.huge) end)
   return out
 end
 
@@ -335,6 +367,75 @@ local function sellResults(list)
   sell.results, sell.searched = list, true
   if not sell.userPrice then setPrice((suggest())) end
   ns.RefreshAuction()
+end
+
+-- "value:min:sold a day:average sale:recent" (Data.lua)
+local function appInfo(id)
+  local p = ForgeLedgerPrices and ForgeLedgerPrices.items and ForgeLedgerPrices.items[id]
+  if not p then return {} end
+  local v, m, sd, avg, rec = p:match("^([^:]*):([^:]*):([^:]*):([^:]*):?([^:]*)$")
+  return { value = tonumber(v), min = tonumber(m), sold = tonumber(sd), avg = tonumber(avg), recent = tonumber(rec) }
+end
+
+local function ago(t)
+  local s = time() - (t or 0)
+  if s < 3600 then return math.max(1, math.floor(s / 60)) .. " min ago" end
+  if s < 86400 then return math.floor(s / 3600) .. " h ago" end
+  local d = math.floor(s / 86400)
+  return d .. (d == 1 and " day ago" or " days ago")
+end
+
+local BANDS = { [0] = "< 30 min", [1] = "30 min - 2 h", [2] = "2 - 12 h", [3] = "12 - 48 h" }
+
+-- the lower part's three views
+local VIEWS = { { "prices", "Current prices" }, { "info", "Price info" }, { "history", "Your history" } }
+local RES_COLS = { { "Price each", 130, "RIGHT" }, { "Bid", 110, "RIGHT" }, { "Available", 80, "RIGHT" },
+                   { "Item level", 76, "RIGHT" }, { "Time left", 100, "RIGHT" }, { "", 60, "RIGHT" } }
+
+local function infoLines(e)
+  local out = {}
+  local function add(l, r, c) out[#out + 1] = { l, r or "", c } end
+  local a = appInfo(e.id)
+  local live, liveN, liveT = nil, nil, nil
+  if ns.LiveMin then live, liveN, liveT = ns.LiveMin(e.id) end
+  local appT = ForgeLedgerPrices and ForgeLedgerPrices.prices
+  add("ForgeLedger's price", a.value and money(a.value) or "none", C.gold)
+  if a.min then add("Cheapest at the app's scan", money(a.min) .. (appT and appT > 0 and ("   " .. ago(appT)) or "")) end
+  if live then add("Cheapest at the last in-game scan", money(live) .. (liveN and (" x" .. liveN) or "") .. "   " .. ago(liveT)) end
+  local lowest = sell.results[1]
+  if lowest and lowest.unit then add("Cheapest right now", money(lowest.unit) .. (lowest.mine and "  (yours)" or ""), C.text) end
+  if a.recent then add("Recent average (1/3/7 days)", money(a.recent)) end
+  if a.sold then add("Sold a day", (a.sold < 10 and string.format("%.1f", a.sold) or string.format("%d", a.sold))) end
+  if a.avg then add("Average sale", money(a.avg)) end
+  local vendor = select(11, (C_Item and C_Item.GetItemInfo or GetItemInfo)(e.link or e.id))
+  if vendor and vendor > 0 then add("Vendor pays", money(vendor)) end
+  local held = 0
+  for _, c in pairs(ns.Characters and ns.Characters() or {}) do
+    held = held + (c.bags and c.bags[e.id] or 0) + (c.bank and c.bank[e.id] or 0) + (c.mail and c.mail[e.id] or 0)
+  end
+  if held > 0 then add("All characters hold", held .. " (bags, bank, mail)") end
+  if isLocked(e.id) then add("Locked from sale", "right-click it in the list to unlock", C.goldSoft) end
+  return out
+end
+
+local function historyLines(e)
+  local ev = {}
+  for _, s in ipairs(acct().posts[e.id] or {}) do
+    local t, q, u, h = s:match("^(%d+):(%d+):(%d+):?(%d*)")
+    if t then ev[#ev + 1] = { t = tonumber(t), what = "Posted", qty = tonumber(q), unit = tonumber(u), h = tonumber(h) } end
+  end
+  local hist = ns.History and ns.History(e.id)
+  for _, r in ipairs(hist and hist.sales or {}) do ev[#ev + 1] = { t = r.t or 0, what = "Sold", qty = r.qty, unit = r.unit } end
+  for _, r in ipairs(hist and hist.buys or {}) do ev[#ev + 1] = { t = r.t or 0, what = "Bought", qty = r.qty, unit = r.unit } end
+  table.sort(ev, function(a, b) return a.t > b.t end)
+  local out = {}
+  for _, x in ipairs(ev) do
+    local c = x.what == "Sold" and C.good or (x.what == "Bought" and C.goldSoft or C.text)
+    out[#out + 1] = { string.format("%s %d x %s", x.what, x.qty or 0, money(x.unit)) .. (x.h and x.h > 0 and ("  (" .. x.h .. " h)") or ""),
+                      ago(x.t), c }
+  end
+  if #out == 0 then out[1] = { "Nothing posted, sold or bought yet.", "", C.muted } end
+  return out
 end
 
 local function buildSell(p)
@@ -352,17 +453,21 @@ local function buildSell(p)
   head:SetPoint("TOPLEFT", 1, -1); head:SetPoint("TOPRIGHT", -1, -1); head:SetHeight(22)
   local hb = tex(head, C.panel2); hb:SetAllPoints()
   local a = label(head, "In your bags"); a:SetPoint("LEFT", 8, 0)
-  local b = label(head, "Value"); b:SetPoint("RIGHT", -8, 0)
+  local b = label(head, "Value each"); b:SetPoint("RIGHT", -8, 0)
   sell.rows = {}
   for k = 1, BAG_ROWS do
     local r = CreateFrame("Button", nil, list)
     r:SetHeight(ROW_H)
     r:SetPoint("TOPLEFT", 1, -24 - (k - 1) * ROW_H); r:SetPoint("RIGHT", -1, 0)
+    r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     r.bg = tex(r, k % 2 == 0 and C.stripe or C.panel); r.bg:SetAllPoints()
     r.sel = tex(r, C.sel, "BORDER"); r.sel:SetAllPoints(); r.sel:Hide()
     r.hl = tex(r, C.hover, "BORDER"); r.hl:SetAllPoints(); r.hl:Hide()
     r.icon = r:CreateTexture(nil, "ARTWORK")
     r.icon:SetSize(18, 18); r.icon:SetPoint("LEFT", 5, 0); r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    r.lock = r:CreateTexture(nil, "OVERLAY")
+    r.lock:SetSize(12, 14); r.lock:SetPoint("BOTTOMRIGHT", r.icon, "BOTTOMRIGHT", 3, -2)
+    r.lock:SetTexture("Interface\\PetBattles\\PetBattle-LockIcon")
     r.name = text(r, "GameFontHighlightSmall", C.text)
     r.name:SetPoint("LEFT", 28, 0); r.name:SetWidth(LIST_W - 110)
     r.value = text(r, "GameFontHighlightSmall", C.goldSoft)
@@ -372,15 +477,26 @@ local function buildSell(p)
       if self.e then
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         if self.e.link then GameTooltip:SetHyperlink(self.e.link) else GameTooltip:SetItemByID(self.e.id) end
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine(isLocked(self.e.id) and "Locked from sale. Right-click to unlock." or "Right-click to lock it from sale.",
+          0.91, 0.71, 0.3)
         GameTooltip:Show()
       end
     end)
     r:SetScript("OnLeave", function(self) self.hl:Hide(); GameTooltip:Hide() end)
-    r:SetScript("OnClick", function(self) if self.e then choose(self.e) end end)
+    r:SetScript("OnClick", function(self, button)
+      if not self.e then return end
+      if button == "RightButton" then setLocked(self.e, not isLocked(self.e.id)) else choose(self.e) end
+    end)
     sell.rows[k] = r
   end
   sell.empty = label(list, "Nothing in your bags can be auctioned.", C.muted)
   sell.empty:SetPoint("CENTER")
+  sell.showLocked = flatButton(list, "", LIST_W - 2, 22, function()
+    o().showLocked = not o().showLocked
+    ns.RefreshAuction()
+  end)
+  sell.showLocked:SetPoint("BOTTOMLEFT", 1, 1)
 
   -- the chosen item
   local x = PAD + LIST_W + PAD
@@ -388,22 +504,53 @@ local function buildSell(p)
   right:SetPoint("TOPLEFT", x, -56); right:SetPoint("BOTTOMRIGHT", -PAD, PAD)
   sell.right = right
   sell.icon = right:CreateTexture(nil, "ARTWORK")
-  sell.icon:SetSize(36, 36); sell.icon:SetPoint("TOPLEFT", 0, 0); sell.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-  sell.name = text(right, "GameFontHighlightLarge", C.text, 15)
-  sell.name:SetPoint("TOPLEFT", sell.icon, "TOPRIGHT", 10, -2); sell.name:SetPoint("RIGHT", 0, 0)
+  sell.icon:SetSize(40, 40); sell.icon:SetPoint("TOPLEFT", 0, 0); sell.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+  sell.name = text(right, "GameFontHighlightLarge", C.text, 16)
+  sell.name:SetPoint("TOPLEFT", sell.icon, "TOPRIGHT", 10, -2); sell.name:SetPoint("RIGHT", -110, 0)
   sell.sub = label(right, "", C.muted)
-  sell.sub:SetPoint("TOPLEFT", sell.name, "BOTTOMLEFT", 0, -4); sell.sub:SetPoint("RIGHT", 0, 0)
-  sell.pick = label(right, "Pick an item on the left.", C.muted, 13)
-  sell.pick:SetPoint("TOPLEFT", 0, -160)
+  sell.sub:SetPoint("TOPLEFT", sell.name, "BOTTOMLEFT", 0, -5); sell.sub:SetPoint("RIGHT", -110, 0)
+  sell.lockBtn = actionButton(right, "Lock", 100, 24, function()
+    local e = selected()
+    if e then setLocked(e, not isLocked(e.id)) end
+  end)
+  sell.lockBtn:SetPoint("TOPRIGHT", 0, -2)
+  sell.pick = label(right, "Pick an item on the left. Right-click one to lock it from sale.", C.muted, 13)
+  sell.pick:SetPoint("TOPLEFT", 0, -14)
 
   local y = -52
+  local ql = label(right, "Quantity", C.text, 12); ql:SetPoint("TOPLEFT", 0, y - 6)
+  sell.qty = editBox(right, 70, "0")
+  sell.qty:SetPoint("TOPLEFT", 80, y)
+  sell.qty:SetNumeric(true)
+  sell.qty.onChange = function() ns.RefreshAuction() end
+  sell.max = actionButton(right, "Max", 46, 26, function()
+    local e = selected()
+    if e then sell.qty:SetText(tostring(postLimit(e))) end
+  end)
+  sell.max:SetPoint("LEFT", sell.qty, "RIGHT", 6, 0)
+  sell.of = label(right, "", C.muted); sell.of:SetPoint("LEFT", sell.max, "RIGHT", 8, 0)
+  local dl = label(right, "Duration", C.text, 12); dl:SetPoint("TOPLEFT", 300, y - 6)
+  sell.durs = {}
+  local prev
+  for i = 1, 3 do
+    local b2 = flatButton(right, (durLabel(i)), 52, 26, function()
+      o().dur = i
+      ns.RefreshAuction()
+    end)
+    if prev then b2:SetPoint("LEFT", prev, "RIGHT", 5, 0) else b2:SetPoint("TOPLEFT", 364, y) end
+    b2.i = i
+    sell.durs[i] = b2
+    prev = b2
+  end
+
+  y = y - 34
   local pl = label(right, "Price each", C.text, 12); pl:SetPoint("TOPLEFT", 0, y - 6)
   sell.price = editBox(right, 150, "0")
-  sell.price:SetPoint("TOPLEFT", 92, y)
+  sell.price:SetPoint("TOPLEFT", 80, y)
   sell.price.onChange = function(_, user) if user and not sell.filling then sell.userPrice = true end; ns.RefreshAuction() end
-  local ul = label(right, "Undercut %", C.muted); ul:SetPoint("LEFT", sell.price, "RIGHT", 16, 0)
+  local ul = label(right, "Undercut %", C.text, 12); ul:SetPoint("TOPLEFT", 300, y - 6)
   sell.undercut = editBox(right, 46, "0")
-  sell.undercut:SetPoint("LEFT", ul, "RIGHT", 8, 0)
+  sell.undercut:SetPoint("TOPLEFT", 380, y)
   sell.undercut:SetText(tostring(o().undercut))
   sell.undercut.onChange = function(self, user)
     if not user then return end
@@ -411,100 +558,137 @@ local function buildSell(p)
     if not sell.userPrice then setPrice((suggest())) end
     ns.RefreshAuction()
   end
+  sell.why = label(right, "", C.dim)
+  sell.why:SetPoint("LEFT", sell.undercut, "RIGHT", 10, 0); sell.why:SetPoint("RIGHT", 0, 0)
 
-  y = y - 34
-  local ql = label(right, "Quantity", C.text, 12); ql:SetPoint("TOPLEFT", 0, y - 6)
-  sell.qty = editBox(right, 70, "0")
-  sell.qty:SetPoint("TOPLEFT", 92, y)
-  sell.qty:SetNumeric(true)
-  sell.qty.onChange = function() ns.RefreshAuction() end
-  sell.max = actionButton(right, "Max", 50, 26, function()
-    local e = selected()
-    if e then sell.qty:SetText(tostring(postLimit(e))) end
-  end)
-  sell.max:SetPoint("LEFT", sell.qty, "RIGHT", 8, 0)
-  sell.of = label(right, "", C.muted); sell.of:SetPoint("LEFT", sell.max, "RIGHT", 10, 0)
-
-  y = y - 34
-  local dl = label(right, "Duration", C.text, 12); dl:SetPoint("TOPLEFT", 0, y - 6)
-  sell.durs = {}
-  local prev
-  for k, d in ipairs(DURATIONS) do
-    local b2 = flatButton(right, d[1] .. " h", 56, 26, function()
-      o().duration = d[1]
-      ns.RefreshAuction()
-    end)
-    if prev then b2:SetPoint("LEFT", prev, "RIGHT", 6, 0) else b2:SetPoint("TOPLEFT", 92, y) end
-    b2.hours = d[1]
-    sell.durs[k] = b2
-    prev = b2
+  -- deposit / total / after the cut, as stat tiles
+  y = y - 38
+  sell.tiles = {}
+  local tw = 140
+  for k, name in ipairs({ "Deposit", "Total price", "After the 5% cut", "Profit vs ForgeLedger" }) do
+    local t = CreateFrame("Frame", nil, right, "BackdropTemplate")
+    t:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+    t:SetBackdropColor(hex(C.panel)); t:SetBackdropBorderColor(hex(C.border))
+    t:SetSize(tw - 6, 42)
+    t:SetPoint("TOPLEFT", (k - 1) * tw, y)
+    t.k = label(t, name, C.muted); t.k:SetPoint("TOPLEFT", 8, -6)
+    t.v = text(t, "GameFontHighlight", C.text, 13); t.v:SetPoint("BOTTOMLEFT", 8, 6)
+    sell.tiles[k] = t
   end
+  sell.tiles[4].k:SetText("vs ForgeLedger's price")
 
-  y = y - 36
-  sell.money = label(right, "", C.text)
-  sell.money:SetPoint("TOPLEFT", 0, y); sell.money:SetPoint("RIGHT", 0, 0)
-  sell.app = label(right, "", C.muted)
-  sell.app:SetPoint("TOPLEFT", 0, y - 18); sell.app:SetPoint("RIGHT", 0, 0)
+  y = y - 50
   sell.warn = label(right, "", C.goldSoft)
-  sell.warn:SetPoint("TOPLEFT", 0, y - 36); sell.warn:SetPoint("RIGHT", -110, 0)
-  sell.warn:SetWordWrap(true)
-  sell.useApp = actionButton(right, "Use it", 100, 22, function()
+  sell.warn:SetPoint("TOPLEFT", 0, y - 4); sell.warn:SetPoint("RIGHT", -110, 0)
+  sell.useApp = actionButton(right, "Use its price", 100, 22, function()
     local e = selected()
     if e and e.value then sell.userPrice = true; setPrice(e.value); ns.RefreshAuction() end
   end)
-  sell.useApp:SetPoint("TOPRIGHT", 0, y - 34)
+  sell.useApp:SetPoint("TOPRIGHT", 0, y)
 
-  y = y - 72
+  y = y - 28
   sell.post = actionButton(right, "Post", 10, 32, function() post(false) end, true)
   sell.post:SetPoint("TOPLEFT", 0, y); sell.post:SetPoint("RIGHT", 0, 0)
-  sell.post.label:SetFont(sell.post.label:GetFont(), 13)
+  sell.post.label:SetFont(sell.post.label:GetFont(), 13, "")
 
+  -- the lower part: Current prices / Price info / Your history
   y = y - 44
-  local s = U.section(right, "Listed now")
-  s:SetPoint("TOPLEFT", 0, y); s:SetPoint("RIGHT", 0, 0)
-  sell.listed = s
+  sell.views = {}
+  local px = 0
+  for _, v in ipairs(VIEWS) do
+    local vb = CreateFrame("Button", nil, right)
+    vb.label = text(vb, "GameFontHighlight", C.text, 13)
+    vb.label:SetPoint("LEFT", 10, 0)
+    vb.label:SetText(v[2])
+    vb:SetSize(vb.label:GetStringWidth() + 20, 24)
+    vb:SetPoint("TOPLEFT", px, y)
+    vb.bar = tex(vb, C.gold, "ARTWORK"); vb.bar:SetPoint("LEFT"); vb.bar:SetSize(3, 18)
+    vb:SetScript("OnClick", function() o().view = v[1]; sell.resOffset = 0; ns.RefreshAuction() end)
+    vb.key = v[1]
+    sell.views[#sell.views + 1] = vb
+    px = px + vb:GetWidth() + 10
+  end
+  sell.viewNote = label(right, "", C.dim); sell.viewNote:SetPoint("TOPRIGHT", 0, y - 6)
+
   local res = panel(right)
-  res:SetPoint("TOPLEFT", 0, y - 26); res:SetPoint("BOTTOMRIGHT", 0, 0)
+  res:SetPoint("TOPLEFT", 0, y - 28); res:SetPoint("BOTTOMRIGHT", 0, 0)
+  res:EnableMouseWheel(true)
+  res:SetScript("OnMouseWheel", function(_, d) sell.resOffset = (sell.resOffset or 0) - d * 3; ns.RefreshAuction() end)
+  sell.resHead = CreateFrame("Frame", nil, res)
+  sell.resHead:SetPoint("TOPLEFT", 1, -1); sell.resHead:SetPoint("TOPRIGHT", -1, -1); sell.resHead:SetHeight(22)
+  local rh = tex(sell.resHead, C.panel2); rh:SetAllPoints()
+  local cx = 0
+  for _, col in ipairs(RES_COLS) do
+    local fs = label(sell.resHead, col[1]); fs:SetPoint("LEFT", cx, 0); fs:SetWidth(col[2] - 10); fs:SetJustifyH(col[3])
+    cx = cx + col[2]
+  end
   sell.res = {}
   for k = 1, RESULT_ROWS do
     local r = CreateFrame("Button", nil, res)
     r:SetHeight(20)
-    r:SetPoint("TOPLEFT", 1, -4 - (k - 1) * 20); r:SetPoint("RIGHT", -1, 0)
+    r:SetPoint("TOPLEFT", 1, -24 - (k - 1) * 20); r:SetPoint("RIGHT", -1, 0)
+    r.bg = tex(r, k % 2 == 0 and C.stripe or C.panel); r.bg:SetAllPoints()
     r.hl = tex(r, C.hover, "BORDER"); r.hl:SetAllPoints(); r.hl:Hide()
-    r.price = text(r, "GameFontHighlightSmall", C.text); r.price:SetPoint("LEFT", 10, 0)
-    r.qty = text(r, "GameFontHighlightSmall", C.muted); r.qty:SetPoint("LEFT", 150, 0)
-    r.mine = text(r, "GameFontHighlightSmall", C.good); r.mine:SetPoint("LEFT", 230, 0)
-    r:SetScript("OnEnter", function(self) self.hl:Show() end)
+    r.cells = {}
+    local c2 = 0
+    for c, col in ipairs(RES_COLS) do
+      local fs = text(r, "GameFontHighlightSmall", C.text)
+      fs:SetPoint("LEFT", c2, 0); fs:SetWidth(col[2] - 10); fs:SetJustifyH(col[3])
+      r.cells[c] = fs
+      c2 = c2 + col[2]
+    end
+    -- the info / history views use two cells: a label on the left and its value on the right
+    r.l = text(r, "GameFontHighlightSmall", C.muted); r.l:SetPoint("LEFT", 10, 0)
+    r.r = text(r, "GameFontHighlightSmall", C.text); r.r:SetPoint("RIGHT", -10, 0); r.r:SetJustifyH("RIGHT")
+    r:SetScript("OnEnter", function(self) if self.unit then self.hl:Show() end end)
     r:SetScript("OnLeave", function(self) self.hl:Hide() end)
     r:SetScript("OnClick", function(self)          -- post at this listing's price
       if self.unit then sell.userPrice = true; setPrice(self.unit); ns.RefreshAuction() end
     end)
     sell.res[k] = r
   end
-  sell.resNote = label(res, "", C.muted); sell.resNote:SetPoint("CENTER")
+  sell.resNote = label(res, "", C.muted); sell.resNote:SetPoint("CENTER", 0, -10)
+end
+
+local function setTile(k, s, color)
+  local t = sell.tiles[k]
+  t.v:SetText(s or "-")
+  paint(t.v, color or C.text)
 end
 
 local function refreshSell()
-  if sell.dirty or not sell.list then
-    sell.list = bagItems()
+  if sell.dirty or not sell.all then
+    sell.all = bagItems()
     sell.dirty = false
-    -- keep the chosen item (by key), or move on to the next when it's all posted
-    if sell.sel then
-      local again
-      for _, e in ipairs(sell.list) do if e.key == sell.sel.key then again = e end end
-      if again then sell.sel = again else sell.sel = nil end
-    end
   end
-  local list = sell.list
-  sell.offset = math.max(0, math.min(sell.offset, #list - BAG_ROWS))
+  local showLocked = o().showLocked
+  local list, nLocked = {}, 0
+  for _, e in ipairs(sell.all) do
+    if isLocked(e.id) then nLocked = nLocked + 1 end
+    if showLocked or not isLocked(e.id) then list[#list + 1] = e end
+  end
+  sell.list = list
+  -- keep the chosen item (by key)
+  if sell.sel then
+    local again
+    for _, e in ipairs(list) do if e.key == sell.sel.key then again = e end end
+    sell.sel = again
+  end
+  local rowsShown = BAG_ROWS - 1
+  sell.offset = math.max(0, math.min(sell.offset, #list - rowsShown))
   for k, r in ipairs(sell.rows) do
-    local e = list[sell.offset + k]
-    r.e = e
+    local e = k <= rowsShown and list[sell.offset + k]
+    r.e = e or nil
     if e then
+      local locked = isLocked(e.id)
       r.icon:SetTexture(e.icon)
+      r.icon:SetDesaturated(locked)
+      r.lock:SetShown(locked)
       r.name:SetText(e.name .. (e.count > 1 and ("  |cff8b8b93x" .. e.count .. "|r") or ""))
       r.name:SetTextColor(U.itemColor(e.id))
+      r.name:SetAlpha(locked and 0.5 or 1)
       r.value:SetText(e.value and money(e.value) or "")
+      r.value:SetAlpha(locked and 0.5 or 1)
       r.sel:SetShown(sell.sel ~= nil and sell.sel.key == e.key)
       r:Show()
     else
@@ -512,75 +696,124 @@ local function refreshSell()
     end
   end
   sell.empty:SetShown(#list == 0)
+  sell.showLocked.label:SetText(nLocked == 0 and "No locked items (right-click one to lock it)" or
+    ((showLocked and "Hide locked items" or "Show locked items") .. " (" .. nLocked .. ")"))
+  paint(sell.showLocked.label, nLocked == 0 and C.dim or C.text)
 
   local e = sell.sel
-  for _, w in ipairs({ sell.icon, sell.name, sell.sub }) do w:SetShown(e ~= nil) end
+  for _, w in ipairs({ sell.icon, sell.name, sell.sub, sell.lockBtn }) do w:SetShown(e ~= nil) end
   sell.pick:SetShown(e == nil)
   for _, b in ipairs(sell.durs) do
-    local on = b.hours == o().duration
+    local on = b.i == o().dur
     b.on = on
     b:SetBackdropColor(hex(on and C.sel or C.panel2)); b:SetBackdropBorderColor(hex(on and C.gold or C.border))
     paint(b.label, on and C.gold or C.text)
   end
+  local view = o().view or "prices"
+  for _, vb in ipairs(sell.views) do
+    local on = vb.key == view
+    paint(vb.label, on and C.gold or C.muted)
+    vb.bar:SetShown(on)
+  end
   if not e then
-    sell.money:SetText(""); sell.app:SetText(""); sell.warn:SetText(""); sell.useApp:Hide(); sell.of:SetText("")
+    for k = 1, 4 do setTile(k, "-", C.dim) end
+    sell.warn:SetText(""); sell.useApp:Hide(); sell.of:SetText(""); sell.why:SetText("")
     sell.post.label:SetText("Post"); sell.post:SetUsable(false)
+    sell.resHead:Hide()
     for _, r in ipairs(sell.res) do r:Hide() end
-    sell.resNote:SetText("")
+    sell.resNote:SetText(""); sell.viewNote:SetText("")
     return
   end
+  local locked = isLocked(e.id)
   sell.icon:SetTexture(e.icon)
   sell.name:SetText(e.name); sell.name:SetTextColor(U.itemColor(e.id))
   local limit = postLimit(e)
-  sell.sub:SetText(string.format("%d in your bags%s", e.count, e.commodity and "" or "  (each its own auction)"))
+  local a = appInfo(e.id)
+  local bits = { e.count .. " in your bags" }
+  if a.sold then bits[#bits + 1] = (a.sold < 10 and string.format("%.1f", a.sold) or string.format("%d", a.sold)) .. " sold a day" end
+  if not e.commodity then bits[#bits + 1] = "each its own auction" end
+  if locked then bits[#bits + 1] = "|cffe8b64clocked from sale|r" end
+  sell.sub:SetText(table.concat(bits, "   "))
+  sell.lockBtn.label:SetText(locked and "Unlock" or "Lock")
   sell.of:SetText("of " .. limit)
 
   local p, qty = price(), quantity() or 0
   local dep = deposit(e, qty)
   paint(sell.price, p and C.text or C.bad)
-  if p and qty > 0 then
-    sell.money:SetText(string.format("Total |cfff5c400%s|r   after the 5%% cut |cffe8b64c%s|r   deposit %s",
-      money(p * qty), money(math.floor(p * qty * 0.95)), dep and money(dep) or "?"))
-  else
-    sell.money:SetText("")
-  end
-  local v, m = appPrice(e.id)
   local _, why = suggest()
-  sell.app:SetText((v and ("ForgeLedger's price " .. money(v)) or "No ForgeLedger price")
-    .. (m and m ~= v and ("   cheapest at its scan " .. money(m)) or "")
-    .. (why and not sell.userPrice and ("   |cff5c5c63(" .. why .. ")|r") or ""))
+  sell.why:SetText(why and not sell.userPrice and why or (sell.userPrice and "your price" or ""))
+  setTile(1, dep and money(dep) or "-")
+  setTile(2, p and qty > 0 and money(p * qty) or "-", C.gold)
+  setTile(3, p and qty > 0 and money(math.floor(p * qty * 0.95)) or "-", C.goldSoft)
+  if p and e.value then
+    local d = (p - e.value) / e.value
+    setTile(4, string.format("%+.0f%%", d * 100), d >= -0.05 and C.good or (d >= -0.25 and C.goldSoft or C.bad))
+  else
+    setTile(4, "-", C.dim)
+  end
 
   local lowest = sell.results[1]
   local warn
-  if sell.searched and lowest and not lowest.mine and v and lowest.unit < v * 0.85 then
-    warn = string.format("The cheapest listing (%s) is well below ForgeLedger's price: a stray? ", money(lowest.unit))
+  if sell.searched and lowest and lowest.unit and not lowest.mine and e.value and lowest.unit < e.value * 0.85 then
+    warn = string.format("The cheapest listing (%s) is well below ForgeLedger's price (%s): a stray?",
+      money(lowest.unit), money(e.value))
   elseif sell.searched and not lowest then
-    warn = "Nothing listed right now."
+    warn = "Nothing listed right now" .. (e.value and ", so it starts at ForgeLedger's price." or ".")
   end
+  if locked then warn = "Locked from sale: posting asks first." end
   sell.warn:SetText(warn or "")
-  sell.useApp:SetShown(warn ~= nil and v ~= nil and p ~= v)
+  sell.useApp:SetShown(not locked and warn ~= nil and e.value ~= nil and p ~= e.value)
 
   local ok = ahOpen and p and p > 0 and qty > 0 and qty <= limit and ready()
-  sell.post.label:SetText(ok and string.format("Post %d at %s  (Space)", qty, money(p)) or
-    (not ready() and ahOpen and "Waiting for the auction house..." or "Post"))
+  sell.post.label:SetText(ok and string.format("Post %d x %s at %s each for %s   (Space)", qty, e.name, money(p),
+      (durLabel(o().dur))) or (not ready() and ahOpen and "Waiting for the auction house..." or "Post"))
   sell.post:SetUsable(ok and true or false)
 
-  local res = sell.results
+  -- the lower part
+  local rows, isTable
+  if view == "prices" then
+    rows, isTable = sell.results, true
+  elseif view == "info" then
+    rows = infoLines(e)
+  else
+    rows = historyLines(e)
+  end
+  sell.resHead:SetShown(isTable and true or false)
+  sell.resOffset = math.max(0, math.min(sell.resOffset or 0, #rows - RESULT_ROWS))
   for k, r in ipairs(sell.res) do
-    local x = res[k]
-    r.unit = x and x.unit
-    if x then
-      r.price:SetText(money(x.unit)); paint(r.price, k == 1 and C.gold or C.text)
-      r.qty:SetText("x" .. x.qty)
-      r.mine:SetText(x.mine and "yours" or "")
+    local x = rows[sell.resOffset + k]
+    r.unit = nil
+    for _, c in ipairs(r.cells) do c:SetText("") end
+    r.l:SetText(""); r.r:SetText("")
+    if x and isTable then
+      r:ClearAllPoints(); r:SetPoint("TOPLEFT", 1, -24 - (k - 1) * 20); r:SetPoint("RIGHT", -1, 0)
+      r.unit = x.unit
+      local c = r.cells
+      c[1]:SetText(x.unit and money(x.unit) or "bid only"); paint(c[1], (sell.resOffset + k) == 1 and C.gold or C.text)
+      c[2]:SetText(x.bid and x.bid > 0 and money(x.bid) or ""); paint(c[2], C.muted)
+      c[3]:SetText(x.qty or 1)
+      c[4]:SetText(x.ilvl and x.ilvl > 0 and x.ilvl or ""); paint(c[4], C.muted)
+      c[5]:SetText(x.left and ((x.left >= 3600 and math.floor(x.left / 3600) .. " h") or math.max(1, math.floor(x.left / 60)) .. " min")
+        or (x.band and BANDS[x.band]) or ""); paint(c[5], C.muted)
+      c[6]:SetText(x.mine and "Yours" or ""); paint(c[6], C.good)
+      r:Show()
+    elseif x then
+      r:ClearAllPoints(); r:SetPoint("TOPLEFT", 1, -4 - (k - 1) * 20); r:SetPoint("RIGHT", -1, 0)
+      r.l:SetText(x[1]); paint(r.l, x[3] or C.muted)
+      r.r:SetText(x[2])
       r:Show()
     else
       r:Hide()
     end
   end
-  sell.resNote:SetText(not sell.searched and "Searching..." or (#res == 0 and "None listed." or ""))
-  sell.listed.sub:SetText(#res > RESULT_ROWS and (#res .. " prices, cheapest first; click one to post at it") or
-    "click one to post at its price")
+  if view == "prices" then
+    sell.resNote:SetText(not sell.searched and "Searching..." or (#rows == 0 and "None listed." or ""))
+    sell.viewNote:SetText(#rows > 0 and (#rows .. " listings, cheapest first: click one to post at its price") or "")
+  else
+    sell.resNote:SetText("")
+    sell.viewNote:SetText(view == "history" and "posts from this window, sales and purchases from your mail" or
+      "ForgeLedger's numbers for this item")
+  end
 end
 
 -- ------------------------------------------------------------------ Cancel
@@ -618,14 +851,32 @@ local function undercut(r)
   return low ~= nil and low < r.price and when == "now"
 end
 
+local function doCancel(r)
+  if not (r and ahOpen) or r.sold then return end
+  C_AuctionHouse.CancelAuction(r.id)
+  say("cancelled " .. (r.link or r.name) .. ".")
+end
+
+StaticPopupDialogs["FORGELEDGER_CONFIRM_CANCEL"] = {
+  text = "%s", button1 = YES or "Yes", button2 = NO or "No",
+  OnAccept = function(_, data) doCancel(data) end,
+  timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
+}
+
+-- asks first (owner's ask, 1.35.0); the game takes the Yes click as the hardware event cancelling needs
 local function cancelAuction(r)
   if not (r and ahOpen) or r.sold then return end
   if C_AuctionHouse.CanCancelAuction and not C_AuctionHouse.CanCancelAuction(r.id) then
     say("that auction can't be cancelled (it has a bid, or it's sold).")
     return
   end
-  C_AuctionHouse.CancelAuction(r.id)
-  say("cancelled " .. (r.link or r.name) .. ".")
+  local okC, cost = pcall(C_AuctionHouse.GetCancelCost, r.id)
+  local low = lowestFor(r)
+  local msg = string.format("Cancel %d x %s at %s each?%s%s", r.qty or 1, r.name, r.price and money(r.price) or "bid",
+    low and ("\nCheapest now: " .. money(low) .. ".") or "",
+    okC and cost and cost > 0 and ("\nCancelling costs " .. money(cost) .. ".") or "\nThe deposit is not returned.")
+  local d = StaticPopup_Show("FORGELEDGER_CONFIRM_CANCEL", msg)
+  if d then d.data = r end
 end
 
 -- check each item's listings, one search at a time
@@ -667,7 +918,7 @@ local function cancelResults(list)
   ns.RefreshAuction()
 end
 
-local CAN_COLS = { { "Item", 236 }, { "Qty", 50, "RIGHT" }, { "Your price", 100, "RIGHT" }, { "Lowest", 100, "RIGHT" },
+local CAN_COLS = { { "Item", 466 }, { "Qty", 50, "RIGHT" }, { "Your price", 100, "RIGHT" }, { "Lowest", 100, "RIGHT" },
                    { "", 90, "RIGHT" }, { "Left", 50, "RIGHT" } }
 
 local function buildCancel(p)
@@ -725,7 +976,7 @@ local function buildCancel(p)
         local okC, cost = pcall(C_AuctionHouse.GetCancelCost, a.id)
         GameTooltip:AddLine(" ")
         GameTooltip:AddLine("Click to cancel this auction" .. (okC and cost and cost > 0 and (" (costs " .. money(cost) .. ")") or "")
-          .. ".", 1, 0.82, 0)
+          .. "; it asks first.", 1, 0.82, 0)
       end
       GameTooltip:Show()
     end)

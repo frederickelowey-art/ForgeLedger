@@ -170,9 +170,15 @@ that context.
   live in ForgeLedgerAccount (`recent`, `mailing`). Forever doesn't send MAIL_CLOSED (found 1.28.1: the window
   stayed after walking away); it uses PLAYER_INTERACTION_MANAGER_FRAME_SHOW/HIDE like retail (TSM listens to
   those), so every handler passes events through `ns.Interaction` and Mail.lua also follows MailFrame's OnHide. Auction.lua (owner's ask, 1.33.0;
-  their Auctionator data: 830 posts, searches, no shopping lists or selling groups; undercut 0%, 24 h,
+  their Auctionator data: 830 posts, searches, no shopping lists or selling groups; undercut 0%, 8 h,
   low-price confirm): a window beside AuctionHouseFrame (movable, `ForgeLedgerOptions.auction`: open, pos,
-  duration, undercut). Sell: auctionable bag items by app value; picking one runs SendSearchQuery
+  dur = the game's duration index, undercut, view, showLocked). Forever's durations are 2 / 8 / 24 h for
+  index 1 / 2 / 3 (Auctionator's Source_Forever/Constants.lua; 1.33-1.34 mislabelled them 12/24/48).
+  1.35.0 (owner's ask, after Auctionator's Selling screen): header with bags / sold a day, Deposit / Total /
+  After the cut / vs ForgeLedger tiles, and Current prices (price, bid, available, item level, time left,
+  yours) / Price info / Your history (own posts in ForgeLedgerAccount `posts`, plus ns.History). Locked items
+  (ForgeLedgerAccount `locked`, right-click or the Lock button): hidden unless "Show locked", posting one
+  asks first. Cancelling asks first (StaticPopup; its Yes is the hardware event). Sell: auctionable bag items by app value; picking one runs SendSearchQuery
   (commodities) / SendSellSearchQuery (items) and fills the price Auctionator's way (match the cheapest,
   keep it if it's yours, the app's price when none listed), warns when the cheapest is < 85% of the
   app's price, confirms below vendor or under half the app's price (StaticPopup), Space posts
