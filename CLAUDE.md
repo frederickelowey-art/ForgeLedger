@@ -166,7 +166,16 @@ that context.
   above a reserve). Jobs run through Helpers' runner (`ns.Mailing`); recents and the Other page's names
   live in ForgeLedgerAccount (`recent`, `mailing`). Forever doesn't send MAIL_CLOSED (found 1.28.1: the window
   stayed after walking away); it uses PLAYER_INTERACTION_MANAGER_FRAME_SHOW/HIDE like retail (TSM listens to
-  those), so every handler passes events through `ns.Interaction` and Mail.lua also follows MailFrame's OnHide. Ledger.lua also
+  those), so every handler passes events through `ns.Interaction` and Mail.lua also follows MailFrame's OnHide. Auction.lua (owner's ask, 1.33.0;
+  their Auctionator data: 830 posts, searches, no shopping lists or selling groups; undercut 0%, 24 h,
+  low-price confirm): a window beside AuctionHouseFrame (movable, `ForgeLedgerOptions.auction`: open, pos,
+  duration, undercut). Sell: auctionable bag items by app value; picking one runs SendSearchQuery
+  (commodities) / SendSellSearchQuery (items) and fills the price Auctionator's way (match the cheapest,
+  keep it if it's yours, the app's price when none listed), warns when the cheapest is < 85% of the
+  app's price, confirms below vendor or under half the app's price (StaticPopup), Space posts
+  (PostCommodity / PostItem + CachePendingPost, as Auctionator). Cancel: QueryOwnedAuctions, a
+  one-at-a-time undercut search per item, cancel by click (CancelAuction needs a hardware event).
+  Searching stays on Blizzard's Buy tab. Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies
