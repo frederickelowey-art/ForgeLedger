@@ -653,3 +653,10 @@ def prices_lua(items: dict, made: float, prices_at: float | None, basis: str, um
     out.append("},")
     out.append("}")
     return "\n".join(out) + "\n"
+
+
+def characters_lua(names: list[str]) -> str:
+    """The app's saved characters, for the mail window's Alts list (a character shows there without
+    having logged in with the addon)."""
+    names = [n for n in dict.fromkeys(str(n).strip() for n in names or []) if n]
+    return "ForgeLedgerCharacters = { " + ", ".join(_lua_str(n) for n in names) + " }\n"

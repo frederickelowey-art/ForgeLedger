@@ -238,6 +238,7 @@ class App(tk.Tk):
             text += addon_mod.prices_lua(self._addon_prices(), time.time(),
                                          self.prices.get("updated"),
                                          self.settings.get("price_field", "recent"), bool(self.tsm))
+            text += addon_mod.characters_lua(self.settings.get("characters") or [])
             addon_mod.write_data(text, self.settings)
             self._addon_export_key = key
         except Exception:

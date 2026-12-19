@@ -145,7 +145,10 @@ that context.
   TSM's mailing screen in the app's style, instead of the mailbox (owner's ask, 1.28.3: MailFrame can't be
   hidden, that closes the mailbox, so it's moved off-screen with a SetPoint hook as TSM does, and put back
   after; "WoW UI" switches back for that visit only; the window drags by its header, position in
-  ForgeLedgerAccount `mailing.pos`). Inbox (search, click to
+  ForgeLedgerAccount `mailing.pos`). Recipients (1.28.4): Alts = characters seen by the addon + the app's
+  Settings characters (`ForgeLedgerCharacters` in Data.lua, `addon.characters_lua`) + TSM's
+  "s@Name - Faction - PvP" keys (kept in ForgeLedgerAccount `known`); Friends = friends list + Battle.net
+  friends online in Forever (their current character only); lists refresh on FRIENDLIST_UPDATE etc. Inbox (search, click to
   take one, Open Mail, All Sold/Bought/Cancelled/Expired/Other by TSM's invoice + subject rules,
   CheckInbox every 15 s as TSM does on Forever, Reload UI countdown), Send (recipient with Recents /
   Alts / Friends / Guild, subject, items by drop or bag right-click, postage, gold / COD), Reagents

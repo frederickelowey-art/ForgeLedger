@@ -158,10 +158,34 @@ local function recents()
   return names
 end
 
+-- characters TSM knows ("s@Name Surname - Horde - PvP@..." keys), remembered so they stay after TSM goes
+local function tsmCharacters()
+  local known = acct()
+  known.known = known.known or {}
+  if type(TradeSkillMasterDB) == "table" then
+    for key in pairs(TradeSkillMasterDB) do
+      local name, faction = type(key) == "string" and key:match("^s@(.-) %- (%a+) %- ")
+      if name and name ~= "" then known.known[name] = faction end
+    end
+  end
+  return known.known
+end
+
+-- every character of yours: logged in with the addon, the app's character list (Settings), and TSM's
 local function alts()
-  local out, mine, faction = {}, me(), UnitFactionGroup("player")
+  local seen, mine, faction = {}, me(), UnitFactionGroup("player")
   for _, c in pairs(acct().chars or {}) do
-    if c.name and c.name ~= mine and (not c.faction or c.faction == faction) then out[#out + 1] = c.name end
+    if c.name then seen[c.name] = c.faction or seen[c.name] or true end
+  end
+  for _, name in ipairs(type(ForgeLedgerCharacters) == "table" and ForgeLedgerCharacters or {}) do
+    if seen[name] == nil then seen[name] = true end
+  end
+  for name, f in pairs(tsmCharacters()) do
+    if seen[name] == nil or seen[name] == true then seen[name] = f end
+  end
+  local out = {}
+  for name, f in pairs(seen) do
+    if name ~= mine and (f == true or f == faction) then out[#out + 1] = name end
   end
   table.sort(out)
   return out
@@ -169,14 +193,32 @@ end
 
 local function short(name) return Ambiguate and Ambiguate(name, "mail") or name end
 
+-- the friends list, plus Battle.net friends playing Forever right now (their current character: the game
+-- only says which character a Battle.net friend is on while they're online)
 local function friends()
-  local out = {}
+  local seen, out = {}, {}
+  local function add(name)
+    if name and name ~= "" and not seen[name] then seen[name] = true; out[#out + 1] = name end
+  end
   if C_FriendList and C_FriendList.GetNumFriends then
     for i = 1, C_FriendList.GetNumFriends() or 0 do
       local info = C_FriendList.GetFriendInfoByIndex(i)
-      if info and info.name then out[#out + 1] = short(info.name) end
+      if info and info.name then add(short(info.name)) end
     end
   end
+  pcall(function()
+    local faction = UnitFactionGroup("player")
+    for i = 1, BNGetNumFriends() or 0 do
+      for j = 1, C_BattleNet.GetFriendNumGameAccounts(i) or 0 do
+        local g = C_BattleNet.GetFriendGameAccountInfo(i, j)
+        if g and g.clientProgram == BNET_CLIENT_WOW and g.isOnline ~= false and g.characterName
+           and (not g.wowProjectID or g.wowProjectID == WOW_PROJECT_ID)
+           and (not g.factionName or g.factionName == faction) then
+          add(g.characterName)
+        end
+      end
+    end
+  end)
   table.sort(out)
   return out
 end
@@ -204,8 +246,8 @@ local function hideMenu()
   if menu then menu:Hide(); sub:Hide(); catcher:Hide() end
 end
 
-local function showSub(row, list)
-  sub.list, sub.offset = list, 0
+local function showSub(row, source)
+  sub.source, sub.list, sub.offset = source, source(), 0
   sub:ClearAllPoints()
   sub:SetPoint("TOPLEFT", row, "TOPRIGHT", 4, 4)
   sub:Refresh()
@@ -232,9 +274,9 @@ local function buildMenu()
     r.label = text(r, "GameFontHighlight", C.text)
     r.label:SetPoint("LEFT", 8, 0)
     r.label:SetText(cat[1] .. "  >")
-    r:SetScript("OnEnter", function(self) self.hl:Show(); showSub(self, cat[2]()) end)
+    r:SetScript("OnEnter", function(self) self.hl:Show(); showSub(self, cat[2]) end)
     r:SetScript("OnLeave", function(self) self.hl:Hide() end)
-    r:SetScript("OnClick", function(self) showSub(self, cat[2]()) end)
+    r:SetScript("OnClick", function(self) showSub(self, cat[2]) end)
     menu.rows[k] = r
   end
   sub = panel(UIParent)
@@ -279,6 +321,13 @@ local function buildMenu()
     self:SetHeight(n * 20 + 8)
   end
   sub:SetScript("OnMouseWheel", function(self, d) self.offset = self.offset - d * 3; self:Refresh() end)
+  -- the friends list and guild roster arrive a moment after they're asked for: show them when they do
+  for _, e in ipairs({ "FRIENDLIST_UPDATE", "BN_FRIEND_INFO_CHANGED", "GUILD_ROSTER_UPDATE" }) do
+    pcall(sub.RegisterEvent, sub, e)
+  end
+  sub:SetScript("OnEvent", function(self)
+    if self:IsShown() and self.source then self.list = self.source(); self:Refresh() end
+  end)
   hideMenu()
 end
 

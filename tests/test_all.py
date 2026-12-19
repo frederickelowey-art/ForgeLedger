@@ -1096,6 +1096,12 @@ class LevelChoicesTests(unittest.TestCase):
 
 
 class AddonDataTests(unittest.TestCase):
+    def test_characters_lua(self):
+        from fl import addon
+        text = addon.characters_lua(["Hamilcar Valka", 'Mother "M" Milke', "Hamilcar Valka", " "])
+        self.assertEqual(addon.parse_saved(text)["ForgeLedgerCharacters"],
+                         ["Hamilcar Valka", 'Mother "M" Milke'])
+
     def test_leveling_lua_round_trip(self):
         from fl import addon
         recs = [
