@@ -70,7 +70,10 @@ that context.
   below the next level). Buying (`engine.buy_price`, Pricer with n): the average of buying n units up
   the ladder; evaluate prices reagents for a session's crafts (`crafts` = craft_cap per recipe); one
   plan = the cheapest listing. No ladder (older data) = the cheapest listing. `pricing_v4` moved
-  "min" settings to "smart". "recent" blends the 1/3/7-day market averages 50/30/20 (own scans when
+  "min" settings to "smart". Items with nothing listed now but seen in the last 7 days (own history or
+  Umbral) are priced at their 1/3/7-day blend (owner's ask, 1.32.0), flagged `unlisted`: Crafts shows
+  "avg" in grey, the detail says "none listed: recent average", the tooltip "Price: recent average
+  (none listed)" (prices_lua writes no min for them). "recent" blends the 1/3/7-day market averages 50/30/20 (own scans when
   they cover the window, else Umbral's daily history) and stays as an option and a tooltip reference. Make-vs-buy is
   recursive, so a reagent's cost is the lowest of AH price, vendor price or crafting it yourself.
   Sales are detected by diffing hourly snapshots: a listing that vanished counts as sold only

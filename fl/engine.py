@@ -306,6 +306,7 @@ def evaluate(recipes, prices, vendor_prices, faction="Horde", skills=None, known
             "profit": profit,
             "margin": (profit / c["total"]) if (profit is not None and c["total"]) else None,
             "listed": p["qty"] if p else 0,
+            "unlisted": bool(p and p.get("unlisted")),   # none listed now: priced at the recent average
             "listings": p["listings"] if p else 0,
             "startup": startup,
             "plan_on_ah": plan_price is not None,

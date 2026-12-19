@@ -1048,6 +1048,15 @@ class SmartPriceTests(unittest.TestCase):
         self.assertEqual(engine.buy_price(p, 10), (5 * 100 + 5 * 120) / 10)
         self.assertEqual(engine.buy_price(p, 40), (500 + 1200 + 2250 + 10 * 150) / 40)
 
+    def test_unlisted_items_are_flagged(self):
+        recs = [{"item_id": 10, "name": "Bar", "profession": "Mining", "qty": 1,
+                 "reagents": [(20, 2, "Ore")]}]
+        prices = {10: {"min": 400, "market": 400, "qty": 0, "listings": 0, "unlisted": True,
+                       "smart": 400},
+                  20: {"min": 100, "market": 110, "qty": 100, "listings": 20}}
+        row = engine.evaluate(recs, prices, {}, price_field="smart")[0]
+        self.assertEqual((row["sell_unit"], row["unlisted"], row["listed"]), (400, True, 0))
+
     def test_evaluate_smart(self):
         recs = [{"item_id": 10, "name": "Bar", "profession": "Mining", "qty": 1,
                  "reagents": [(20, 2, "Ore")]}]

@@ -113,7 +113,12 @@ local function addLines(tt, id)
       line(tt, "not listed at the last scan (" .. ago(lastRead) .. ")", "", true, MUTED)
     end
   end
-  if recent and recent ~= cheap then line(tt, "Recent average (1/3/7 days)", money(recent), true, MUTED) end
+  if not cheap and v then
+    -- nothing listed at the app's scan: the app prices it at the recent average
+    tt:AddDoubleLine("Price: recent average (none listed)", money(v), GOLD[1], GOLD[2], GOLD[3], GOLD[1], GOLD[2], GOLD[3])
+  elseif recent and recent ~= cheap then
+    line(tt, "Recent average (1/3/7 days)", money(recent), true, MUTED)
+  end
   if v and basis == "smart" then
     -- the app's selling price: the cheapest listing unless that's a few stray cheap units
     if m and v > m then line(tt, "Sells for (stray cheap listings skipped)", money(v), true) end

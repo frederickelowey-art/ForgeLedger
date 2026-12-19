@@ -251,7 +251,8 @@ class App(tk.Tk):
         out = {}
         for iid, p in (self.priced or {}).items():
             fake = {"recipe": {"item_id": iid}}
-            out[iid] = {"value": p.get(field) or p.get("market"), "min": p.get("min"),
+            out[iid] = {"value": p.get(field) or p.get("market"),
+                        "min": None if p.get("unlisted") else p.get("min"),
                         "sold": self._per_day(fake), "avg": self._avg_sold(fake),
                         "recent": p.get("recent") or p.get("market")}
         return out
@@ -565,6 +566,29 @@ class App(tk.Tk):
                 p[f"avg{days}"] = avgs[days][0] if days in avgs else p["market"]
             p["recent"] = engine.blend(avgs, p["market"])
             p["smart"] = engine.sell_price(p)   # the smart basis's selling price (stray cheap listings skipped)
+        # nothing listed right now: priced at the recent average (1/3/7-day blend) when the last 7 days
+        # saw it (owner's ask, 1.32.0), flagged "unlisted" so the tables and tooltips say so
+        for key in set(own) | set(self.week):
+            try:
+                iid = int(key)
+            except ValueError:
+                continue
+            if iid in prices:
+                continue
+            w = self.week.get(key)
+            avgs = engine.window_averages(own.get(key, []), w["series"] if w else [], now)
+            avg = engine.blend(avgs, None) if avgs else None
+            if not avg:
+                continue
+            self.windows[key] = avgs
+            p = {"min": avg, "market": avg, "qty": 0, "listings": 0, "unlisted": True, "recent": avg,
+                 "smart": avg}
+            d, t = self.demand.get(key), self.tsm.get(key)
+            p["sold"] = (d["avg_price"] if d and d["avg_price"] else
+                         t["avg_sale"] if t and t.get("avg_sale") else avg)
+            for days, _ in engine.BLEND:
+                p[f"avg{days}"] = avgs[days][0] if days in avgs else avg
+            prices[iid] = p
         self.priced = prices
         field = self.settings.get("price_field", "smart")
         # smart basis: reagents priced at buying a session's worth (what sells in the trade window)
@@ -830,7 +854,9 @@ class App(tk.Tk):
                     (f"{n}.", rank_color), (name, self.quality_color(rec["item_id"])),
                     (req, req_color),
                     (engine.gold_short(r["cost"]), TEXT if r["cost"] is not None else DIM),
-                    (engine.gold_short(r["sell_unit"]), TEXT if r["sell_unit"] is not None else DIM),
+                    ((engine.gold_short(r["sell_unit"]) + (" avg" if r.get("unlisted") else ""),
+                      MUTED if r.get("unlisted") else TEXT) if r["sell_unit"] is not None
+                     else ("—", DIM)),
                     (engine.gold_short(r["profit"]), money_color(r["profit"])),
                     self._gph_cell(r),
                     (str(self._make(r)) if self._make(r) else "—",
@@ -1546,7 +1572,8 @@ class App(tk.Tk):
         cut = engine.AH_CUT.get(self.settings.get("faction", "Horde"), 0.05)
         tiles = [
             ("Craft cost", engine.gold(r["cost"]), TEXT),
-            (f"Sells for (after {cut:.0%} cut)", engine.gold(r["revenue"]), TEXT),
+            (f"Sells for (after {cut:.0%} cut)" + (", none listed: recent average" if r.get("unlisted") else ""),
+             engine.gold(r["revenue"]), TEXT),
             ("Profit / craft", engine.gold(r["profit"]), money_color(r["profit"])),
             ("Margin", f"{r['margin'] * 100:.0f}%" if r["margin"] is not None else "—",
              money_color(r["margin"])),
