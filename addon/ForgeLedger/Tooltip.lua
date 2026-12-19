@@ -95,8 +95,47 @@ local function line(tt, left, right, indent, color)
   tt:AddDoubleLine((indent and "  " or "") .. left, right or "", color[1], color[2], color[3], 1, 1, 1)
 end
 
+-- how many items the hovered slot holds (bags, bank, merchant, buyback, equipped, guild bank), as Auctionator
+-- reads it; 1 when unknown
+local function slotCount(tt)
+  local info = tt.processingInfo
+  local args = info and info.getterArgs
+  local getter = info and info.getterName
+  local n
+  if getter == "GetBagItem" and args then
+    local loc = ItemLocation:CreateFromBagAndSlot(args[1], args[2])
+    if C_Item.DoesItemExist(loc) then n = C_Item.GetStackCount(loc) end
+  elseif getter == "GetInventoryItem" and args then
+    n = GetInventoryItemCount(args[1], args[2])
+  elseif getter == "GetMerchantItem" and args then
+    local i = C_MerchantFrame and C_MerchantFrame.GetItemInfo and C_MerchantFrame.GetItemInfo(args[1])
+    n = i and i.stackCount or select(4, GetMerchantItemInfo and GetMerchantItemInfo(args[1]))
+  elseif getter == "GetBuybackItem" and args then
+    n = select(4, GetBuybackItemInfo(args[1]))
+  elseif getter == "GetGuildBankItem" and args then
+    n = select(2, GetGuildBankItemInfo(args[1], args[2]))
+  end
+  if not n then
+    -- older clients: the button the tooltip belongs to
+    local owner = tt.GetOwner and tt:GetOwner()
+    if owner and owner.GetBagID and owner.GetID then
+      local ok, loc = pcall(ItemLocation.CreateFromBagAndSlot, ItemLocation, owner:GetBagID(), owner:GetID())
+      if ok and loc and C_Item.DoesItemExist(loc) then n = C_Item.GetStackCount(loc) end
+    end
+  end
+  return (n and n > 0) and n or 1
+end
+
 local function addLines(tt, id)
   if not id or (ns.opts and ns.opts().tooltip == false) then return end
+  -- Shift shows the prices for the whole stack (owner's ask, 1.35.1, as Auctionator does)
+  local stack = 1
+  if IsShiftKeyDown() then
+    local ok, n = pcall(slotCount, tt)
+    stack = ok and n or 1
+  end
+  local xs = stack > 1 and (" x" .. stack) or ""
+  local function sm(c) return money(c and c * stack) end
   local v, m, sd, avg, recent = appPrice(id)
   local live, liveUnits, liveT, lastRead
   if ns.LiveMin then live, liveUnits, liveT, lastRead = ns.LiveMin(id) end
@@ -129,10 +168,11 @@ local function addLines(tt, id)
     cheap, cheapT = m, appT
   end
   if cheap then
-    tt:AddDoubleLine("Price: cheapest listing", money(cheap) .. (cheapN and (" x" .. cheapN) or ""),
+    tt:AddDoubleLine("Price: cheapest listing" .. xs, sm(cheap) .. (stack == 1 and cheapN and (" x" .. cheapN) or ""),
       GOLD[1], GOLD[2], GOLD[3], GOLD[1], GOLD[2], GOLD[3])
     if cheapT and cheapT > 0 then
-      line(tt, "scanned " .. ago(cheapT) .. (inGame and " (in game)" or " (app)"), "", true, MUTED)
+      line(tt, "scanned " .. ago(cheapT) .. (inGame and " (in game)" or " (app)")
+        .. (stack > 1 and cheapN and (", " .. cheapN .. " listed at that price") or ""), "", true, MUTED)
     end
     if inGame and lastRead and lastRead > liveT + 60 then
       line(tt, "not listed at the last scan (" .. ago(lastRead) .. ")", "", true, MUTED)
@@ -140,25 +180,32 @@ local function addLines(tt, id)
   end
   if not cheap and v then
     -- nothing listed at the app's scan: the app prices it at the recent average
-    tt:AddDoubleLine("Price: recent average (none listed)", money(v), GOLD[1], GOLD[2], GOLD[3], GOLD[1], GOLD[2], GOLD[3])
+    tt:AddDoubleLine("Price: recent average (none listed)" .. xs, sm(v), GOLD[1], GOLD[2], GOLD[3], GOLD[1], GOLD[2], GOLD[3])
   elseif recent and recent ~= cheap then
-    line(tt, "Recent average (1/3/7 days)", money(recent), true, MUTED)
+    line(tt, "Recent average (1/3/7 days)" .. xs, sm(recent), true, MUTED)
   end
   if v and basis == "smart" then
     -- the app's selling price: the cheapest listing unless that's a few stray cheap units
-    if m and v > m then line(tt, "Sells for (stray cheap listings skipped)", money(v), true) end
+    if m and v > m then line(tt, "Sells for (stray cheap listings skipped)" .. xs, sm(v), true) end
   elseif v and basis ~= "min" and basis ~= "recent" then
-    line(tt, "Price (" .. basis .. ")", money(v), true)
+    line(tt, "Price (" .. basis .. ")" .. xs, sm(v), true)
   end
   if sd or avg then
     local left = sd and (sd < 10 and string.format("%.1f", sd) or string.format("%d", sd)) .. " sold a day" or ""
-    line(tt, left ~= "" and left or "Average sale", avg and ("avg " .. money(avg)) or "", true)
+    line(tt, left ~= "" and left or "Average sale", avg and ("avg " .. sm(avg) .. xs) or "", true)
   end
-  if sell and sell > 0 then line(tt, "Vendor sell", money(sell), true) end
+  if sell and sell > 0 then line(tt, "Vendor sell" .. xs, sm(sell), true) end
   if craft and craft.c then
-    local per = (craft.q or 1) > 1 and (" (" .. craft.q .. " a craft)") or ""
-    line(tt, "Crafting cost" .. per, money(craft.c / (craft.q or 1)) .. (craft.pr and
-      ("  profit " .. (craft.pr < 0 and "-" or "") .. money(math.abs(craft.pr))) or ""), true)
+    local q = craft.q or 1
+    if stack > 1 then
+      -- per item made, times the stack
+      line(tt, "Crafting cost" .. xs, sm(craft.c / q) .. (craft.pr and
+        ("  profit " .. (craft.pr < 0 and "-" or "") .. sm(math.abs(craft.pr) / q)) or ""), true)
+    else
+      local per = q > 1 and (" (" .. q .. " a craft)") or ""
+      line(tt, "Crafting cost" .. per, money(craft.c / q) .. (craft.pr and
+        ("  profit " .. (craft.pr < 0 and "-" or "") .. money(math.abs(craft.pr))) or ""), true)
+    end
   end
   if refines then
     -- owner's ask (1.34.0): refining profit on the raw material, as the Crafts profit on crafted items.
@@ -169,7 +216,9 @@ local function addLines(tt, id)
       if k > 3 then break end
       local each = r.gain / r.n
       local right = (each < 0 and "-" or "+") .. money(math.abs(each)) .. " each"
-      if r.n > 1 then
+      if stack > 1 then
+        right = (each < 0 and "-" or "+") .. sm(math.abs(each)) .. " for " .. stack
+      elseif r.n > 1 then
         right = right .. "  (" .. (r.gain < 0 and "-" or "+") .. money(math.abs(r.gain)) .. " per " .. r.n .. ")"
       end
       local left = r.name .. ((r.qty or 1) > 1 and (" x" .. r.qty) or "")
