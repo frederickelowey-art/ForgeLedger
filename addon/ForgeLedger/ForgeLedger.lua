@@ -262,6 +262,10 @@ SlashCmdList.FORGELEDGER = function(msg)
   elseif msg == "auto on" or msg == "auto off" then
     opts().autoScan = msg == "auto on"
     say("reading by itself is " .. (opts().autoScan and "on" or "off") .. ".")
+  elseif msg == "overtime" then
+    for _, l in ipairs(ns.OvertimeReport and ns.OvertimeReport() or { "not loaded" }) do
+      DEFAULT_CHAT_FRAME:AddMessage("|cffe8b64cForgeLedger|r " .. l)
+    end
   elseif msg == "helper" then
     opts().helper = opts().helper == false
     say("the bank / mail / vendor helper is " .. (opts().helper and "on" or "off") .. ".")
@@ -270,7 +274,7 @@ SlashCmdList.FORGELEDGER = function(msg)
     opts().tooltip = opts().tooltip == false
     say("item tooltips are " .. (opts().tooltip and "on" or "off") .. ".")
   else
-    say("/forgeledger (window) | scan | send | auto on | auto off | tooltip | helper." .. waiting())
+    say("/forgeledger (window) | scan | send | auto on | auto off | tooltip | helper | overtime." .. waiting())
   end
 end
 

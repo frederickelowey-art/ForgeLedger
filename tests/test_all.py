@@ -1044,6 +1044,14 @@ class AddonPricesTests(unittest.TestCase):
 
 
 class CraftLogTests(unittest.TestCase):
+    def test_crafts_before_the_rank_fix_are_left_out(self):
+        from fl import craftlog
+        old = [{"t": craftlog.RANK_FIXED - 10, "spell": 1, "before": 25, "after": 26, "difficulty": 1,
+                "overtime": 5}]
+        m = craftlog.measure(old, {"Engineering": [{"spell": 1, "yellow": 20, "gray": 40}]})
+        self.assertEqual((m["n"], m["old"]), (0, 1))
+        self.assertIn("1 earlier crafts left out", craftlog.summary(m))
+
     def test_measure_finds_the_reading_that_made_the_crafts(self):
         import random
         from fl import craftlog
@@ -1057,18 +1065,18 @@ class CraftLogTests(unittest.TestCase):
                 y, g = (20, 40) if spell == 1 else (50, 70)
                 s = rnd.randint(y, g - 1)
                 up = rnd.random() < craftlog.chance(truth, s, y, g, 5)
-                crafts.append({"t": i, "spell": spell, "line": 202, "before": s,
+                crafts.append({"t": craftlog.RANK_FIXED + i, "spell": spell, "line": 202, "before": s,
                                "after": s + up, "difficulty": 1, "overtime": 5})
             m = craftlog.measure(crafts, recipes)
             self.assertEqual(m["n"], 1000)
             self.assertEqual(m["best"], truth)
             self.assertIn("points to", craftlog.summary(m))
         # orange, gray, no Overtime and unknown recipes don't count; too few to decide
-        few = [{"t": 1, "spell": 1, "before": 25, "after": 26, "difficulty": 1, "overtime": 5},
-               {"t": 2, "spell": 1, "before": 10, "after": 11, "difficulty": 0, "overtime": 5},
-               {"t": 3, "spell": 1, "before": 25, "after": 26, "difficulty": 1, "overtime": 0},
-               {"t": 4, "spell": 9, "before": 25, "after": 26, "difficulty": 1, "overtime": 5},
-               {"t": 5, "spell": 1, "before": 25, "after": 25, "difficulty": 3, "overtime": 5}]
+        few = [{"t": craftlog.RANK_FIXED + 1, "spell": 1, "before": 25, "after": 26, "difficulty": 1, "overtime": 5},
+               {"t": craftlog.RANK_FIXED + 2, "spell": 1, "before": 10, "after": 11, "difficulty": 0, "overtime": 5},
+               {"t": craftlog.RANK_FIXED + 3, "spell": 1, "before": 25, "after": 26, "difficulty": 1, "overtime": 0},
+               {"t": craftlog.RANK_FIXED + 4, "spell": 9, "before": 25, "after": 26, "difficulty": 1, "overtime": 5},
+               {"t": craftlog.RANK_FIXED + 5, "spell": 1, "before": 25, "after": 25, "difficulty": 3, "overtime": 5}]
         m = craftlog.measure(few, recipes)
         self.assertEqual((m["n"], m["gains"], m["best"]), (1, 1, None))
         self.assertIn("Too few", craftlog.summary(m))

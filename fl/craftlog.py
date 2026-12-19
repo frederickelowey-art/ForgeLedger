@@ -13,6 +13,10 @@ from . import engine
 READINGS = ("multiply", "add", "none")
 MIN_CRAFTS = 100     # fewer than this and the answer is mostly luck
 DECISIVE = math.log(20)  # the best reading must make the crafts 20x likelier than the next
+# Crafts recorded before addon 1.11.0 (app 1.26.0) are left out: the addon read the perk's node
+# activeRank, which said 5 on a character whose tooltip showed 0/5 "Click to learn"; the rank
+# they carry may be wrong.
+RANK_FIXED = 1797638700
 
 
 def chance(reading: str, skill: int, yellow: int, gray: int, overtime: int) -> float:
@@ -51,7 +55,11 @@ def measure(crafts: list[dict], leveling_recipes: dict) -> dict:
     n = gains = 0
     expect = dict.fromkeys(READINGS, 0.0)
     loglik = dict.fromkeys(READINGS, 0.0)
+    old = 0
     for c in crafts:
+        if (c.get("t") or 0) < RANK_FIXED:
+            old += 1
+            continue
         lv = levels.get(c.get("spell"))
         if not lv or (c.get("overtime") or 0) <= 0 or c.get("difficulty") in (0, 3):
             continue
@@ -72,14 +80,16 @@ def measure(crafts: list[dict], leveling_recipes: dict) -> dict:
         ranked = sorted(READINGS, key=lambda k: loglik[k], reverse=True)
         if loglik[ranked[0]] - loglik[ranked[1]] >= DECISIVE:
             best = ranked[0]
-    return {"n": n, "gains": gains, "expect": expect, "loglik": loglik, "best": best}
+    return {"n": n, "gains": gains, "expect": expect, "loglik": loglik, "best": best, "old": old}
 
 
 def summary(m: dict) -> str:
     """One line for the Leveling tab."""
+    old = (f" ({m['old']} earlier crafts left out: their Overtime rank may have been misread.)"
+           if m.get("old") else "")
     if not m["n"]:
         return ("Measuring Working Overtime: no yellow or green crafts with Overtime recorded yet "
-                "(the ForgeLedger addon records them in game).")
+                "(the ForgeLedger addon records them in game)." + old)
     e = m["expect"]
     text = (f"Measuring Working Overtime: {m['n']} yellow/green crafts recorded, {m['gains']} gave "
             f"a point; expected {e['multiply']:.0f} if it multiplies, {e['add']:.0f} if it adds, "
@@ -92,4 +102,4 @@ def summary(m: dict) -> str:
         text += f"Too few to tell yet ({MIN_CRAFTS} needed)."
     else:
         text += "Not clear yet."
-    return text
+    return text + old

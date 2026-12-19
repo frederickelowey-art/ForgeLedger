@@ -98,7 +98,10 @@ that context.
   skill-up chance 4% a point larger (x1.2 at 5/5), capped at 100%; gray stays 0. The game's text
   ("by 20%") doesn't say multiply or add; the owner chose multiplying in 1.21.0 (it was adding
   before). The addon records every craft (ForgeLedgerDB.crafts, "t:spell:line:before:after:
-  difficulty:overtime"; skill before read at cast start, after at the next cast start or 3 s
+  difficulty:overtime"; the first 166 (Engineering, Orc Strange, all logged 5/5) gave "no effect", but the
+  owner's tooltip then showed 0/5 "Click to learn", so 1.26.0 reads ranksPurchased and the spell being
+  known instead of the node's activeRank, adds /forgeledger overtime (prints every field), and
+  craftlog leaves out crafts before RANK_FIXED; skill before read at cast start, after at the next cast start or 3 s
   after), collect() moves them to crafts.json, and `fl/craftlog.py` scores multiply / add /
   none against them (log-likelihood, decided at 100+ yellow/green crafts with Overtime and a
   20x margin); the Leveling tab note shows the result.

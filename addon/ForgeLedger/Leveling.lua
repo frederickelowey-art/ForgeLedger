@@ -281,26 +281,69 @@ local function nodeSpell(configID, info)
   end
 end
 
-function ns.ReadOvertime()
+-- the Working Overtime node's info, or nil
+local function overtimeNode()
   if not (C_Traits and C_Traits.GetConfigIDByTreeID and C_Traits.GetNodeInfo) then return nil end
+  local tree = (Constants and Constants.LegacyConsts and Constants.LegacyConsts.LEGACY_TREE_PROFESSIONS_ID)
+    or LEGACY_PROFESSIONS_TREE
+  local configID = C_Traits.GetConfigIDByTreeID(tree)
+  if not configID then return nil end
+  local info = C_Traits.GetNodeInfo(configID, OVERTIME_NODE)
+  if info and info.ID and info.ID ~= 0 and nodeSpell(configID, info) == OVERTIME_SPELL then return info, configID end
+  -- the node was renumbered: find the perk by its spell
+  for _, nodeID in ipairs(C_Traits.GetTreeNodes(tree) or {}) do
+    local n = C_Traits.GetNodeInfo(configID, nodeID)
+    if n and nodeSpell(configID, n) == OVERTIME_SPELL then return n, configID end
+  end
+  return false, configID     -- the tree is there, the perk isn't in it
+end
+
+-- whether the game says the character knows the perk's spell (nil when it can't tell)
+local function overtimeKnown()
+  if C_SpellBook and C_SpellBook.IsSpellKnown then
+    local ok, v = pcall(C_SpellBook.IsSpellKnown, OVERTIME_SPELL)
+    if ok and v ~= nil then return v end
+  end
+  if IsPlayerSpell then
+    local ok, v = pcall(IsPlayerSpell, OVERTIME_SPELL)
+    if ok then return v end
+  end
+  return nil
+end
+
+-- Working Overtime's rank 0-5, or nil when the game doesn't say. The ranks bought (not the node's
+-- activeRank alone, which once read 5 on a character whose tooltip said 0/5 "Click to learn"),
+-- and 0 when the game says the perk's spell isn't known.
+function ns.ReadOvertime()
   local ok, rank = pcall(function()
-    local tree = (Constants and Constants.LegacyConsts and Constants.LegacyConsts.LEGACY_TREE_PROFESSIONS_ID)
-      or LEGACY_PROFESSIONS_TREE
-    local configID = C_Traits.GetConfigIDByTreeID(tree)
-    if not configID then return nil end
-    local info = C_Traits.GetNodeInfo(configID, OVERTIME_NODE)
-    if info and info.ID and info.ID ~= 0 and nodeSpell(configID, info) == OVERTIME_SPELL then
-      return info.activeRank
-    end
-    -- the node was renumbered: find the perk by its spell
-    for _, nodeID in ipairs(C_Traits.GetTreeNodes(tree) or {}) do
-      local n = C_Traits.GetNodeInfo(configID, nodeID)
-      if n and nodeSpell(configID, n) == OVERTIME_SPELL then return n.activeRank end
-    end
-    return 0   -- the tree is there and the perk isn't bought
+    local info = overtimeNode()
+    if info == nil then return nil end
+    if info == false then return 0 end
+    if overtimeKnown() == false then return 0 end
+    return info.ranksPurchased or info.currentRank or info.activeRank
   end)
   if ok and type(rank) == "number" then return math.max(0, math.min(5, rank)) end
   return nil
+end
+
+-- /forgeledger overtime: everything the game says about the perk, to check the reading
+function ns.OvertimeReport()
+  local ok, info, configID = pcall(overtimeNode)
+  local lines = { "Working Overtime on " .. (ns.FullName and ns.FullName() or UnitName("player")) .. ":" }
+  if not ok then
+    lines[#lines + 1] = "  error: " .. tostring(info)
+  elseif info == nil then
+    lines[#lines + 1] = "  no Legacy Professions tree (config " .. tostring(configID) .. ")"
+  elseif info == false then
+    lines[#lines + 1] = "  the tree is there but the perk isn't in it"
+  else
+    lines[#lines + 1] = string.format("  node %s: activeRank %s, currentRank %s, ranksPurchased %s, maxRanks %s",
+      tostring(info.ID), tostring(info.activeRank), tostring(info.currentRank), tostring(info.ranksPurchased),
+      tostring(info.maxRanks))
+  end
+  lines[#lines + 1] = "  spell 1225451 known: " .. tostring(overtimeKnown())
+  lines[#lines + 1] = "  ForgeLedger reads it as: " .. tostring(ns.ReadOvertime())
+  return lines
 end
 
 -- the character's professions: { [skill line] = { name, skill, max } }, and how many of the two
