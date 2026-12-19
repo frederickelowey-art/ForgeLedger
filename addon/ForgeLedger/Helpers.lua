@@ -66,14 +66,14 @@ end
 
 -- ------------------------------------------------------------------ jobs
 -- a job is a list of steps; a step returns true when it's done, false to try again next tick
-local job, jobName, wait = nil, nil, 0
+local job, jobName, wait, jobMail = nil, nil, 0, false
 
-local function run(name, steps)
+local function run(name, steps, mail)
   if job then
     if ns.say then ns.say("still busy: " .. jobName .. ".") end
     return
   end
-  job, jobName, wait = steps, name, 0
+  job, jobName, wait, jobMail = steps, name, 0, mail and true or false
   ns.RefreshHelper()
 end
 
@@ -101,8 +101,9 @@ runner:SetScript("OnUpdate", function(_, e)
 end)
 
 local function stop()
-  job, jobName = nil, nil
+  job, jobName, jobMail = nil, nil, false
   ClearCursor()
+  pcall(ns.RefreshHelper)
 end
 
 -- move `n` of the stack at bag/slot into an empty slot of `to` (split, then place: TSM's way)
@@ -294,7 +295,22 @@ local function putAway()
   run("putting reagents in the bank", steps)
 end
 
-local function openAll()
+-- take the gold and items from one mail (not cash on delivery), recording auction invoices first and
+-- gold from players as income
+local function takeOne(i)
+  local _, _, sender, _, money, cod, _, items, _, _, _, canReply = GetInboxHeaderInfo(i)
+  if (cod or 0) > 0 or ((money or 0) == 0 and (items or 0) == 0) then return false end
+  ns.TakeInvoice(i)
+  local kind = GetInboxInvoiceInfo(i)
+  if not kind and canReply and (money or 0) > 0 and sender then
+    ns.RecordMoney("income", "Money Transfer", money, sender)
+  end
+  if (items or 0) > 0 then AutoLootMailItem(i) else TakeInboxMoney(i) end
+  return true
+end
+
+-- open (take everything from) each mail that `want(i)` accepts, last first; all of them without it
+local function openAll(want, label)
   local free = 0
   local function bagsFull()
     free = 0
@@ -309,39 +325,34 @@ local function openAll()
     if C_Mail and C_Mail.IsCommandPending and C_Mail.IsCommandPending() then return false end
     for i = GetInboxNumItems(), 1, -1 do
       local _, _, sender, _, money, cod, _, items = GetInboxHeaderInfo(i)
-      if (cod or 0) == 0 and ((money or 0) > 0 or (items or 0) > 0) then
+      if (cod or 0) == 0 and ((money or 0) > 0 or (items or 0) > 0) and (not want or want(i)) then
         if (items or 0) > 0 and bagsFull() then
           if ns.say then ns.say("bags are full; the rest of the mail stays.") end
           return true
         end
-        ns.TakeInvoice(i)
-        local kind = GetInboxInvoiceInfo(i)
-        if not kind and (money or 0) > 0 and sender then
-          ns.RecordMoney("income", "Money Transfer", money, sender)
-        end
-        if (items or 0) > 0 then AutoLootMailItem(i) else TakeInboxMoney(i) end
+        takeOne(i)
         return false     -- the same step again for the next mail
       end
     end
     return true
   end
-  run("opening mail", { step })
+  run(label or "opening mail", { step }, true)
 end
 
-local function sendToAlts()
-  local plan = toSend()
-  if not plan then return end
-  local steps = {}
+-- steps that mail `list` (bag stacks) to `to`, ATTACHMENTS_MAX_SEND a mail, and `money` with the first
+local function mailSteps(steps, to, list, subject, money)
   local maxSend = ATTACHMENTS_MAX_SEND or 12
-  for alt, list in pairs(plan) do
-    for first = 1, #list, maxSend do
+  local alt = to
+  if #list == 0 and (money or 0) > 0 then list = { false } end   -- gold only: one mail, no items
+  for first = 1, #list, maxSend do
       local batch = {}
       for k = first, math.min(#list, first + maxSend - 1) do batch[#batch + 1] = list[k] end
       local sent = false
+      local cash = first == 1 and (money or 0) or 0
       steps[#steps + 1] = function()
         ClearSendMail()
         for _, s in ipairs(batch) do
-          local info = slotInfo(s.bag, s.slot)
+          local info = s and slotInfo(s.bag, s.slot)
           if info and info.itemID == s.id and not info.isLocked then
             C_Container.PickupContainerItem(s.bag, s.slot)
             ClickSendMailItemButton()
@@ -353,21 +364,44 @@ local function sendToAlts()
         if C_Mail and C_Mail.IsCommandPending and C_Mail.IsCommandPending() then return false end
         if not sent then
           sent = true
-          SendMail(alt, "Reagents from ForgeLedger", "")
-          H.sentAt = GetTime()
+          if SetSendMailCOD then SetSendMailCOD(0) end
+          SetSendMailMoney(cash)
+          SendMail(alt, subject, "")
+          ns.sentAt = GetTime()
         end
         return true
       end
       -- the next mail waits for this one to go (MAIL_SEND_SUCCESS clears H.sentAt)
       steps[#steps + 1] = function()
-        if H.sentAt and GetTime() - H.sentAt < 10 then return false end
-        if H.sentAt then error("the mail didn't go") end
+        if ns.sentAt and GetTime() - ns.sentAt < 10 then return false end
+        if ns.sentAt then error("the mail didn't go") end
         return true
       end
-    end
   end
-  run("sending reagents", steps)
+  return steps
 end
+
+local function sendToAlts()
+  local plan = toSend()
+  if not plan then return end
+  local steps = {}
+  for alt, list in pairs(plan) do mailSteps(steps, alt, list, "Reagents from ForgeLedger") end
+  run("sending reagents", steps, true)
+end
+
+-- for the mail window (Mail.lua)
+ns.Mailing = {
+  open = openAll,                                    -- (want(i), label)
+  takeOne = takeOne,
+  sendReagents = sendToAlts,
+  reagentPlan = toSend,                              -- { [alt] = { stack } }, stacks
+  send = function(to, list, subject, money, label)   -- bag stacks and/or copper to one character
+    run(label or "sending mail", mailSteps({}, to, list, subject, money), true)
+  end,
+  stacks = stacks,
+  busy = function() return jobName end,
+  stop = stop,
+}
 
 local function sellJunk()
   local list = junk()
@@ -494,7 +528,7 @@ local function rows()
       usable = #spare > 0, action = putAway,
       tip = "Puts into the bank the reagent stacks your queue and route don't need." }
   end
-  if ctx.mail then
+  if ctx.mail and not (ns.MailWindowShown and ns.MailWindowShown()) then
     local n = mailWaiting()
     out[#out + 1] = { label = n > 0 and ("Open all mail (" .. n .. ")") or "No mail to open",
       usable = n > 0, action = openAll,
@@ -558,6 +592,11 @@ function ns.RefreshHelper()
   H:SetHeight(-y + 8)
   H:Show()
 end
+local refreshHelper = ns.RefreshHelper
+function ns.RefreshHelper()
+  refreshHelper()
+  if ns.RefreshMail then pcall(ns.RefreshMail) end
+end
 ns.RefreshQueueHelper = function() pcall(ns.RefreshHelper) end
 
 local f = CreateFrame("Frame")
@@ -569,12 +608,12 @@ f:SetScript("OnEvent", function(_, event)
   if event == "BANKFRAME_OPENED" then ctx.bank = true
   elseif event == "BANKFRAME_CLOSED" then ctx.bank = false; if jobName == "taking from the bank" or jobName == "putting reagents in the bank" then stop() end
   elseif event == "MAIL_SHOW" then ctx.mail = true
-  elseif event == "MAIL_CLOSED" then ctx.mail = false; if jobName == "opening mail" or jobName == "sending reagents" then stop() end
+  elseif event == "MAIL_CLOSED" then ctx.mail = false; if jobMail then stop() end
   elseif event == "MERCHANT_SHOW" then ctx.merchant = true
   elseif event == "MERCHANT_CLOSED" then ctx.merchant = false; if jobName == "selling junk" or jobName == "buying reagents" then stop() end
-  elseif event == "MAIL_SEND_SUCCESS" then if H then H.sentAt = nil end
+  elseif event == "MAIL_SEND_SUCCESS" then ns.sentAt = nil
   elseif event == "MAIL_FAILED" then
-    if jobName == "sending reagents" then stop(); ClearSendMail(); if ns.say then ns.say("a mail failed; sending stopped.") end end
+    if jobMail and ns.sentAt then ns.sentAt = nil; stop(); ClearSendMail(); if ns.say then ns.say("a mail failed; sending stopped.") end end
   end
   if H and H.pending then return end
   -- once things settle (bag updates come in bursts)

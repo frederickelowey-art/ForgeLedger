@@ -158,6 +158,10 @@ local function itemTooltip(owner, id)
   GameTooltip:Show()
 end
 
+-- the look, for the other windows (Mail.lua)
+ns.UI = { C = C, hex = hex, tex = tex, text = text, paint = paint, panel = panel, section = section,
+          flatButton = flatButton, itemColor = itemColor, itemTooltip = itemTooltip, smoney = smoney }
+
 -- ---------------------------------------------------------------- left panel: shopping list
 local left = {}
 
