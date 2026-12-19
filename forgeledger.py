@@ -238,6 +238,7 @@ class App(tk.Tk):
             text += addon_mod.prices_lua(self._addon_prices(), time.time(),
                                          self.prices.get("updated"),
                                          self.settings.get("price_field", "smart"), bool(self.tsm))
+            text += addon_mod.refine_lua(self._addon_refine_rows())
             text += addon_mod.characters_lua(self.settings.get("characters") or [])
             addon_mod.write_data(text, self.settings)
             self._addon_export_key = key
@@ -1054,6 +1055,37 @@ class App(tk.Tk):
             return d["per_day"] if d and d.get("per_day") is not None else None
         return float(t["sold_per_day"])
 
+    def _gathering_rows(self):
+        """The Gathering tab's rows (refine or sell raw), also written for the addon's tooltips."""
+        items = self.recipes.get("items", {})
+        vendor_sell = {int(k): it["vendor_sell"] for k, it in items.items()
+                       if it.get("vendor_sell")}
+        sale_rates = {int(k): t["sale_rate"] for k, t in self.tsm.items()
+                      if t.get("sale_rate") is not None}
+        return gathering.compare(
+            self.recipes.get("recipes", []), self.priced,
+            store.vendor_prices(self.settings, items),
+            lambda i: (items.get(str(i)) or {}).get("name"),
+            faction=self.settings.get("faction", "Horde"),
+            price_field=self.settings.get("price_field", "smart"), vendor_sell=vendor_sell,
+            sale_rates=sale_rates, listing_hours=int(self.settings.get("listing_hours", 24)),
+            skills=self._skills())
+
+    def _addon_refine_rows(self):
+        out = []
+        for r in self._gathering_rows():
+            if r["gain"] is None:
+                continue
+            liq = gathering.liquidity(r, self._item_per_day)
+            out.append({"item": r["recipe"]["item_id"],
+                        "name": self.item_name(r["recipe"]["item_id"], r["recipe"].get("name", "")),
+                        "qty": r.get("qty") or 1,
+                        "gain": r["gain"], "prof": r["recipe"]["profession"],
+                        "skill": r["need"][1], "liq": liq.get("ratio"),
+                        "raw": [(p["id"], p["n"]) for p in r["parts"] if p["kind"] == "raw"],
+                        "bought": r["bought"] or 0})
+        return out
+
     def fill_gathering(self):
         if not hasattr(self, "gt"):
             return
@@ -1064,20 +1096,9 @@ class App(tk.Tk):
             for t in self.ga_tiles:
                 t.set("—", MUTED)
             return
-        items = self.recipes.get("items", {})
         faction = self.settings.get("faction", "Horde")
         cut = engine.AH_CUT.get(faction, 0.05)
-        vendor_sell = {int(k): it["vendor_sell"] for k, it in items.items()
-                       if it.get("vendor_sell")}
-        sale_rates = {int(k): t["sale_rate"] for k, t in self.tsm.items()
-                      if t.get("sale_rate") is not None}
-        rows = gathering.compare(
-            self.recipes.get("recipes", []), self.priced,
-            store.vendor_prices(self.settings, items),
-            lambda i: (items.get(str(i)) or {}).get("name"), faction=faction,
-            price_field=self.settings.get("price_field", "smart"), vendor_sell=vendor_sell,
-            sale_rates=sale_rates, listing_hours=int(self.settings.get("listing_hours", 24)),
-            skills=self._skills())
+        rows = self._gathering_rows()
         self.gather = rows
         self.ga_note.configure(text=(
             f"Per craft: what the raw materials would sell for on the AH against what the "

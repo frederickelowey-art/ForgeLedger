@@ -1168,6 +1168,22 @@ class AddonDataTests(unittest.TestCase):
         self.assertEqual(addon.parse_saved(text)["ForgeLedgerCharacters"],
                          ["Hamilcar Valka", 'Mother "M" Milke'])
 
+    def test_refine_lua(self):
+        from fl import addon
+        rows = [{"item": 2840, "name": "Copper Bar", "qty": 1, "gain": 1200.4, "prof": "Mining",
+                 "skill": 1, "liq": 1.5, "raw": [(2770, 1)], "bought": 0},
+                {"item": 3470, "name": "Rough Grinding Stone", "qty": 1, "gain": -300,
+                 "prof": "Blacksmithing", "skill": 25, "liq": None, "raw": [(2835, 2)], "bought": 0},
+                {"item": 2862, "name": "Rough Sharpening Stone", "qty": 1, "gain": 50,
+                 "prof": "Blacksmithing", "skill": 1, "liq": float("inf"), "raw": [(2835, 1)],
+                 "bought": 0}]
+        t = addon.parse_saved(addon.refine_lua(rows))["ForgeLedgerRefine"]
+        self.assertEqual(t["raw"][2770], ["2840:1:1200:1:1.50:0:1:Mining"])
+        # best gain first; an infinite liquidity ratio is left empty
+        self.assertEqual(t["raw"][2835], ["2862:1:50:1::0:1:Blacksmithing",
+                                          "3470:1:-300:2::0:25:Blacksmithing"])
+        self.assertEqual(t["names"][2840], "Copper Bar")
+
     def test_leveling_lua_round_trip(self):
         from fl import addon
         recs = [

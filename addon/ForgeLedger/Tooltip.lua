@@ -66,6 +66,28 @@ local function smartBuy(buys, held)
   return got > 0 and total / got or nil
 end
 
+-- what refining a raw material makes against selling it raw (the app's Gathering tab), best first:
+-- { item, name, qty, gain (copper a craft), n (of this raw a craft), liq (refined / raw sold a day), bought }
+local function refinesOf(id)
+  local list = ForgeLedgerRefine and ForgeLedgerRefine.raw and ForgeLedgerRefine.raw[id]
+  if not list then return nil end
+  local names = ForgeLedgerRefine.names or {}
+  local out = {}
+  for _, cell in ipairs(list) do
+    local it, q, g, n, liq, b = cell:match("^([^:]*):([^:]*):([^:]*):([^:]*):([^:]*):([^:]*)")
+    it = tonumber(it)
+    if it and tonumber(g) then
+      out[#out + 1] = { item = it, qty = tonumber(q) or 1, gain = tonumber(g), n = tonumber(n) or 1,
+                        liq = tonumber(liq), bought = tonumber(b) or 0,
+                        name = names[it] or (C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(it))
+                          or ("item " .. it) }
+    end
+  end
+  return #out > 0 and out or nil
+end
+
+local GOOD, BAD = { 0.36, 0.8, 0.42 }, { 0.9, 0.36, 0.33 }
+
 local function line(tt, left, right, indent, color)
   color = color or TEXT
   tt:AddDoubleLine((indent and "  " or "") .. left, right or "", color[1], color[2], color[3], 1, 1, 1)
@@ -89,7 +111,8 @@ local function addLines(tt, id)
       holders[#holders + 1] = { name = c.name or "?", n = b + k + ml + a, b = b, k = k, m = ml, a = a }
     end
   end
-  if not (v or live or (sell and sell > 0) or craft or hist or held > 0) then return end
+  local refines = refinesOf(id)
+  if not (v or live or (sell and sell > 0) or craft or refines or hist or held > 0) then return end
 
   tt:AddLine(" ")
   tt:AddLine("ForgeLedger", GOLD[1], GOLD[2], GOLD[3])
@@ -134,6 +157,29 @@ local function addLines(tt, id)
     local per = (craft.q or 1) > 1 and (" (" .. craft.q .. " a craft)") or ""
     line(tt, "Crafting cost" .. per, money(craft.c / (craft.q or 1)) .. (craft.pr and
       ("  profit " .. (craft.pr < 0 and "-" or "") .. money(math.abs(craft.pr))) or ""), true)
+  end
+  if refines then
+    -- owner's ask (1.34.0): refining profit on the raw material, as the Crafts profit on crafted items.
+    -- gain = the refined item's sale minus what the raw would sell for, both after the cut and lost
+    -- deposits, minus bought reagents (Coal, Flux, Salt)
+    line(tt, "Refining (profit over selling raw)", "", false, GOLD)
+    for k, r in ipairs(refines) do
+      if k > 3 then break end
+      local each = r.gain / r.n
+      local right = (each < 0 and "-" or "+") .. money(math.abs(each)) .. " each"
+      if r.n > 1 then
+        right = right .. "  (" .. (r.gain < 0 and "-" or "+") .. money(math.abs(r.gain)) .. " per " .. r.n .. ")"
+      end
+      local left = r.name .. ((r.qty or 1) > 1 and (" x" .. r.qty) or "")
+      tt:AddDoubleLine("  " .. left, right, TEXT[1], TEXT[2], TEXT[3],
+        unpack(r.gain > 0 and GOOD or BAD))
+      if r.liq then
+        line(tt, r.liq >= 1 and string.format("sells %.1fx as fast as raw", r.liq)
+          or string.format("sells %.1fx as fast as raw (slower)", r.liq), "", true, MUTED)
+      end
+    end
+    if #refines > 3 then line(tt, "+" .. (#refines - 3) .. " more on the app's Gathering tab", "", true, MUTED) end
+    if refines[1].gain <= 0 then line(tt, "Selling it raw pays more", "", true, MUTED) end
   end
 
   if held > 0 then
