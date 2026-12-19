@@ -16,8 +16,9 @@ end
 local function ago(t)
   local s = time() - (t or 0)
   if s < 3600 then return math.max(1, math.floor(s / 60)) .. " min ago" end
-  if s < 172800 then return math.floor(s / 3600) .. " h ago" end
-  return math.floor(s / 86400) .. " days ago"
+  if s < 86400 then return math.floor(s / 3600) .. " h ago" end
+  local d = math.floor(s / 86400)
+  return d .. (d == 1 and " day ago" or " days ago")
 end
 
 -- "value:min:sold per day:average sale" from the app
@@ -73,8 +74,8 @@ end
 local function addLines(tt, id)
   if not id or (ns.opts and ns.opts().tooltip == false) then return end
   local v, m, sd, avg = appPrice(id)
-  local live, liveUnits, liveT
-  if ns.LiveMin then live, liveUnits, liveT = ns.LiveMin(id) end
+  local live, liveUnits, liveT, lastRead
+  if ns.LiveMin then live, liveUnits, liveT, lastRead = ns.LiveMin(id) end
   local sell = select(11, (C_Item and C_Item.GetItemInfo or GetItemInfo)(id))
   local craft = craftOf(id)
   local hist = ns.History and ns.History(id)
@@ -95,7 +96,10 @@ local function addLines(tt, id)
   local basis = ForgeLedgerPrices and ForgeLedgerPrices.basis or "market"
   if v then line(tt, "Price (" .. basis .. ")", money(v), true) end
   if live then
-    line(tt, "AH now, cheapest (" .. date("%H:%M", liveT) .. ")", money(live) .. " x" .. (liveUnits or 0), true)
+    line(tt, "AH cheapest, scanned " .. ago(liveT), money(live) .. " x" .. (liveUnits or 0), true)
+    if lastRead and lastRead > liveT + 60 then
+      line(tt, "Not listed at the last scan (" .. ago(lastRead) .. ")", "", true, MUTED)
+    end
   elseif m then
     line(tt, "Cheapest at the app's scan", money(m), true)
   end

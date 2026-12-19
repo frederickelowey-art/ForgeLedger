@@ -82,6 +82,27 @@ local function idleStatus()
   setStatus(text .. waiting())
 end
 
+-- the cheapest listing of every item at its latest read, kept across reloads (owner's ask, 1.29.0) in
+-- ForgeLedgerAccount.cheapest = { t = time of the latest read, items = { [id] = "unit:units:time" } }:
+-- the tooltip shows it with how long ago it was read. Items not listed at a read keep their older entry
+-- (the tooltip says so); entries older than 30 days go.
+local function keepCheapest(t, items)
+  local a = ns.acct and ns.acct() or nil
+  if not a then return end
+  local c = a.cheapest or { items = {} }
+  a.cheapest = c
+  c.items = c.items or {}
+  c.t = t
+  for id, ladder in pairs(items) do
+    local unit, units = ladder:match("^(%d+):(%d+)")
+    if unit then c.items[id] = unit .. ":" .. units .. ":" .. t end
+  end
+  for id, e in pairs(c.items) do
+    local et = tonumber(e:match(":(%d+)$"))
+    if not et or t - et > 30 * 86400 then c.items[id] = nil end
+  end
+end
+
 local function finish()
   local r = reading
   reading = nil
@@ -103,6 +124,7 @@ local function finish()
                             n = r.n, read = r.read, items = items }
   while #d.scans > KEEP do table.remove(d.scans, 1) end
   lastRead = r.t
+  keepCheapest(r.t, items)
   say(string.format("read %s auctions (%s items).%s", num(r.read), num(kinds), waiting()))
   idleStatus()
   if ns.OnScan then pcall(ns.OnScan) end
@@ -297,13 +319,15 @@ end
 
 -- the cheapest listing of an item in this session's newest whole-house read: unit copper, units at
 -- that price, and when it was read (nil when no read has it)
+-- the cheapest listing at the latest in-game read that had the item: unit price, units, when it was read,
+-- and when the latest read of all was (later than the item's when it wasn't listed then)
 function ns.LiveMin(id)
-  local scans = ForgeLedgerDB and ForgeLedgerDB.scans
-  local last = scans and scans[#scans]
-  local ladder = last and last.items and last.items[id]
-  if not ladder then return nil end
-  local unit, units = ladder:match("^(%d+):(%d+)")
-  return tonumber(unit), tonumber(units), last.t
+  local c = ForgeLedgerAccount and ForgeLedgerAccount.cheapest
+  local e = c and c.items and c.items[id]
+  if not e then return nil end
+  local unit, units, t = e:match("^(%d+):(%d+):(%d+)$")
+  if not unit then return nil end
+  return tonumber(unit), tonumber(units), tonumber(t), c.t
 end
 ns.Scan = function() ask(true) end
 ns.Send = send
