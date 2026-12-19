@@ -32,7 +32,7 @@ local function o()
   return a
 end
 
-local function say(msg) if ns.say then ns.say(msg) end end
+local function say(msg) if ns.say then ns.say(msg) else print("ForgeLedger: " .. msg) end end
 local function money(c) return ns.Money(c or 0) end
 
 local function ready()
@@ -877,15 +877,27 @@ function ns.ShowAuction()
   ns.RefreshAuction()
 end
 
+-- open it, and say why in chat when it fails (errors in a timer are silent with Lua errors off)
+function ns.ShowAuctionSafe()
+  local ok, err = xpcall(ns.ShowAuction, function(e) return tostring(e) .. "\n" .. (debugstack and debugstack(2, 4, 0) or "") end)
+  if not ok then
+    say("the Sell / Cancel window failed to open: " .. tostring(err))
+    if A then A:Hide() end
+  end
+  return ok
+end
+
 -- the button on the auction house that opens the window again after it was closed
 local opener
 local function makeOpener()
   if opener or not AuctionHouseFrame then return end
-  opener = flatButton(AuctionHouseFrame, "ForgeLedger: Sell / Cancel", 170, 22, function()
+  U = U or ns.UI
+  opener = U.flatButton(AuctionHouseFrame, "ForgeLedger: Sell / Cancel", 170, 20, function()
     o().open = true
-    ns.ShowAuction()
+    ns.ShowAuctionSafe()
   end, true)
-  opener:SetPoint("BOTTOMLEFT", AuctionHouseFrame, "TOPLEFT", 60, 2)
+  opener:SetPoint("TOPLEFT", AuctionHouseFrame, "TOPLEFT", 8, -3)
+  opener:SetFrameLevel(AuctionHouseFrame:GetFrameLevel() + 20)
 end
 
 -- ------------------------------------------------------------------ events
@@ -907,8 +919,9 @@ ev:SetScript("OnEvent", function(_, event, arg)
     if ahOpen then return end
     ahOpen = true
     C_Timer.After(0, function()
-      makeOpener()
-      if o().open then ns.ShowAuction() end
+      local ok, err = pcall(makeOpener)
+      if not ok then say("couldn't add the ForgeLedger button to the auction house: " .. tostring(err)) end
+      if o().open then ns.ShowAuctionSafe() end
     end)
     return
   elseif event == "AUCTION_HOUSE_CLOSED" then
