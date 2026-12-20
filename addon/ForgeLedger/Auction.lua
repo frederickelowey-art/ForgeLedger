@@ -1043,8 +1043,8 @@ end
 
 local buy = { results = {}, offset = 0, listings = {}, lOffset = 0, open = {}, catOffset = 0 }
 local BUY_LEFT_W, BUY_ROWS, LIST_ROWS, CAT_ROWS = 200, 11, 8, 22
-local BUY_COLS = { { "Price", 120, "RIGHT" }, { "Name", 250 }, { "Available", 80, "RIGHT" },
-                   { "ForgeLedger", 110, "RIGHT" }, { "vs it", 50, "RIGHT" } }
+local BUY_COLS = { { "Price", 120, "RIGHT" }, { "Name", 225 }, { "Available", 80, "RIGHT" },
+                   { "ForgeLedger", 105, "RIGHT" }, { "vs FL price", 80, "RIGHT" } }
 local LIST_COLS = { { "Price each", 130, "RIGHT" }, { "Available", 90, "RIGHT" }, { "Item level", 80, "RIGHT" },
                     { "Time left", 110, "RIGHT" }, { "", 60, "RIGHT" } }
 
