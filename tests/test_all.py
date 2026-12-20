@@ -1148,6 +1148,14 @@ class ArbitrageTests(unittest.TestCase):
         # nothing below the net price: no trade
         self.assertIsNone(arbitrage.opportunity(1, {"min": 900, "qty": 1}, sell, arbitrage.NEUTRAL, 10, 5, None))
 
+    def test_arb_lua(self):
+        from fl import addon, arbitrage
+        o = arbitrage.opportunity(7, {"min": 100, "qty": 5}, {"min": 1000, "qty": 2}, arbitrage.NEUTRAL, 10, None, None)
+        o.update(buy=arbitrage.HORDE, sell_house=arbitrage.NEUTRAL, stable=1.1)
+        text = addon.arb_lua([o], 100, 200, 3.5)
+        self.assertIn('"7:hn:2:100:100:1000:820:1440::0:1.100",', text)
+        self.assertIn("hours = 3.5,", text)
+
     def test_find_both_ways(self):
         from fl import arbitrage
         horde = {"1": {"min": 100, "qty": 10, "ladder": [[100, 10]]}, "2": {"min": 5000, "qty": 3}}

@@ -771,6 +771,26 @@ def names_lua(names: dict) -> str:
     return "\n".join(out) + "\n"
 
 
+def arb_lua(opps: list[dict], horde_at, neutral_at, neutral_hours: float, steady: float = 1.25) -> str:
+    """ForgeLedgerArb for the in-game Arbitrage page (1.46.0): fl/arbitrage.py's trades, best first, each
+    "id:route:units:buy avg:buy top:sell:net:profit:sold a day there:measured:vs 7-day low" (route hn = buy on
+    your faction's house and sell on the neutral one, nh the other way; copper; empty when unknown)."""
+    def num(v, fmt="{:.0f}"):
+        return "" if v is None else fmt.format(v)
+    out = ["ForgeLedgerArb = {", f"t = {int(time.time())},", f"horde = {int(horde_at or 0)},",
+           f"neutral = {int(neutral_at or 0)},", f"hours = {neutral_hours or 0:.1f},", f"steady = {steady:g},",
+           "rows = {"]
+    for o in opps:
+        route = "hn" if o["buy"] != "Blackwater" else "nh"
+        out.append(_lua_str(":".join([
+            str(int(o["id"])), route, str(int(o["n"])), num(o["buy_avg"]), num(o["buy_top"]), num(o["sell"]),
+            num(o["net"]), num(o["profit"]), num(o.get("per_day"), "{:.2f}"), "1" if o.get("measured") else "0",
+            num(o.get("stable"), "{:.3f}")])) + ",")
+    out.append("},")
+    out.append("}")
+    return "\n".join(out) + "\n"
+
+
 def characters_lua(names: list[str]) -> str:
     """The app's saved characters, for the mail window's Alts list (a character shows there without
     having logged in with the addon)."""

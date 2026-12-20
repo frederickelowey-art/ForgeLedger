@@ -1165,6 +1165,321 @@ local function renderDetail()
   end
 end
 
+-- ---------------------------------------------------------------- arbitrage page
+-- (owner's ask, 1.46.0) The app's Arbitrage tab in game: ForgeLedgerArb (Data.lua) holds every trade between
+-- your faction's house and the neutral (Blackwater) one, both ways; this page only filters and sorts them.
+-- Clicking a row searches the open auction house for it (the auction window's Buy page, else Blizzard's).
+local ab = { offset = 0, sort = "profit", desc = true, route = "all", measured = true, steady = true, min1g = true }
+local ACOLS = { { "Item", 164, "LEFT", "name" }, { "Sell on", 62, "LEFT", "route" }, { "Buy at", 64, "RIGHT", "buy" },
+                { "Sell at", 64, "RIGHT", "sell" }, { "Margin", 60, "RIGHT", "each" }, { "Units", 38, "RIGHT", "n" },
+                { "Profit", 66, "RIGHT", "profit" }, { "Sells/day", 74, "RIGHT", "perDay" },
+                { "vs low", 46, "RIGHT", "stable" } }
+local AROWS = 19
+
+local function arbTrades()
+  local out = {}
+  local data = ForgeLedgerArb
+  if not (data and data.rows) then return out end
+  for _, s in ipairs(data.rows) do
+    local f = { strsplit(":", s) }
+    local id = tonumber(f[1])
+    if id then
+      local x = { id = id, route = f[2], n = tonumber(f[3]) or 0, buy = tonumber(f[4]), top = tonumber(f[5]),
+                  sell = tonumber(f[6]), net = tonumber(f[7]), profit = tonumber(f[8]) or 0,
+                  perDay = tonumber(f[9]), measured = f[10] == "1", stable = tonumber(f[11]) }
+      x.each = (x.net and x.buy) and (x.net - x.buy) or nil
+      x.buyHouse = x.route == "hn" and (UnitFactionGroup("player") or "Horde") or "Neutral"
+      x.sellHouse = x.route == "hn" and "Neutral" or (UnitFactionGroup("player") or "Horde")
+      x.name = (ForgeLedgerNames and ForgeLedgerNames[id]) or ns.ItemName(id) or ("Item " .. id)
+      out[#out + 1] = x
+    end
+  end
+  return out
+end
+
+local function arbSearch(x)
+  if not x then return end
+  if ns.AuctionBuySearch and ns.AuctionBuySearch(x.name) then return end
+  local ah = AuctionHouseFrame
+  if not (ah and ah:IsShown() and ah.SearchBar) then return end
+  pcall(function()
+    if ah.SetDisplayMode and AuctionHouseFrameDisplayMode and AuctionHouseFrameDisplayMode.Buy then
+      ah:SetDisplayMode(AuctionHouseFrameDisplayMode.Buy)
+    end
+    ah.SearchBar:SetSearchText(x.name)
+    ah.SearchBar:StartSearch()
+  end)
+end
+
+local function ahOpen() return AuctionHouseFrame ~= nil and AuctionHouseFrame:IsShown() end
+
+local function buildArb(parent)
+  local p = CreateFrame("Frame", nil, parent)
+  p:SetAllPoints()
+  ab.frame = p
+  local title = text(p, "GameFontHighlightLarge", C.title, 17)
+  title:SetPoint("TOPLEFT", 16, -14)
+  title:SetText("Arbitrage")
+  ab.note = text(p, "GameFontHighlightSmall", C.muted)
+  ab.note:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -6)
+  ab.note:SetPoint("RIGHT", -16, 0)
+  ab.note:SetWordWrap(true); ab.note:SetHeight(26); ab.note:SetJustifyV("TOP")
+
+  local function route(key)
+    return function() ab.route = key; ab.offset = 0; ab.list = nil; ns.RefreshArb() end
+  end
+  ab.chips = {}
+  local prev
+  for _, c in ipairs({ { "all", "Both ways", C.gold }, { "hn", "Sell on Neutral", C.goldSoft },
+                       { "nh", "Sell on Horde", C.good } }) do
+    local b = chip(p, c[2], c[3], route(c[1]))
+    b.key = c[1]
+    if prev then b:SetPoint("LEFT", prev, "RIGHT", 6, 0) else b:SetPoint("TOPLEFT", 16, -70) end
+    ab.chips[#ab.chips + 1] = b
+    prev = b
+  end
+  ab.chips[3]:SetLabel("Sell on " .. (UnitFactionGroup("player") or "Horde"))
+  local function flag(key)
+    return function() ab[key] = not ab[key]; ab.offset = 0; ab.list = nil; ns.RefreshArb() end
+  end
+  ab.measuredChip = chip(p, "Sales measured", C.good, flag("measured"))
+  ab.measuredChip:SetPoint("LEFT", prev, "RIGHT", 14, 0)
+  ab.steadyChip = chip(p, "Steady price", C.goldSoft, flag("steady"))
+  ab.steadyChip:SetPoint("LEFT", ab.measuredChip, "RIGHT", 6, 0)
+  ab.minChip = chip(p, "1g+ profit", C.gold, flag("min1g"))
+  ab.minChip:SetPoint("LEFT", ab.steadyChip, "RIGHT", 6, 0)
+
+  local head = CreateFrame("Frame", nil, p)
+  head:SetHeight(20)
+  head:SetPoint("TOPLEFT", 8, -108); head:SetPoint("RIGHT", -8, 0)
+  ab.heads = {}
+  local x = 8
+  for i, col in ipairs(ACOLS) do
+    local b = CreateFrame("Button", nil, head)
+    b:SetPoint("LEFT", x, 0); b:SetSize(col[2], 20)
+    b.fs = text(b, "GameFontHighlightSmall", C.muted)
+    b.fs:SetAllPoints(); b.fs:SetJustifyH(col[3])
+    b.col = col
+    b:SetScript("OnClick", function()
+      if ab.sort == col[4] then ab.desc = not ab.desc
+      else ab.sort, ab.desc = col[4], col[4] ~= "name" and col[4] ~= "route" and col[4] ~= "stable" end
+      ab.offset = 0; ab.list = nil
+      ns.RefreshArb()
+    end)
+    ab.heads[i] = b
+    x = x + col[2] + 6
+  end
+  local line = tex(head, C.border, "ARTWORK")
+  line:SetPoint("BOTTOMLEFT"); line:SetPoint("BOTTOMRIGHT"); line:SetHeight(1)
+
+  ab.rows = {}
+  for i = 1, AROWS do
+    local r = CreateFrame("Button", nil, p)
+    r:SetHeight(ROW_H)
+    r:SetPoint("TOPLEFT", 8, -130 - (i - 1) * ROW_H)
+    r:SetPoint("RIGHT", -8, 0)
+    r.bg = tex(r, C.stripe); r.bg:SetAllPoints()
+    r.sel = tex(r, C.sel); r.sel:SetAllPoints(); r.sel:Hide()
+    r.icon = r:CreateTexture(nil, "ARTWORK")
+    r.icon:SetSize(16, 16); r.icon:SetPoint("LEFT", 8, 0); r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    r.cells = {}
+    local cx = 8
+    for k, col in ipairs(ACOLS) do
+      local fs = text(r, "GameFontHighlightSmall", C.text)
+      if k == 1 then fs:SetPoint("LEFT", cx + 22, 0); fs:SetWidth(col[2] - 22)
+      else fs:SetPoint("LEFT", cx, 0); fs:SetWidth(col[2]) end
+      fs:SetJustifyH(col[3])
+      r.cells[k] = fs
+      cx = cx + col[2] + 6
+    end
+    r:RegisterForClicks("LeftButtonUp")
+    r:SetScript("OnClick", function(self)
+      if not self.x then return end
+      if IsModifiedClick("CHATLINK") then
+        local _, link = C_Item.GetItemInfo(self.x.id)
+        if link and ChatEdit_InsertLink then ChatEdit_InsertLink(link) end
+        return
+      end
+      ab.sel = self.x.id .. self.x.route
+      arbSearch(self.x)             -- fills the open auction house's search (owner's ask)
+      ns.RefreshArb()
+    end)
+    r:SetScript("OnEnter", function(self)
+      if self.x then self.bg:SetColorTexture(hex(C.hover)); self.bg:Show(); itemTooltip(self, self.x.id) end
+    end)
+    r:SetScript("OnLeave", function() GameTooltip:Hide(); ns.RefreshArb() end)
+    ab.rows[i] = r
+  end
+  p:EnableMouseWheel(true)
+  p:SetScript("OnMouseWheel", function(_, d)
+    ab.offset = math.max(0, ab.offset - d * 3)
+    ns.RefreshArb()
+  end)
+  ab.foot = text(p, "GameFontHighlightSmall", C.dim)
+  ab.foot:SetPoint("BOTTOMLEFT", 14, 10); ab.foot:SetPoint("BOTTOMRIGHT", -14, 10)
+  ab.foot:SetJustifyH("RIGHT")
+  return p
+end
+
+-- the chosen trade, in the left panel's place
+local function buildArbDetail(parent, slot)
+  local d = panel(parent)
+  d:SetAllPoints(slot)
+  d:Hide()
+  ab.detail = d
+  d.icon = d:CreateTexture(nil, "ARTWORK")
+  d.icon:SetSize(32, 32); d.icon:SetPoint("TOPLEFT", 12, -12); d.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+  d.name = text(d, "GameFontHighlight", C.text, 14)
+  d.name:SetPoint("TOPLEFT", d.icon, "TOPRIGHT", 8, -1); d.name:SetPoint("RIGHT", -10, 0); d.name:SetWordWrap(true)
+  d.sub = text(d, "GameFontHighlightSmall", C.dim)
+  d.sub:SetPoint("BOTTOMLEFT", d.icon, "BOTTOMRIGHT", 8, 1)
+  d.lines = {}
+  for i = 1, 16 do
+    local l = CreateFrame("Frame", nil, d)
+    l:SetHeight(16)
+    l:SetPoint("TOPLEFT", 12, -56 - (i - 1) * 17); l:SetPoint("RIGHT", -12, 0)
+    l.a = text(l, "GameFontHighlightSmall", C.muted); l.a:SetPoint("LEFT")
+    l.b = text(l, "GameFontHighlightSmall", C.text); l.b:SetPoint("RIGHT"); l.b:SetJustifyH("RIGHT")
+    l.bar = tex(l, C.gold, "ARTWORK"); l.bar:SetPoint("LEFT"); l.bar:SetSize(3, 14)
+    d.lines[i] = l
+  end
+  d.here = text(d, "GameFontHighlightSmall", C.goldSoft)
+  d.here:SetPoint("BOTTOMLEFT", 14, 46); d.here:SetPoint("RIGHT", -14, 0); d.here:SetWordWrap(true)
+  d.ah = flatButton(d, "Search it on the auction house", LEFT_W - 24, 24, function() arbSearch(ab.selX) end, true)
+  d.ah:SetPoint("BOTTOMLEFT", 12, 12)
+  d.empty = text(d, "GameFontHighlightSmall", C.muted)
+  d.empty:SetPoint("TOPLEFT", 14, -16); d.empty:SetPoint("RIGHT", -14, 0); d.empty:SetWordWrap(true)
+  d.empty:SetText("Click a trade to see it here. With the auction house open, clicking an item searches for it there.\n\n"
+    .. "Buy on one house while it costs less than the other house's cheapest after its cut (15% neutral, 5% yours) "
+    .. "and the deposits you'd expect to lose, at most what sells there in a day. The neutral house is in Booty Bay, "
+    .. "Gadgetzan and Everlook.\n\nShift-click a row to link the item in chat.")
+end
+
+local function renderArbDetail()
+  local d = ab.detail
+  local x = ab.selX
+  for _, l in ipairs(d.lines) do l:Hide() end
+  d.icon:SetShown(x ~= nil); d.name:SetShown(x ~= nil); d.sub:SetShown(x ~= nil); d.empty:SetShown(x == nil)
+  d.ah:SetShown(x ~= nil and ahOpen())
+  d.here:SetShown(false)
+  if not x then return end
+  d.icon:SetTexture(C_Item.GetItemIconByID and C_Item.GetItemIconByID(x.id) or 134400)
+  d.name:SetText(x.name); d.name:SetTextColor(itemColor(x.id))
+  d.sub:SetText("Buy on " .. x.buyHouse .. ", sell on " .. x.sellHouse)
+  local cut = x.sellHouse == "Neutral" and 0.15 or 0.05
+  local out = {}
+  local function head(t) out[#out + 1] = { t, nil, true } end
+  local function row(a, b, color) out[#out + 1] = { a, b, false, color } end
+  head("Buy on " .. x.buyHouse)
+  row("Units", tostring(x.n))
+  if x.buy then row("Average price", smoney(math.floor(x.buy + 0.5))) end
+  if x.top then row("Buy up to", smoney(x.top), C.goldSoft) end
+  if x.buy then row("Spend", smoney(math.floor(x.buy * x.n + 0.5))) end
+  head("Sell on " .. x.sellHouse)
+  if x.sell then row("Post at (its cheapest)", smoney(x.sell), C.goldSoft) end
+  if x.sell then row(string.format("After the %d%% cut", cut * 100), smoney(math.floor(x.sell * (1 - cut) + 0.5))) end
+  if x.net then row("Net each (lost deposits off)", smoney(math.floor(x.net + 0.5))) end
+  row("Sells a day there", x.perDay and string.format(x.perDay < 10 and "%.1f" or "%.0f", x.perDay) or "not measured",
+    x.measured and C.text or C.dim)
+  if x.stable then row("vs its 7-day low", string.format("%+d%%", math.floor((x.stable - 1) * 100 + 0.5))) end
+  head("Result")
+  if x.each then row("Margin each", smoney(math.floor(x.each + 0.5)), C.good) end
+  row("Profit", smoney(math.floor(x.profit + 0.5)), C.good)
+  for i, e in ipairs(out) do
+    if i > #d.lines then break end
+    local l = d.lines[i]
+    l:Show()
+    l.bar:SetShown(e[3])
+    l.a:ClearAllPoints(); l.a:SetPoint("LEFT", e[3] and 10 or 0, 0)
+    l.a:SetText(e[1]); paint(l.a, e[3] and C.title or (e[4] or C.muted))
+    l.b:SetText(e[2] or ""); paint(l.b, e[4] or C.text)
+  end
+  if ahOpen() then
+    local neutral = ns.AtNeutral and ns.AtNeutral()
+    local buyHere = (x.route == "nh") == (neutral and true or false)
+    d.here:SetText(buyHere and ("You're at the " .. (neutral and "neutral" or "faction") .. " house: buy here, up to " ..
+      (x.top and smoney(x.top) or "-") .. ".") or ("You're at the " .. (neutral and "neutral" or "faction") ..
+      " house: post here at " .. (x.sell and smoney(x.sell) or "-") .. " (check the current cheapest)."))
+    d.here:Show()
+  end
+end
+
+function ns.RefreshArb()
+  if not ab.frame or not ab.frame:IsShown() then return end
+  if not ab.all then ab.all, ab.list = arbTrades(), nil end
+  local all = ab.all
+  local data = ForgeLedgerArb or {}
+  local steady = data.steady or 1.25
+  if not ab.list then
+    local list = {}
+    for _, x in ipairs(all) do
+      local ok = ab.route == "all" or x.route == ab.route
+      if ok and ab.measured and not x.measured then ok = false end
+      if ok and ab.steady and not (x.stable and x.stable <= steady) then ok = false end
+      if ok and ab.min1g and x.profit < 10000 then ok = false end
+      if ok then list[#list + 1] = x end
+    end
+    local key = ab.sort
+    table.sort(list, function(a, b)
+      local va, vb = a[key], b[key]
+      if key == "name" or key == "route" then va, vb = tostring(va or ""):lower(), tostring(vb or ""):lower()
+      else va, vb = va or -math.huge, vb or -math.huge end
+      if va == vb then return a.profit > b.profit end
+      if ab.desc then return va > vb end
+      return va < vb
+    end)
+    ab.list = list
+  end
+  local list = ab.list
+  for _, b in ipairs(ab.heads) do
+    local on = b.col[4] == ab.sort
+    b.fs:SetText(b.col[1] .. (on and (ab.desc and " v" or " ^") or "")); paint(b.fs, on and C.gold or C.muted)
+  end
+  for _, b in ipairs(ab.chips) do b:SetOn(b.key == ab.route) end
+  ab.measuredChip:SetOn(ab.measured); ab.steadyChip:SetOn(ab.steady); ab.minChip:SetOn(ab.min1g)
+  ab.offset = math.max(0, math.min(ab.offset, #list - AROWS))
+  ab.selX = nil
+  if ab.sel then for _, x in ipairs(all) do if x.id .. x.route == ab.sel then ab.selX = x end end end
+  local total = 0
+  for _, x in ipairs(list) do total = total + x.profit end
+  for i, r in ipairs(ab.rows) do
+    local x = list[ab.offset + i]
+    r.x = x
+    if x then
+      r:Show()
+      r.bg:SetColorTexture(hex(C.stripe)); r.bg:SetShown(i % 2 == 0)
+      r.sel:SetShown(x.id .. x.route == ab.sel)
+      r.icon:SetTexture(C_Item.GetItemIconByID and C_Item.GetItemIconByID(x.id) or 134400)
+      local c = r.cells
+      c[1]:SetText(x.name); c[1]:SetTextColor(itemColor(x.id))
+      c[2]:SetText(x.sellHouse); paint(c[2], x.route == "hn" and C.goldSoft or C.good)
+      c[3]:SetText(x.buy and smoney(math.floor(x.buy + 0.5)) or "-"); paint(c[3], C.text)
+      c[4]:SetText(x.sell and smoney(x.sell) or "-"); paint(c[4], C.text)
+      c[5]:SetText(x.each and smoney(math.floor(x.each + 0.5)) or "-"); paint(c[5], C.good)
+      c[6]:SetText(tostring(x.n)); paint(c[6], C.text)
+      c[7]:SetText(smoney(math.floor(x.profit + 0.5))); paint(c[7], C.good)
+      c[8]:SetText(x.perDay and string.format(x.perDay < 10 and "%.1f" or "%.0f", x.perDay) or "no data")
+      paint(c[8], x.measured and C.text or C.dim)
+      local st = x.stable
+      c[9]:SetText(st and string.format("%+d%%", math.floor((st - 1) * 100 + 0.5)) or "-")
+      paint(c[9], not st and C.dim or (st <= steady and C.good or (st > 1.5 and C.bad or C.goldSoft)))
+    else
+      r:Hide()
+    end
+  end
+  if not data.rows then
+    ab.note:SetText("No trades from the app yet. The app writes them with its prices; /reload after it has the "
+      .. "neutral house's prices (they come with its price updates).")
+  else
+    ab.note:SetText("Your house's prices " .. ago(data.horde ~= 0 and data.horde or nil) .. ", the neutral house's "
+      .. ago(data.neutral ~= 0 and data.neutral or nil) .. ". Neutral sales measured over "
+      .. string.format("%.0f", data.hours or 0) .. " h (counted after 24 h). Click an item to search the open auction house.")
+  end
+  ab.foot:SetText(string.format("%d of %d trades  ·  %s profit if all sell  ·  travel and posting time not counted",
+    #list, #all, smoney(math.floor(total + 0.5))))
+  renderArbDetail()
+end
+
 function ns.RefreshMarket()
   if not mk.frame or not mk.frame:IsShown() then return end
   -- the item list is rebuilt only when the data, search, filters or sort change (not on hover or scroll)
@@ -2034,7 +2349,8 @@ local function build()
   navButton(navP, "queue", "Queue", "Interface\\Icons\\INV_Misc_Note_01", -144)
   navButton(navP, "market", "Market", "Interface\\Icons\\INV_Misc_Coin_17", -212)
   navButton(navP, "farm", "Farm", "Interface\\Icons\\INV_Misc_Bag_10", -280)
-  navButton(navP, "scans", "Scans", "Interface\\Icons\\INV_Misc_Coin_02", -348)
+  navButton(navP, "arbitrage", "Arbitrage", "Interface\\Icons\\INV_Misc_Coin_04", -348)
+  navButton(navP, "scans", "Scans", "Interface\\Icons\\INV_Misc_Coin_02", -416)
   local center = panel(body)
   center:SetPoint("TOPLEFT", l, "TOPRIGHT", PAD, 0)
   center:SetPoint("BOTTOMRIGHT", navP, "BOTTOMLEFT", -PAD, 0)
@@ -2046,6 +2362,8 @@ local function build()
   buildMarketDetail(body, l)
   buildFarm(center)
   buildFarmLeft(body, l)
+  buildArb(center)
+  buildArbDetail(body, l)
   F:SetScript("OnShow", function() ns.Refresh() end)
 end
 
@@ -2070,7 +2388,9 @@ function ns.Refresh()
   mk.detail:SetShown(state.page == "market")
   fm.frame:SetShown(state.page == "farm")
   fm.left:SetShown(state.page == "farm")
-  left.frame:SetShown(state.page ~= "scans" and state.page ~= "market" and state.page ~= "farm")
+  ab.frame:SetShown(state.page == "arbitrage")
+  ab.detail:SetShown(state.page == "arbitrage")
+  left.frame:SetShown(state.page ~= "scans" and state.page ~= "market" and state.page ~= "farm" and state.page ~= "arbitrage")
   if state.page == "crafts" then
     ns.RefreshCraftsPage(); ns.RefreshLeft()
   elseif state.page == "leveling" then
@@ -2082,10 +2402,21 @@ function ns.Refresh()
     ns.RefreshMarket()
   elseif state.page == "farm" then
     ns.RefreshFarmPage()
+  elseif state.page == "arbitrage" then
+    ab.all = nil
+    ns.RefreshArb()
   else
     ns.RefreshScans()
   end
 end
+
+-- the Arbitrage page's "buy here / post here" line and search button follow the auction house opening and closing
+local abEv = CreateFrame("Frame")
+abEv:RegisterEvent("AUCTION_HOUSE_SHOW")
+abEv:RegisterEvent("AUCTION_HOUSE_CLOSED")
+abEv:SetScript("OnEvent", function()
+  if F and F:IsShown() and state.page == "arbitrage" then C_Timer.After(0.2, ns.RefreshArb) end
+end)
 
 ns.OnScan = function() if state.page == "scans" or state.page == "market" then ns.Refresh() end end
 
@@ -2116,7 +2447,7 @@ for _, e in ipairs({ "TRAIT_CONFIG_UPDATED", "TRAIT_TREE_CHANGED", "TRAIT_NODE_C
 end
 ev:RegisterEvent("BAG_UPDATE_DELAYED")   -- bags changed: redo the shopping list's check marks
 ev:SetScript("OnEvent", function(_, event)
-  if not (F and F:IsShown() and state.page ~= "scans" and state.page ~= "market") then return end
+  if not (F and F:IsShown() and state.page ~= "scans" and state.page ~= "market" and state.page ~= "arbitrage") then return end
   if state.page == "farm" then ns.Refresh(); return end
   if event == "BAG_UPDATE_DELAYED" then
     if state.page == "queue" then ns.RefreshQueue() end

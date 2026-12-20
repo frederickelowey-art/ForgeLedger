@@ -263,7 +263,12 @@ that context.
   daily low. Filters "Sales measured" and "Steady price" (<= STEADY 1.25) are on by default: the first try showed
   2,740 gaps (22k g), nearly all Horde -> Neutral with unmeasured neutral sales or price spikes; filtered, 14
   (71 g). Vendor sell prices (deposits) now come with Blizzard's item search: item_index.json entries get a fifth
-  field (ITEM_INDEX_V 2 re-downloads the index once). Ledger.lua also
+  field (ITEM_INDEX_V 2 re-downloads the index once). 1.46.0 (owner's ask): the in-game window's Arbitrage page
+  (UI.lua, nav between Farm and Scans): Data.lua `ForgeLedgerArb` (`addon.arb_lua(App._arb_opps())`, every trade,
+  "id:route(hn/nh):units:buy avg:buy top:sell:net:profit:sold a day:measured:vs low"), filtered there with the
+  app's chips (route, Sales measured, Steady price, 1g+); clicking a row searches the open auction house (the
+  auction window's Buy page via ns.AuctionBuySearch, else Blizzard's search bar); the left panel says "buy here" or
+  "post here" by ns.AtNeutral(). The export key includes the neutral file's mtime. Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies

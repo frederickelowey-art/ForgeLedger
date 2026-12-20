@@ -212,7 +212,7 @@ class App(tk.Tk):
         trainer_only = bool(self.settings.get("level_trainer_only"))
         key = (self.prices.get("updated"), self.leveling_data.get("updated"), overtime,
                trainer_only, len(self.settings.get("known", [])),
-               addon_mod.addon_version(), getattr(self, "_rows_gen", 0))
+               addon_mod.addon_version(), getattr(self, "_rows_gen", 0), self._neutral_mtime())
         if key == getattr(self, "_addon_export_key", None):
             return
         try:
@@ -256,6 +256,7 @@ class App(tk.Tk):
             text += addon_mod.history_lua(self._addon_history())
             text += addon_mod.names_lua({iid: self.known_name(iid) for iid in (self.priced or {})})
             text += addon_mod.characters_lua(self.settings.get("characters") or [])
+            text += self._addon_arb()
             addon_mod.write_data(text, self.settings)
             self._addon_export_key = key
         except Exception:
@@ -2149,6 +2150,10 @@ class App(tk.Tk):
             f"{ago(self.prices.get('updated'))} ({src}). Search works anywhere; buying happens in game. "
             f"Click an item for its price levels and daily lows.{names}{self._neutral_line()}"))
 
+    def _neutral_mtime(self):
+        f = store.data_dir() / store.NEUTRAL
+        return f.stat().st_mtime if f.exists() else None
+
     def _neutral_line(self):
         """The neutral house's record (store.update_neutral), read again only when its file changes."""
         f = store.data_dir() / store.NEUTRAL
@@ -2351,11 +2356,28 @@ class App(tk.Tk):
                                                                      now)]
         return n, n_hours, vendor_sell, per_day, sale_rate, daily
 
+    def _arb_opps(self):
+        """(neutral record, hours of neutral sales observed, every trade both ways), for the tab and Data.lua."""
+        n, n_hours, vendor_sell, per_day, sale_rate, daily = self._arb_inputs()
+        if not n.get("items"):
+            return n, n_hours, []
+        # the listing length from Settings, as on the Crafts tab (deposits)
+        return n, n_hours, arbitrage.find(self.prices.get("items") or {}, n["items"], vendor_sell, per_day, sale_rate,
+                                          daily, time.time(), hours=int(self.settings.get("listing_hours", 24)))
+
+    def _addon_arb(self):
+        """ForgeLedgerArb for the in-game Arbitrage page (owner's ask, 1.46.0): every trade, filtered there."""
+        try:
+            n, n_hours, opps = self._arb_opps()
+        except Exception:
+            store.log_error("Arbitrage for the addon", traceback.format_exc())
+            return addon_mod.arb_lua([], None, None, 0)
+        return addon_mod.arb_lua(opps, self.prices.get("updated"), n.get("updated"), n_hours, STEADY)
+
     def fill_arbitrage(self):
         if not hasattr(self, "abt") or not hasattr(self, "demand"):
             return
-        n, n_hours, vendor_sell, per_day, sale_rate, daily = self._arb_inputs()
-        horde = self.prices.get("items") or {}
+        n, n_hours, opps = self._arb_opps()
         if not n.get("items"):
             self.abt.set_rows([])
             self.arb = {}
@@ -2364,8 +2386,6 @@ class App(tk.Tk):
                 "update (Refresh, or the collector every 20 minutes); come back after the next one."))
             return
         # the listing length from Settings, as on the Crafts tab (deposits)
-        opps = arbitrage.find(horde, n["items"], vendor_sell, per_day, sale_rate, daily, time.time(),
-                              hours=int(self.settings.get("listing_hours", 24)))
         self.arb = {f"{o['buy'][0]}{o['id']}": o for o in opps}
         shown = []
         for o in opps:
