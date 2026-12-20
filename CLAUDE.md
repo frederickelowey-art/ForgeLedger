@@ -207,7 +207,13 @@ that context.
   else Umbral's daily minp, kept as umbral.json week[id]["daily"]; only items the characters hold (ledger.json
   chars), sold in 90 days or can craft (settings known): every recipe would double Data.lua); selling shortcuts:
   next item after posting (`autoNext`, default on), Shift+Space skip, Backspace previous, Ctrl-click favourites
-  (ForgeLedgerAccount `favs`, pinned first), Space on Cancel = cancel next undercut (asks first). Ledger.lua also
+  (ForgeLedgerAccount `favs`, pinned first), Space on Cancel = cancel next undercut (asks first). 1.40.0
+  (owner's ask): Buy page Lists tab, Auctionator's shopping lists (ForgeLedgerAccount `lists` = {name, items}),
+  items in Auctionator's syntax ("quoted" = exact; advanced name;cat;...;quantity with quantity 14th);
+  Import / Export "List name^item^item" a line (and the old "**List" format); Search all runs the list's
+  browse queries one by one and merges the results. "From crafting" turns the Forever Crafting window's current
+  shopping list (UI.lua ns.craftShopping, still to buy, not vendor / craft) into a list; "To crafting" sends a
+  list there (ns.SetCraftingList -> ForgeLedgerAccount `craftList`, shown with have / need until Clear). Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies

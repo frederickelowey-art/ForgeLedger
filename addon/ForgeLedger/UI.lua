@@ -177,6 +177,8 @@ local function owned(id)
   return inBags(id) + (ns.InMail and ns.InMail(id) or 0) + (ns.BankCount and ns.BankCount(id) or 0)
 end
 
+ns.Owned = owned
+
 -- search the auction house for an item, as typing its name in the Buy tab's search bar would
 local function searchAH(id)
   local name = (C_Item and C_Item.GetItemInfo and C_Item.GetItemInfo(id)) or ns.ItemName(id)
@@ -383,6 +385,20 @@ function ns.RefreshLeft()
         .. (route.spareCost > 0 and (" (spares " .. ns.Money(route.spareCost) .. ")") or "")
     end
   end
+  -- a list sent from the auction window's Lists (owner's ask, 1.40.0) takes the panel until cleared
+  local imp = ns.acct and ns.acct().craftList
+  if imp and imp.items and #imp.items > 0 then
+    list, title = imp.items, imp.name or "Auction list"
+    sub = "From the auction window's Lists · " .. #imp.items .. " items"
+    cfoot = "Sent from ForgeLedger's auction window. Clear it (button above) to get this page's own list back."
+    left.spare:Hide()
+    left.action:Show()
+    left.action.label:SetText("Clear")
+    left.action.tip = "Takes the auction list away; the page's own shopping list comes back."
+    left.onAction = function() ns.acct().craftList = nil; ns.RefreshLeft() end
+  end
+  -- what the auction window's "From crafting" takes
+  ns.craftShopping = { title = title, list = list }
   left.title:SetText(title)
   left.sub:SetText(sub)
   local done = 0
@@ -427,6 +443,15 @@ function ns.RefreshLeft()
   end
   left.foot:SetText(foot)
 end
+
+-- the auction window's Lists send one here (account-wide, until cleared)
+function ns.SetCraftingList(name, items)
+  ns.acct().craftList = { name = name, items = items }
+  state.shopOffset = 0
+  ns.RefreshLeft()
+end
+
+function ns.CraftingShown() return F ~= nil and F:IsShown() end
 
 -- ---------------------------------------------------------------- leveling page
 local lv = {}

@@ -1143,7 +1143,7 @@ end
 -- SendSearchQuery for its listings. Buying: commodities StartCommoditiesPurchase -> COMMODITY_PRICE_UPDATED ->
 -- a yes -> ConfirmCommoditiesPurchase; items: a yes -> PlaceBid at the buyout. Every purchase asks first.
 
-local buy = { results = {}, offset = 0, listings = {}, lOffset = 0, open = {}, catOffset = 0 }
+local buy = { results = {}, offset = 0, listings = {}, lOffset = 0, open = {}, catOffset = 0, qtyFor = {} }
 local BUY_LEFT_W, BUY_ROWS, LIST_ROWS, CAT_ROWS = 200, 11, 8, 22
 local BUY_COLS = { { "Price", 120, "RIGHT" }, { "Name", 225 }, { "Available", 80, "RIGHT" },
                    { "ForgeLedger", 105, "RIGHT" }, { "vs FL price", 80, "RIGHT" } }
@@ -1177,21 +1177,30 @@ local nameList
 local function names()
   if nameList then return nameList end
   local seen, out = {}, {}
-  local function add(n, rank)
+  local function add(n, rank, id)
     if type(n) ~= "string" or n == "" then return end
     local k = n:lower()
     if seen[k] then return end
     seen[k] = true
-    out[#out + 1] = { n = n, k = k, r = rank or 0 }
+    out[#out + 1] = { n = n, k = k, r = rank or 0, id = id }
   end
   local sold = function(id) return (appInfo(id).sold or 0) end
-  for id, n in pairs(ForgeLedgerNames or {}) do add(n, sold(id)) end
-  for id, n in pairs(ForgeLedgerCrafts and ForgeLedgerCrafts.items or {}) do add(n, sold(id)) end
-  for id, n in pairs(ForgeLedgerRefine and ForgeLedgerRefine.names or {}) do add(n, sold(id)) end
-  for id, n in pairs(acct().names or {}) do add(n, sold(id)) end
+  for id, n in pairs(ForgeLedgerNames or {}) do add(n, sold(id), id) end
+  for id, n in pairs(ForgeLedgerCrafts and ForgeLedgerCrafts.items or {}) do add(n, sold(id), id) end
+  for id, n in pairs(ForgeLedgerRefine and ForgeLedgerRefine.names or {}) do add(n, sold(id), id) end
+  for id, n in pairs(ForgeLedgerData and ForgeLedgerData.items or {}) do add(n, sold(id), id) end
+  for id, n in pairs(acct().names or {}) do add(n, sold(id), id) end
   table.sort(out, function(a, b) if a.r ~= b.r then return a.r > b.r end return a.k < b.k end)
   nameList = out
   return out
+end
+
+-- an item's id from its name (for sending a list to the crafting window)
+local function idOf(name)
+  local k = (name or ""):lower()
+  for _, x in ipairs(names()) do if x.k == k and x.id then return x.id end end
+  local id = C_Item.GetItemInfoInstant and C_Item.GetItemInfoInstant(name)
+  return id
 end
 
 local function complete(cur)
@@ -1297,7 +1306,8 @@ local function pickResult(r)
     commodity = (stack or 1) > 1
   end
   r.commodity = commodity
-  buy.qty:SetText(r.commodity and tostring(bo().qty or 1) or "")
+  local want = r.name and buy.qtyFor[r.name:lower()]
+  buy.qty:SetText(r.commodity and tostring(want or bo().qty or 1) or "")
   if ready() then
     C_AuctionHouse.SendSearchQuery(r.key, { { sortOrder = Enum.AuctionHouseSortOrder.Price, reverseSort = false } }, true)
   else
@@ -1377,6 +1387,249 @@ local function buyItem(x)
   if d then d.data = { commodity = false, auction = x.id, price = x.unit, key = x.key or r.key } end
 end
 
+-- ------------------------------------------------------------------ shopping lists
+-- (owner's ask, 1.40.0) Auctionator's lists: named lists of searches, run in one go; Import / Export in its
+-- format ("List name^item^item", one list a line; an item is a name, a "quoted" exact name, or its advanced
+-- form name;category;min ilvl;max ilvl;min lvl;max lvl;min crafted;max crafted;min gold;max gold;quality;tier;
+-- expansion;quantity). Kept in ForgeLedgerAccount.lists. Exchange with the Forever Crafting window's shopping
+-- list (UI.lua) when both are open.
+local function lists()
+  local a = acct()
+  a.lists = a.lists or {}
+  return a.lists
+end
+
+local function curList() return buy.list and lists()[buy.list] or nil end
+
+-- an item string -> { term, exact, qty, label }
+local function parseItem(str)
+  local f = {}
+  for v in ((str or "") .. ";"):gmatch("([^;]*);") do f[#f + 1] = v end
+  local name = f[1] or ""
+  local exact = name:match('^"(.*)"$') ~= nil
+  local term = exact and name:sub(2, -2) or name
+  local qty = tonumber(f[14] or "")
+  return { term = term, exact = exact, qty = qty and qty > 0 and qty or nil,
+           label = term .. (qty and qty > 0 and ("  x" .. qty) or "") .. (exact and "" or "  (any)") }
+end
+
+local function itemString(term, exact, qty)
+  local name = exact and ('"' .. term .. '"') or term
+  if qty and qty > 0 then return name .. ";;;;;;;;;;;;;" .. qty end
+  return name
+end
+
+local function exportText(only)
+  local out = {}
+  for i, l in ipairs(lists()) do
+    if not only or only == i then out[#out + 1] = table.concat({ l.name, unpack(l.items) }, "^") end
+  end
+  return table.concat(out, "\n")
+end
+
+local function importText(txt)
+  local made, n = 0, 0
+  txt = (txt or ""):gsub("\r", "")
+  if txt:find("^%s*%*%*") then
+    -- Auctionator's older format: **List name, then one item a line
+    txt = txt:gsub("\n%*%*", "\0**")
+    local out = {}
+    for block in (txt .. "\0"):gmatch("%*%*(.-)%z") do
+      local name, rest = block:match("^([^\n]*)\n?(.*)$")
+      local items = {}
+      for it in (rest .. "\n"):gmatch("([^\n]*)\n") do if it:match("%S") then items[#items + 1] = it end end
+      out[#out + 1] = (name or "") .. (#items > 0 and ("^" .. table.concat(items, "^")) or "")
+    end
+    txt = table.concat(out, "\n")
+  end
+  for line in (txt .. "\n"):gmatch("([^\n]*)\n") do
+    if line:match("%S") then
+      local parts = {}
+      for v in (line .. "^"):gmatch("([^%^]*)%^") do parts[#parts + 1] = v end
+      local name = (parts[1] or ""):gsub("^%s+", ""):gsub("%s+$", "")
+      if name ~= "" then
+        local items = {}
+        for i = 2, #parts do if parts[i]:match("%S") then items[#items + 1] = parts[i] end end
+        local found
+        for _, l in ipairs(lists()) do if l.name == name then found = l end end
+        if found then found.items = items else lists()[#lists() + 1] = { name = name, items = items } end
+        made, n = made + 1, n + #items
+      end
+    end
+  end
+  return made, n
+end
+
+-- run every search of a list, one after another, gathering the results
+local function runNext()
+  local run = buy.run
+  if not run then return end
+  if #run.queue == 0 then
+    buy.run = nil
+    buy.results, buy.searching = run.out, false
+    buy.full = true
+    say(string.format("searched %d items of %s: %d found.", run.total, run.name, #run.out))
+    ns.RefreshAuction()
+    return
+  end
+  if not ready() then C_Timer.After(0.3, runNext); return end
+  local it = table.remove(run.queue, 1)
+  run.cur = it
+  if it.qty then buy.qtyFor[it.term:lower()] = it.qty end
+  C_AuctionHouse.SendBrowseQuery({ searchString = it.term, filters = {},
+    sorts = { { sortOrder = Enum.AuctionHouseSortOrder.Price, reverseSort = false } } })
+  ns.RefreshAuction()
+end
+
+local function runList(l)
+  if not ahOpen then say("open the auction house first."); return end
+  if not l or #l.items == 0 then say("the list is empty."); return end
+  local q = {}
+  for _, s in ipairs(l.items) do q[#q + 1] = parseItem(s) end
+  buy.run = { queue = q, out = {}, seen = {}, total = #q, name = l.name }
+  buy.results, buy.offset, buy.sel, buy.listings, buy.searching = {}, 0, nil, {}, true
+  buy.term, buy.cat = nil, nil
+  runNext()
+end
+
+local function runCollect()
+  local run, it = buy.run, buy.run and buy.run.cur
+  if not it then return end
+  run.cur = nil
+  local term = it.term:lower()
+  for _, r in ipairs(C_AuctionHouse.GetBrowseResults() or {}) do
+    local name, quality, commodity = keyName(r.itemKey)
+    local k = r.itemKey.itemID .. ":" .. (r.itemKey.itemLevel or 0)
+    if not run.seen[k] and not (it.exact and name and name:lower() ~= term) then
+      local x = { key = r.itemKey, id = r.itemKey.itemID, price = r.minPrice, qty = r.totalQuantity,
+                  mine = r.containsOwnerItem, name = name, quality = quality, commodity = commodity }
+      if passes(x) then run.seen[k] = true; run.out[#run.out + 1] = x end
+    end
+  end
+  buy.results = run.out
+  C_Timer.After(0.2, runNext)
+end
+
+-- the Forever Crafting window's shopping list <-> a list here (both windows open)
+local function fromCrafting()
+  local cs = ns.craftShopping
+  if not (ns.CraftingShown and ns.CraftingShown()) or not cs then
+    say("open the Forever Crafting window (minimap button or /forgeledger) with the shopping list you want first.")
+    return
+  end
+  local items = {}
+  for _, x in ipairs(cs.list or {}) do
+    local need = math.ceil((x.qty or 0) - 1e-6)
+    local have = ns.Owned and ns.Owned(x.id) or 0
+    if need - have > 0 and x.src ~= "vendor" and x.src ~= "craft" then
+      local name = ns.ItemName(x.id)
+      items[#items + 1] = itemString(name, true, need - have)
+    end
+  end
+  local name = "Forever Crafting: " .. (cs.title or "shopping list")
+  local found
+  for i, l in ipairs(lists()) do if l.name == name then found = i end end
+  if found then lists()[found].items = items else lists()[#lists() + 1] = { name = name, items = items }; found = #lists() end
+  o().buyLeft, buy.list = "lists", found
+  say(string.format("made the list %s: %d items still to buy (vendor and craft-it-yourself reagents left out).", name, #items))
+  ns.RefreshAuction()
+end
+
+local function toCrafting(l)
+  if not l then return end
+  if not (ns.SetCraftingList and ns.CraftingShown and ns.CraftingShown()) then
+    say("open the Forever Crafting window (minimap button or /forgeledger) first.")
+    return
+  end
+  local items, missing = {}, {}
+  for _, s in ipairs(l.items) do
+    local it = parseItem(s)
+    local id = idOf(it.term)
+    if id then items[#items + 1] = { id = id, qty = it.qty or 1, unit = appInfo(id).value or 0, src = "ah" }
+    else missing[#missing + 1] = it.term end
+  end
+  ns.SetCraftingList(l.name, items)
+  say(string.format("sent %s to the Forever Crafting window's shopping list (%d items%s).", l.name, #items,
+    #missing > 0 and (", unknown names left out: " .. table.concat(missing, ", ")) or ""))
+end
+
+StaticPopupDialogs["FORGELEDGER_NEW_LIST"] = {
+  text = "Name of the new shopping list:", button1 = ACCEPT or "Accept", button2 = CANCEL or "Cancel",
+  hasEditBox = 1, maxLetters = 60,
+  OnAccept = function(self)
+    local eb = self.editBox or self.EditBox
+    local name = eb and eb:GetText() or ""
+    name = name:gsub("^%s+", ""):gsub("%s+$", ""):gsub("%^", "")
+    if name == "" then return end
+    for i, l in ipairs(lists()) do if l.name == name then buy.list = i; ns.RefreshAuction(); return end end
+    lists()[#lists() + 1] = { name = name, items = {} }
+    buy.list = #lists()
+    ns.RefreshAuction()
+  end,
+  EditBoxOnEnterPressed = function(self)
+    local parent = self:GetParent()
+    StaticPopupDialogs["FORGELEDGER_NEW_LIST"].OnAccept(parent)
+    parent:Hide()
+  end,
+  timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
+}
+
+StaticPopupDialogs["FORGELEDGER_DELETE_LIST"] = {
+  text = "Delete the shopping list %s?", button1 = YES or "Yes", button2 = NO or "No",
+  OnAccept = function(_, data)
+    for i, l in ipairs(lists()) do if l == data then table.remove(lists(), i) end end
+    buy.list = nil
+    ns.RefreshAuction()
+  end,
+  timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
+}
+
+-- the Import / Export box
+local function ioBox(mode, txt)
+  local io = buy.io
+  if not io then
+    io = CreateFrame("Frame", nil, buy.f, "BackdropTemplate")
+    io:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+    io:SetBackdropColor(hex(C.bg)); io:SetBackdropBorderColor(hex(C.gold))
+    io:SetPoint("CENTER", 0, -20); io:SetSize(560, 330)
+    io:SetFrameLevel(buy.f:GetFrameLevel() + 40)
+    io:EnableMouse(true)
+    io.sec = U.section(io, "")
+    io.sec:SetPoint("TOPLEFT", 12, -10); io.sec:SetPoint("RIGHT", -12, 0)
+    local bg = panel(io)
+    bg:SetPoint("TOPLEFT", 12, -38); bg:SetPoint("BOTTOMRIGHT", -12, 46)
+    local sf = CreateFrame("ScrollFrame", nil, bg, "UIPanelScrollFrameTemplate")
+    sf:SetPoint("TOPLEFT", 6, -6); sf:SetPoint("BOTTOMRIGHT", -26, 6)
+    local eb = CreateFrame("EditBox", nil, sf)
+    eb:SetMultiLine(true); eb:SetAutoFocus(false); eb:SetFontObject("GameFontHighlightSmall")
+    eb:SetWidth(500)
+    eb:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+    sf:SetScrollChild(eb)
+    bg:EnableMouse(true)
+    bg:SetScript("OnMouseDown", function() eb:SetFocus() end)
+    io.eb = eb
+    io.go = actionButton(io, "Import", 110, 26, function()
+      local made, n = importText(eb:GetText())
+      say(made > 0 and string.format("imported %d list%s, %d items.", made, made == 1 and "" or "s", n) or
+        "nothing to import: paste lines like  List name^item^item")
+      if made > 0 then io:Hide(); o().buyLeft = "lists"; buy.list = nil; ns.RefreshAuction() end
+    end, true)
+    io.go:SetPoint("BOTTOMRIGHT", -12, 12)
+    local close = actionButton(io, "Close", 90, 26, function() io:Hide() end)
+    close:SetPoint("RIGHT", io.go, "LEFT", -8, 0)
+    io.note = label(io, "", C.muted); io.note:SetPoint("BOTTOMLEFT", 12, 18); io.note:SetPoint("RIGHT", close, "LEFT", -10, 0)
+    buy.io = io
+  end
+  io.sec.title:SetText(mode == "import" and "Import shopping lists" or "Export shopping lists")
+  io.go:SetShown(mode == "import")
+  io.note:SetText(mode == "import" and "Paste Auctionator's or ForgeLedger's lists (List name^item^item, a line each)."
+    or "Ctrl+C copies it (it's selected). Auctionator's Import takes it as it is.")
+  io.eb:SetText(txt or "")
+  io:Show()
+  io.eb:SetFocus()
+  if mode == "export" then io.eb:HighlightText() end
+end
+
 local function buildBuy(p)
   local f = CreateFrame("Frame", nil, p)
   f:SetAllPoints()
@@ -1426,11 +1679,12 @@ local function buildBuy(p)
   left:EnableMouseWheel(true)
   left:SetScript("OnMouseWheel", function(_, d) buy.catOffset = buy.catOffset - d * 3; ns.RefreshAuction() end)
   buy.leftTabs = {}
-  for k, t in ipairs({ { "cats", "Categories" }, { "recent", "Recent" } }) do
-    local b = flatButton(left, t[2], BUY_LEFT_W / 2 - 1, 24, function()
+  local tw = math.floor((BUY_LEFT_W - 2) / 3)
+  for k, t in ipairs({ { "cats", "Categories" }, { "recent", "Recent" }, { "lists", "Lists" } }) do
+    local b = flatButton(left, t[2], tw, 24, function()
       o().buyLeft = t[1]; buy.catOffset = 0; ns.RefreshAuction()
     end)
-    b:SetPoint("TOPLEFT", 1 + (k - 1) * (BUY_LEFT_W / 2 - 1), -1)
+    b:SetPoint("TOPLEFT", 1 + (k - 1) * tw, -1)
     b.key = t[1]
     buy.leftTabs[k] = b
   end
@@ -1464,10 +1718,65 @@ local function buildBuy(p)
         end
         buy.box:SetText(self.recent); buy.prev = self.recent
         doSearch(self.recent)
+      elseif self.listIdx then
+        buy.list = self.listIdx; buy.catOffset = 0; ns.RefreshAuction()
+      elseif self.back then
+        buy.list = nil; buy.catOffset = 0; ns.RefreshAuction()
+      elseif self.item then
+        local l = curList()
+        if button == "RightButton" and l then
+          table.remove(l.items, self.itemIdx)
+          ns.RefreshAuction()
+          return
+        end
+        local it = parseItem(self.item)
+        if it.qty then buy.qtyFor[it.term:lower()] = it.qty end
+        buy.box:SetText(it.exact and ('"' .. it.term .. '"') or it.term); buy.prev = buy.box:GetText()
+        doSearch()
       end
     end)
     buy.cats[k] = r
   end
+  -- the Lists tab's buttons
+  buy.listBtns = {}
+  local function lb(label, col, row, fn, tip, accent)
+    local w = math.floor((BUY_LEFT_W - 8) / 2)
+    local b = actionButton(left, label, w, 22, fn, accent)
+    b:SetPoint("BOTTOMLEFT", 3 + (col - 1) * (w + 2), 3 + (row - 1) * 24)
+    b:SetScript("OnEnter", function(self)
+      self:SetBackdropColor(hex(C.hover))
+      GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:SetText(label)
+      GameTooltip:AddLine(tip, 1, 1, 1, true); GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function(self) self:SetBackdropColor(hex(accent and C.sel or C.panel2)); GameTooltip:Hide() end)
+    buy.listBtns[#buy.listBtns + 1] = b
+    return b
+  end
+  buy.lbSearch = lb("Search all", 1, 4, function() runList(curList()) end, "Search every item of the open list, one after another.", true)
+  buy.lbAdd = lb("Add search", 2, 4, function()
+    local l = curList()
+    if not l then say("open a list first."); return end
+    local t = buy.box:GetText():gsub("^%s+", ""):gsub("%s+$", "")
+    local exact = o().exact or t:match('^".*"$') ~= nil
+    t = t:gsub('^"(.*)"$', "%1")
+    if t == "" and buy.sel then t, exact = buy.sel.name or "", true end
+    if t == "" then say("type a search (or pick a result) first."); return end
+    local q = tonumber(buy.qty:GetText() or "")
+    l.items[#l.items + 1] = itemString(t, exact, buy.sel and buy.sel.commodity and q or bo().qty)
+    ns.RefreshAuction()
+  end, "Adds the search box's text (or the chosen result, exactly) to the open list. Right-click an item to remove it.")
+  lb("New list", 1, 3, function() StaticPopup_Show("FORGELEDGER_NEW_LIST") end, "Makes an empty list.")
+  buy.lbDel = lb("Delete", 2, 3, function()
+    local l = curList()
+    if l then local d = StaticPopup_Show("FORGELEDGER_DELETE_LIST", l.name); if d then d.data = l end end
+  end, "Deletes the open list (it asks first).")
+  lb("Import", 1, 2, function() ioBox("import", "") end, "Paste lists from Auctionator (its Export) or from here.")
+  lb("Export", 2, 2, function() ioBox("export", exportText(buy.list)) end,
+    "The open list, or every list when none is open, as text Auctionator can import.")
+  buy.lbFrom = lb("From crafting", 1, 1, fromCrafting,
+    "Makes a list of what the Forever Crafting window's shopping list still needs from the auction house (open it first).")
+  buy.lbTo = lb("To crafting", 2, 1, function() toCrafting(curList()) end,
+    "Shows the open list in the Forever Crafting window's shopping list, with its have / need marks (open it first).")
 
   -- right: results, then the chosen item's listings
   local x = PAD + BUY_LEFT_W + PAD
@@ -1683,15 +1992,35 @@ local function refreshBuy()
     paint(b.label, on and C.gold or C.text)
   end
   local rows = {}
+  local inLists = mode == "lists"
   if mode == "cats" then
     for _, c in ipairs(catRows()) do rows[#rows + 1] = { cat = c } end
-  else
+  elseif mode == "recent" then
     for _, s in ipairs(searches()) do rows[#rows + 1] = { recent = s } end
+  else
+    local l = curList()
+    if l then
+      rows[1] = { back = true, text = "< " .. l.name }
+      for i, s in ipairs(l.items) do rows[#rows + 1] = { item = s, itemIdx = i, text = parseItem(s).label } end
+    else
+      for i, l2 in ipairs(lists()) do rows[#rows + 1] = { listIdx = i, text = l2.name .. "  |cff5c5c63" .. #l2.items .. "|r" } end
+    end
   end
-  buy.catOffset = math.max(0, math.min(buy.catOffset, #rows - CAT_ROWS))
+  for _, b in ipairs(buy.listBtns) do b:SetShown(inLists) end
+  if inLists then
+    local l = curList()
+    local cs = ns.CraftingShown and ns.CraftingShown()
+    buy.lbSearch:SetUsable(l ~= nil and #l.items > 0 and ahOpen and not buy.run)
+    buy.lbAdd:SetUsable(l ~= nil); buy.lbDel:SetUsable(l ~= nil)
+    -- dimmed, not off, while the crafting window is closed (they say what to open when clicked)
+    buy.lbFrom:SetAlpha(cs and 1 or 0.45); buy.lbTo:SetAlpha(cs and l ~= nil and 1 or 0.45)
+  end
+  local shown = inLists and CAT_ROWS - 5 or CAT_ROWS
+  buy.catOffset = math.max(0, math.min(buy.catOffset, #rows - shown))
   for k, r in ipairs(buy.cats) do
-    local x = rows[buy.catOffset + k]
+    local x = k <= shown and rows[buy.catOffset + k] or nil
     r.cat, r.recent = x and x.cat, x and x.recent
+    r.listIdx, r.back, r.item, r.itemIdx = x and x.listIdx, x and x.back, x and x.item, x and x.itemIdx
     if x and x.cat then
       local c = x.cat
       r.t:ClearAllPoints(); r.t:SetPoint("LEFT", 8 + c.depth * 12, 0); r.t:SetPoint("RIGHT", -20, 0)
@@ -1701,9 +2030,9 @@ local function refreshBuy()
       r.sel:SetShown(buy.cat == c.c)
       r:Show()
     elseif x then
-      r.t:ClearAllPoints(); r.t:SetPoint("LEFT", 8, 0); r.t:SetPoint("RIGHT", -20, 0)
-      r.t:SetText(x.recent); paint(r.t, C.text)
-      r.arrow:SetText(""); r.sel:Hide()
+      r.t:ClearAllPoints(); r.t:SetPoint("LEFT", x.item and 16 or 8, 0); r.t:SetPoint("RIGHT", -20, 0)
+      r.t:SetText(x.recent or x.text or ""); paint(r.t, x.back and C.gold or C.text)
+      r.arrow:SetText(x.listIdx and ">" or ""); r.sel:Hide()
       r:Show()
     else
       r:Hide()
@@ -1724,8 +2053,12 @@ local function refreshBuy()
   paint(buy.exact.label, o().exact and C.gold or C.text)
   buy.exact:SetBackdropBorderColor(hex(o().exact and C.gold or C.border))
   buy.exact.on = o().exact
-  buy.catNote:SetText(buy.cat and ("in " .. (buy.catName or "category") .. "  (click it again for all)") or
-    (mode == "recent" and "right-click a recent search to remove it" or ""))
+  buy.catNote:SetText(buy.run and string.format("Searching %s: %d of %d...", buy.run.name,
+      buy.run.total - #buy.run.queue, buy.run.total) or
+    buy.cat and ("in " .. (buy.catName or "category") .. "  (click it again for all)") or
+    (mode == "recent" and "right-click a recent search to remove it" or
+    (mode == "lists" and (curList() and "click an item to search it, right-click to remove it" or
+      (#lists() == 0 and "no lists yet: New list, or Import Auctionator's" or "click a list to open it")) or "")))
 
   -- results
   local res = buy.results
@@ -2054,7 +2387,7 @@ ev:SetScript("OnEvent", function(_, event, arg, arg2)
   elseif event == "AUCTION_HOUSE_CLOSED" then
     ahOpen = false
     can.queue, can.current, sell.searchFor = nil, nil, nil
-    buy.starting, buy.searching = nil, false
+    buy.starting, buy.searching, buy.run = nil, false, nil
     if A then A:Hide() end
     return
   end
@@ -2063,7 +2396,8 @@ ev:SetScript("OnEvent", function(_, event, arg, arg2)
       or event == "ITEM_SEARCH_RESULTS_UPDATED" and not buy.sel.commodity and type(arg) == "table" and arg.itemID == buy.sel.id) then
     buy.listings, buy.lSearched = readBuyListings(buy.sel), true
   elseif event == "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED" or event == "AUCTION_HOUSE_BROWSE_RESULTS_ADDED" then
-    if buy.term or buy.cat then readBrowse() end
+    if buy.run then runCollect()
+    elseif buy.term or buy.cat then readBrowse() end
   elseif event == "ITEM_KEY_ITEM_INFO_RECEIVED" then
     -- names arrive late for items the client hadn't seen
   elseif event == "COMMODITY_PRICE_UPDATED" then
