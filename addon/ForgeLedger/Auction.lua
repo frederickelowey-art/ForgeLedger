@@ -1361,6 +1361,21 @@ local function doSearch(term)
   if bo().minLvl then q.minLevel = bo().minLvl end
   if bo().maxLvl then q.maxLevel = bo().maxLvl end
   C_AuctionHouse.SendBrowseQuery(q)
+  -- no answer in 5 s (a dropped or throttled request): ask again once, then stop waiting (1.47.2)
+  buy.qid = (buy.qid or 0) + 1
+  local qid = buy.qid
+  local function check(tries)
+    if not (ahOpen and buy.searching and buy.qid == qid and not buy.run) then return end
+    if tries >= 2 then
+      buy.searching = false
+      say("the auction house didn't answer that search; try it again.")
+      ns.RefreshAuction()
+      return
+    end
+    if ready() then C_AuctionHouse.SendBrowseQuery(q) end
+    C_Timer.After(5, function() check(tries + 1) end)
+  end
+  C_Timer.After(5, function() check(1) end)
   buy.box:ClearFocus()
   if buy.drop then buy.drop:Hide() end
   ns.RefreshAuction()
@@ -1384,7 +1399,8 @@ local function readBrowse()
   buy.full = C_AuctionHouse.HasFullBrowseResults and C_AuctionHouse.HasFullBrowseResults()
 end
 
-local function pickResult(r)
+local function pickResult(r, tries)
+  if not tries then r.tries = 0 end
   buy.sel, buy.listings, buy.lOffset, buy.lSearched = r, {}, 0, false
   local _, _, commodity = keyName(r.key)
   if commodity == nil then
@@ -1400,6 +1416,20 @@ local function pickResult(r)
   else
     buy.pending = true
   end
+  -- the listings' answer can be dropped, and the throttle's "ready" event missed: ask again after 5 s, twice at
+  -- most, then say so instead of "Searching..." for good (1.47.2, owner: stuck in ForgeLedger's window only)
+  C_Timer.After(5, function()
+    if not (ahOpen and buy.sel == r and not buy.lSearched) then return end
+    r.tries = (r.tries or 0) + 1
+    if r.tries > 2 then
+      buy.pending, buy.lSearched = false, true
+      say("the auction house didn't answer for " .. (r.name or "that item") .. "; click it again to retry.")
+      ns.RefreshAuction()
+      return
+    end
+    buy.pending = false
+    pickResult(r, true)
+  end)
   ns.RefreshAuction()
 end
 
@@ -2534,7 +2564,7 @@ ev:SetScript("OnEvent", function(_, event, arg, arg2)
     return
   elseif event == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" then
     if sell.pending and sell.searchFor then search(sell.searchFor) end
-    if buy.pending and buy.sel then buy.pending = false; pickResult(buy.sel) end
+    if buy.pending and buy.sel then buy.pending = false; pickResult(buy.sel, true) end
   elseif event == "AUCTION_HOUSE_AUCTION_CREATED" then
     sell.dirty = true
     local e, nextKey = sell.sel, sell.nextKey

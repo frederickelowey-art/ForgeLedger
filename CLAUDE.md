@@ -277,7 +277,9 @@ that context.
   some items): Auction.lua's Buy page took a result's listings only from the event matching its commodity guess
   (stack size when the key isn't cached), so a wrong guess left "Searching..." up; it now takes either event and
   sets the kind from it. `/forgeledger ahtrace` prints every C_AuctionHouse query (hooksecurefunc, with the calling
-  files) and the answer / throttle events, to find hangs in Blizzard's own Buy tab. Ledger.lua also
+  files) and the answer / throttle events, to find hangs in Blizzard's own Buy tab. 1.47.2 (owner: stuck in ForgeLedger's window, Blizzard's fine): a Buy
+  search or a result's listings with no answer in 5 s is asked again (twice at most for listings, once for a search),
+  then the window stops waiting and says so in chat. Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies
