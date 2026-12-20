@@ -328,7 +328,12 @@ that context.
   3-day median) low; past the scan's ladder (the cheapest half of the units) the price is taken as the last level
   (the first try assumed the usual low there and showed Flask of Supreme Power at 4,000g profit in a 35g -> 16g
   crash). Depth = the most profitable one. Real data: 30 Horde same-house trades, 11 with 1g+. "Same house" chip
-  (app and in game); flip tags and open flips take hh / nn. Ledger.lua also
+  (app and in game); flip tags and open flips take hh / nn. 1.52.0 (owner's ask): the auction window's Sell page
+  shows a flip's profit / loss: ns.OpenFlipLots(id) (Ledger.lua) = auction buys of the last 30 days left after
+  FIFO pairing with auction sales, as flips.py; posting the item is itself the flip signal, so every such lot
+  counts there. Tile 4 becomes "Flip profit / loss" (price x units covered x (1 - cut) - their cost, oldest lots
+  first; "(n of qty)" when fewer were bought), hover lists the lots; the header line says "flip: N bought at X".
+  App-side untags (flips_untagged) aren't known in game. Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies

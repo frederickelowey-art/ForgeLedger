@@ -129,6 +129,42 @@ function ns.RecordBuy(id, qty, unit, source)
   end
 end
 
+-- Your auction purchases of an item not sold yet (1.52.0, owner's ask: the Sell page shows a flip's profit or loss):
+-- auction sales are paired with earlier auction purchases oldest first, as the app's Flips tab does (purchases
+-- within 30 days of the sale); what's left from the last 30 days, oldest first: { {qty, unit, t, house}, ... }.
+function ns.OpenFlipLots(id)
+  local h = ns.History(id)
+  if not h then return {} end
+  local now, window = time(), 30 * 86400
+  local lots = {}
+  for _, b in ipairs(h.buys) do
+    if tostring(b.src or ""):find("^Auction") then
+      lots[#lots + 1] = { qty = b.qty, left = b.qty, unit = b.unit, t = b.t,
+                          house = (b.src:match("^Auction@(.+)$")) or nil }
+    end
+  end
+  for _, s in ipairs(h.sales) do
+    if tostring(s.src or ""):find("^Auction") then
+      local need = s.qty
+      for _, l in ipairs(lots) do
+        if need <= 0 then break end
+        if l.left > 0 and l.t <= s.t and s.t - l.t <= window then
+          local take = math.min(l.left, need)
+          l.left = l.left - take
+          need = need - take
+        end
+      end
+    end
+  end
+  local out = {}
+  for _, l in ipairs(lots) do
+    if l.left > 0 and now - l.t <= window then
+      out[#out + 1] = { qty = l.left, unit = l.unit, t = l.t, house = l.house }
+    end
+  end
+  return out
+end
+
 -- every post, from any window (Blizzard's, Auctionator's, ours)
 if hooksecurefunc and C_AuctionHouse then
   local function posted(loc)

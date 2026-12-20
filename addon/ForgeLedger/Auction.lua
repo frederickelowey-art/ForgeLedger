@@ -692,6 +692,27 @@ local function buildSell(p)
     sell.tiles[k] = t
   end
   sell.tiles[4].k:SetText("vs ForgeLedger's price")
+  -- on a flip, the fourth tile shows its profit or loss; hovering lists the purchases (1.52.0)
+  sell.tiles[4]:EnableMouse(true)
+  sell.tiles[4]:SetScript("OnEnter", function(self)
+    local f = sell.flip
+    if not f then return end
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+    GameTooltip:SetText("Flip: your auction purchases not sold yet")
+    for _, l in ipairs(f.lots) do
+      GameTooltip:AddDoubleLine(string.format("%d bought %s%s", l.qty, date("%d %b %H:%M", l.t),
+        l.house and (" on " .. l.house) or ""), money(l.unit) .. " each", 1, 1, 1, 1, 1, 1)
+    end
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddDoubleLine("Posting " .. f.qty .. ", " .. f.n .. " of them bought", "cost " .. money(f.cost), 0.8, 0.8, 0.8, 0.8, 0.8, 0.8)
+    GameTooltip:AddDoubleLine("At this price, after the cut", money(math.floor(f.net)), 0.8, 0.8, 0.8, 0.8, 0.8, 0.8)
+    if f.n < f.qty then
+      GameTooltip:AddLine(string.format("The other %d weren't bought on the auction house (or before the last 30 days), so they aren't counted.", f.qty - f.n), 0.6, 0.6, 0.6, true)
+    end
+    GameTooltip:AddLine("Purchases are matched oldest first; sales already made used up the oldest. Deposits come back when it sells.", 0.6, 0.6, 0.6, true)
+    GameTooltip:Show()
+  end)
+  sell.tiles[4]:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
   y = y - 50
   sell.warn = label(right, "", C.goldSoft)
@@ -872,6 +893,14 @@ local function refreshSell()
   if a.sold then bits[#bits + 1] = (a.sold < 10 and string.format("%.1f", a.sold) or string.format("%d", a.sold)) .. " sold a day" end
   if not e.commodity then bits[#bits + 1] = "each its own auction" end
   if locked then bits[#bits + 1] = "|cffe8b64clocked from sale|r" end
+  do
+    local fl = ns.OpenFlipLots and ns.OpenFlipLots(e.id) or {}
+    if #fl > 0 then
+      local n, c = 0, 0
+      for _, l in ipairs(fl) do n, c = n + l.qty, c + l.qty * l.unit end
+      bits[#bits + 1] = string.format("|cff7fd67fflip: %d bought at %s|r", n, money(math.floor(c / n + 0.5)))
+    end
+  end
   sell.sub:SetText(table.concat(bits, "   "))
   sell.lockBtn.label:SetText(locked and "Unlock" or "Lock")
   sell.favBtn.label:SetText(isFav(e.id) and "Unfavourite" or "Favourite")
@@ -887,10 +916,31 @@ local function refreshSell()
   local cut = ns.AuctionCut and ns.AuctionCut() or 0.05
   sell.tiles[3].k:SetText(string.format("After the %d%% cut", cut * 100 + 0.5))
   setTile(3, p and qty > 0 and money(math.floor(p * qty * (1 - cut))) or "-", C.goldSoft)
-  if p and e.value then
+  -- a flip (owner's ask, 1.52.0): auction purchases of this item not sold yet -> profit or loss at this price
+  local lots = ns.OpenFlipLots and ns.OpenFlipLots(e.id) or {}
+  sell.flip = nil
+  if #lots > 0 and p and qty > 0 then
+    local n, cost, need = 0, 0, qty
+    for _, l in ipairs(lots) do
+      if need <= 0 then break end
+      local take = math.min(l.qty, need)
+      n, cost, need = n + take, cost + take * l.unit, need - take
+    end
+    local net = p * n * (1 - cut)
+    sell.flip = { lots = lots, n = n, qty = qty, cost = cost, net = net, gain = net - cost }
+  end
+  if sell.flip then
+    local f = sell.flip
+    sell.tiles[4].k:SetText(f.n < qty and string.format("Flip profit (%d of %d)", f.n, qty) or "Flip profit / loss")
+    local g = math.floor(f.gain + 0.5)
+    setTile(4, (g >= 0 and "+" or "-") .. money(math.abs(g)) .. string.format("  %+.0f%%", f.cost > 0 and g / f.cost * 100 or 0),
+      g >= 0 and C.good or C.bad)
+  elseif p and e.value then
+    sell.tiles[4].k:SetText("vs ForgeLedger's price")
     local d = (p - e.value) / e.value
     setTile(4, string.format("%+.0f%%", d * 100), d >= -0.05 and C.good or (d >= -0.25 and C.goldSoft or C.bad))
   else
+    sell.tiles[4].k:SetText("vs ForgeLedger's price")
     setTile(4, "-", C.dim)
   end
 
