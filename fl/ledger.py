@@ -161,7 +161,7 @@ def summary(data: dict, days: int | None = 30, now: float | None = None) -> dict
         e = item(s["id"])
         e["sold"] += s["qty"]
         e["revenue"] += s["qty"] * s["unit"]
-        e["auction" if s["src"] == "Auction" else "vendor"] += s["qty"] * s["unit"]
+        e["auction" if s["src"].startswith("Auction") else "vendor"] += s["qty"] * s["unit"]
         e["last_sold"] = max(e["last_sold"], s["t"])
     for b in buys:
         e = item(b["id"])

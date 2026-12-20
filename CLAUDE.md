@@ -268,7 +268,12 @@ that context.
   "id:route(hn/nh):units:buy avg:buy top:sell:net:profit:sold a day:measured:vs low"), filtered there with the
   app's chips (route, Sales measured, Steady price, 1g+); clicking a row searches the open auction house (the
   auction window's Buy page via ns.AuctionBuySearch, else Blizzard's search bar); the left panel says "buy here" or
-  "post here" by ns.AtNeutral(). The export key includes the neutral file's mtime. Ledger.lua also
+  "post here" by ns.AtNeutral(). The export key includes the neutral file's mtime. 1.47.0 (owner's ask): the
+  Flips tab (fl/flips.py): auction sales paired FIFO with earlier auction purchases of the same item (any
+  character, bought <= 30 days before); gain = sale x (1 - that house's cut) - cost; deposits lost on expired
+  listings aren't counted. Ledger.lua (addon 1.30.0) tags auction rows with the house: buys "Auction@" + Neutral
+  (ns.AtNeutral) or the faction; sales by the invoice's consignment (cut / bid >= 0.1 = Neutral, from 1s up), else
+  the sender's name. Older "Auction" rows count as your own house, shown with "?". Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies

@@ -3,7 +3,8 @@
 -- the app never deletes it, unlike the scans in ForgeLedgerDB).
 --   chars[key]  = { name, faction, t, bags = { [id] = n }, bank = {...}, mail = {...}, ah = {...},
 --                   worth = { bags, bagsT, bank, bankT } }  (copper: Farm.lua's ns.ItemValue, 1.43.0)
---   buys, sales = { "id:qty:unit copper:time:source:character", ... }  (source Auction / Vendor / ...)
+--   buys, sales = { "id:qty:unit copper:time:source:character", ... }  (source Auction / Vendor / ...;
+--                 since 1.47.0 auction rows say the house: "Auction@Horde", "Auction@Neutral" (flips))
 --   seen        = { [mail invoice key] = time }  (auction sales already taken from the mailbox)
 --   tsm         = time TSM's history was copied in (once); tsmGold = TSM's gold log, income and expenses
 --   names[id]   = item name, for the app's Ledger tab (items it has no other name for)
@@ -93,7 +94,13 @@ local function add(list, id, qty, unit, when, source, who)
   version = version + 1
 end
 
+-- the auction house you're at: "Neutral" at Booty Bay / Gadgetzan / Everlook, else your faction's (1.47.0, flips)
+local function houseTag()
+  return "Auction@" .. ((ns.AtNeutral and ns.AtNeutral()) and "Neutral" or (UnitFactionGroup("player") or "Horde"))
+end
+
 function ns.RecordBuy(id, qty, unit, source)
+  if source == "Auction" then source = houseTag() end
   if unit then add(acct().buys, id, qty, unit, time(), source) end
 end
 
@@ -204,7 +211,7 @@ end
 -- the inbox is read, and for each one just before Open all takes it.
 function ns.TakeInvoice(i)
   local a, now = acct(), time()
-  local ok, kind, itemName, _, bid, _, _, _, _, _, _, n = pcall(GetInboxInvoiceInfo, i)
+  local ok, kind, itemName, _, bid, _, _, cut, _, _, _, n = pcall(GetInboxInvoiceInfo, i)
   if not (ok and kind == "seller" and itemName and bid and bid > 0) then return end
   local daysLeft = select(7, GetInboxHeaderInfo(i)) or 30
   local sent = now - math.floor((30 - daysLeft) * 86400)
@@ -215,7 +222,17 @@ function ns.TakeInvoice(i)
   if not id and GetItemInfoInstant then id = GetItemInfoInstant(itemName) end
   if id then
     a.seen[key .. hour] = now
-    ns.RecordSale(id, n or 1, bid / math.max(1, n or 1), "Auction", sent)
+    -- which house sold it: its cut (5% faction, 15% neutral, rounded down; told apart from 1s up), else the
+    -- sender's name (1.47.0, flips)
+    local house
+    if cut and bid >= 100 then
+      house = (cut / bid >= 0.1) and "Neutral" or (UnitFactionGroup("player") or "Horde")
+    else
+      local sender = select(3, GetInboxHeaderInfo(i))
+      if type(sender) == "string" and (sender:find("Blackwater") or sender:find("Neutral")) then house = "Neutral"
+      elseif type(sender) == "string" and sender ~= "" then house = UnitFactionGroup("player") or "Horde" end
+    end
+    ns.RecordSale(id, n or 1, bid / math.max(1, n or 1), house and ("Auction@" .. house) or "Auction", sent)
   end
 end
 

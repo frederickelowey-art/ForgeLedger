@@ -1131,6 +1131,26 @@ class GrindTests(unittest.TestCase):
         self.assertEqual(len(grind.spots([self.session(), self.session(t0=9000, t1=12600)])), 1)
 
 
+class FlipsTests(unittest.TestCase):
+    def test_pairs_oldest_purchase_first(self):
+        from fl import flips
+        day = 86400
+        data = {"buys": [f"5:10:100:{1 * day}:Auction@Horde:A", f"5:10:200:{2 * day}:Auction@Neutral:A",
+                         f"5:3:50:{3 * day}:Vendor:A", f"6:1:100:{1 * day}:Auction:A"],
+                "sales": [f"5:15:300:{4 * day}:Auction@Neutral:B", f"6:1:500:{2 * day}:Auction:B",
+                          f"7:4:100:{4 * day}:Auction@Horde:B", f"5:5:400:{100 * day}:Auction@Horde:B"]}
+        got = flips.flips(data, "Horde")
+        five = next(f for f in got if f["id"] == 5)
+        self.assertEqual((five["qty"], five["cost"], five["buy_house"], five["sell_house"]), (15, 10 * 100 + 5 * 200,
+                                                                                            "Both", "Neutral"))
+        self.assertAlmostEqual(five["gain"], 15 * 300 * 0.85 - 2000)
+        six = next(f for f in got if f["id"] == 6)
+        self.assertEqual((six["buy_house"], six["known"]), ("Horde", False))    # old records: your house, unknown
+        self.assertAlmostEqual(six["gain"], 500 * 0.95 - 100)
+        self.assertEqual(len(got), 2)       # item 7 never bought; the late sale of 5 is past the 30-day window
+        self.assertEqual(flips.totals(got)["by_route"]["Both → Neutral"]["n"], 1)
+
+
 class ArbitrageTests(unittest.TestCase):
     def test_opportunity(self):
         from fl import arbitrage

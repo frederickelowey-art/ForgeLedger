@@ -22,6 +22,7 @@ import sys
 from fl import addon as addon_mod
 from fl import craftlog, engine, gathering, leveling, shortcut, store, ui, updater, whatstraining
 from fl import arbitrage
+from fl import flips as flips_mod
 from fl import grind as grind_mod
 from fl import ledger as ledger_mod
 from fl import umbral as umbral_mod
@@ -121,7 +122,8 @@ class App(tk.Tk):
         self.sort = {"crafts": ("profit", True), "recipes": ("req", False), "plan": ("gold", True),
                      "gathering": ("need", False), "ledger": ("revenue", True),
                      "market": ("sold", True), "grind": ("gph_now", True),
-                     "grind_items": ("now", True), "arb": ("profit", True)}
+                     "grind_items": ("now", True), "arb": ("profit", True),
+                     "flips": ("t", True)}
         self.selected = None
         self.remote_version = None
         self.current_was, self.level = None, None
@@ -149,6 +151,7 @@ class App(tk.Tk):
         self.pages["gathering"] = self._build_gathering(self.center)
         self.pages["market"] = self._build_market(self.center)
         self.pages["arbitrage"] = self._build_arbitrage(self.center)
+        self.pages["flips"] = self._build_flips(self.center)
         self.pages["grind"] = self._build_grind(self.center)
         self.pages["ledger"] = self._build_ledger(self.center)
         self.pages["recipes"] = self._build_recipes(self.center)
@@ -162,6 +165,7 @@ class App(tk.Tk):
                                       lambda: self.show("gathering")),
             "market": ui.NavButton(self.nav, "⌕", "Market", self.f, lambda: self.show("market")),
             "arbitrage": ui.NavButton(self.nav, "⇄", "Arbitrage", self.f, lambda: self.show("arbitrage")),
+            "flips": ui.NavButton(self.nav, "⇅", "Flips", self.f, lambda: self.show("flips")),
             "grind": ui.NavButton(self.nav, "⚔", "Grind spots", self.f, lambda: self.show("grind")),
             "ledger": ui.NavButton(self.nav, "⚖", "Ledger", self.f, lambda: self.show("ledger")),
             "recipes": ui.NavButton(self.nav, "☰", "Recipes", self.f, lambda: self.show("recipes")),
@@ -339,6 +343,7 @@ class App(tk.Tk):
         def done(got):
             if got.get("ledger"):
                 self.fill_ledger()
+                self.fill_flips()
             if got.get("sessions"):
                 self.fill_grind()
                 self.progress.configure(text=f"Farming session{'s' if got['sessions'] > 1 else ''} filed under "
@@ -518,7 +523,10 @@ class App(tk.Tk):
         elif name == "arbitrage":
             self.fill_arbitrage()
             self._arb_detail(self.abt.sel)
-        elif self.current_was in ("leveling", "gathering", "ledger", "market", "grind", "arbitrage"):
+        elif name == "flips":
+            self.fill_flips()
+            self._flip_detail(self.fpt.sel)
+        elif self.current_was in ("leveling", "gathering", "ledger", "market", "grind", "arbitrage", "flips"):
             self.show_detail(self.selected)
         self.current_was = name
 
@@ -2517,6 +2525,189 @@ class App(tk.Tk):
                         anchor="w")
         link.pack(fill="x", padx=16, pady=(12, 14))
         link.bind("<Button-1>", lambda e: webbrowser.open(f"https://www.wowhead.com/forever/item={o['id']}"))
+
+    # ================================================================== flips page
+    def _build_flips(self, parent):
+        """Owner's ask (1.47.0): auction house flips, bought and later sold, with the house of each side and the
+        gain or loss (fl/flips.py)."""
+        page = tk.Frame(parent, bg=PANEL)
+        head = tk.Frame(page, bg=PANEL)
+        head.pack(fill="x", padx=16, pady=(14, 4))
+        tk.Label(head, text="Flips", bg=PANEL, fg=TITLE, font=self.f.title, anchor="w").pack(fill="x")
+        self.fp_note = tk.Label(head, text="", bg=PANEL, fg=DIM, font=self.f.small, anchor="w",
+                                justify="left", wraplength=900)
+        self.fp_note.pack(fill="x", pady=(2, 0))
+        head.bind("<Configure>", lambda e: self.fp_note.configure(wraplength=max(300, e.width - 10)))
+        chips = ui.Flow(page)
+        chips.pack(fill="x", padx=12, pady=(8, 0))
+        self.fp_period = {}
+        saved = self.settings.get("flips_days", 30)
+
+        def pick(days):
+            def go():
+                self.settings["flips_days"] = days
+                for d, v in self.fp_period.items():
+                    v.set(d == days)
+                store.save_settings(self.settings)
+                self.fill_flips()
+            return go
+        for label, days in self.LEDGER_PERIODS:
+            self.fp_period[days] = tk.BooleanVar(value=days == saved)
+            chips.add(ui.Chip(chips, label, GOLD, self.fp_period[days], self.f, pick(days)))
+        self.fp_route = self.settings.get("flips_route") or "all"
+        self.fp_route_vars = {}
+
+        def pick_route(key):
+            def go():
+                self.fp_route = key
+                self.settings["flips_route"] = key
+                for k, v in self.fp_route_vars.items():
+                    v.set(k == key)
+                store.save_settings(self.settings)
+                self.fill_flips()
+            return go
+        for key, text, color in (("all", "Every house", GOLD), ("same", "Same house", TEXT),
+                                 ("cross", "Across houses", GOOD)):
+            v = tk.BooleanVar(value=key == self.fp_route)
+            self.fp_route_vars[key] = v
+            chips.add(ui.Chip(chips, text, color, v, self.f, pick_route(key)))
+        tiles = tk.Frame(page, bg=PANEL)
+        tiles.pack(fill="x", padx=12, pady=10)
+        self.fp_tiles = [ui.Tile(tiles, l, self.f) for l in ("Gain", "Flips", "Spent", "Return", "Won")]
+        for i, t in enumerate(self.fp_tiles):
+            t.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 8, 0))
+            tiles.columnconfigure(i, weight=1)
+        self.fp_routes = tk.Label(page, text="", bg=PANEL, fg=MUTED, font=self.f.small, anchor="w", justify="left")
+        self.fp_routes.pack(fill="x", padx=16)
+        cols = [("item", "Item", 180, "w", True), ("route", "Bought → sold", 130, "w", False),
+                ("qty", "Units", 54, "e", False), ("buy", "Bought at", 84, "e", False),
+                ("sell", "Sold at", 84, "e", False), ("cut", "Cut", 72, "e", False),
+                ("gain", "Gain / loss", 92, "e", False), ("roi", "Return", 64, "e", False),
+                ("held", "Held", 64, "e", False), ("t", "Sold", 96, "e", False)]
+        self.fpt = ui.Table(page, cols, self.f, on_select=self._flip_detail,
+                            on_sort=lambda k: self._sort_by("flips", k, self.fill_flips))
+        self.fpt.pack(fill="both", expand=True, padx=12, pady=(8, 8))
+        return page
+
+    @staticmethod
+    def _held(sec):
+        h = sec / 3600
+        return f"{h:.0f} h" if h < 48 else f"{h / 24:.0f} d"
+
+    def fill_flips(self):
+        if not hasattr(self, "fpt"):
+            return
+        data = ledger_mod.load()
+        self.ledger = data or getattr(self, "ledger", None)
+        if not data:
+            self.fpt.set_rows([])
+            self.flip_rows = {}
+            for t in self.fp_tiles:
+                t.set("—", MUTED)
+            self.fp_routes.configure(text="")
+            self.fp_note.configure(text="Nothing from the addon yet: it records your auction purchases and sales "
+                                        "in game, and the app reads them after a /reload or logout.")
+            return
+        own = self.settings.get("faction", "Horde")
+        rows = flips_mod.flips(data, own)
+        days = next((d for d, v in self.fp_period.items() if v.get()), 30)
+        if days:
+            since = time.time() - days * 86400
+            rows = [f for f in rows if f["t"] >= since]
+        if self.fp_route == "same":
+            rows = [f for f in rows if f["buy_house"] == f["sell_house"]]
+        elif self.fp_route == "cross":
+            rows = [f for f in rows if f["buy_house"] != f["sell_house"]]
+        self.flip_rows = {f"{f['id']}:{f['t']}:{i}": f for i, f in enumerate(rows)}
+        tot = flips_mod.totals(rows)
+        self.fp_tiles[0].set(engine.gold_short(tot["gain"]), GOOD if tot["gain"] >= 0 else BAD,
+                             f"Gain, after the cut ({engine.gold_short(tot['net'])} taken in)")
+        self.fp_tiles[1].set(f"{tot['n']:,}", TEXT, f"Flips ({tot['units']:,} units)")
+        self.fp_tiles[2].set(engine.gold_short(tot["cost"]), TEXT, "Spent, on what was sold")
+        self.fp_tiles[3].set(f"{tot['roi'] * 100:+.0f}%" if tot["roi"] is not None else "—",
+                             GOOD if (tot["roi"] or 0) >= 0 else BAD, "Return (gain ÷ spent)")
+        self.fp_tiles[4].set(f"{tot['won']:,} of {tot['n']:,}", TEXT, "Won (flips with a gain)")
+        self.fp_routes.configure(text="   ".join(
+            f"{r}: {e['n']:,} flip{'s' if e['n'] != 1 else ''}, {engine.gold_short(e['gain'])}"
+            for r, e in sorted(tot["by_route"].items(), key=lambda kv: -kv[1]["gain"])))
+        key, desc = self.sort["flips"]
+        keyf = {"item": lambda kv: self._ledger_name(kv[1]["id"]).lower(),
+                "route": lambda kv: flips_mod.route(kv[1])}.get(
+            key, lambda kv: kv[1].get(key) if kv[1].get(key) is not None else float("-inf"))
+        items = sorted(self.flip_rows.items(), key=keyf, reverse=desc)
+        out = []
+        for i, (k, f) in enumerate(items):
+            cross = f["buy_house"] != f["sell_house"]
+            out.append({"iid": k, "stripe": i % 2 == 1, "cells": [
+                (self._ledger_name(f["id"]), self.quality_color(f["id"])),
+                (flips_mod.route(f) + ("" if f["known"] else " ?"), GOOD if cross else (TEXT if f["known"] else DIM)),
+                (f"{f['qty']:,}", TEXT),
+                (engine.gold_short(f["buy"]), TEXT),
+                (engine.gold_short(f["sell"]), TEXT),
+                (engine.gold_short(f["cut"]), MUTED),
+                (("+" if f["gain"] >= 0 else "−") + engine.gold_short(abs(f["gain"])), GOOD if f["gain"] >= 0 else BAD),
+                (f"{f['roi'] * 100:+.0f}%" if f["roi"] is not None else "—", GOOD if f["gain"] >= 0 else BAD),
+                (self._held(f["held"]), MUTED),
+                (time.strftime("%d %b %H:%M", time.localtime(f["t"])), MUTED)]})
+        self.fpt.set_sort(key, desc)
+        self.fpt.set_rows(out)
+        period = f"the last {days} days" if days else "everything recorded"
+        self.fp_note.configure(text=(
+            f"Auction sales in {period} paired with your earlier auction purchases of the same item (oldest first, "
+            f"bought at most {flips_mod.WINDOW_DAYS} days before; any character). Gain = what it sold for after "
+            f"that house's cut (5% yours, 15% neutral) less what those units cost. Deposits come back on a sale; "
+            f"ones lost on listings that expired first aren't counted. The house of each side is recorded from "
+            f"addon 1.30.0 on; older records (\"?\") count as your own house. Read {ago(data.get('saved'))}."))
+        if getattr(self, "current", None) == "flips":
+            self._flip_detail(self.fpt.sel)
+
+    def _flip_detail(self, key):
+        if getattr(self, "current", None) != "flips":
+            return
+        for w in self.detail.winfo_children():
+            w.destroy()
+        f = (getattr(self, "flip_rows", None) or {}).get(key)
+        if not f:
+            tk.Label(self.detail, text="Click a flip to see what\nwas bought and sold",
+                     bg=PANEL, fg=MUTED, font=self.f.body, justify="center").pack(expand=True)
+            return
+        d = self._scrolling(self.detail)
+        top = tk.Frame(d, bg=PANEL)
+        top.pack(fill="x", padx=14, pady=(14, 4))
+        tk.Label(top, text=self._ledger_name(f["id"]), bg=PANEL, fg=self.quality_color(f["id"]), font=self.f.title,
+                 anchor="w", wraplength=DETAIL_WRAP, justify="left").pack(fill="x")
+        tk.Label(top, text=f"{flips_mod.route(f)} · item {f['id']}", bg=PANEL, fg=MUTED, font=self.f.body,
+                 anchor="w").pack(fill="x")
+        grid = tk.Frame(d, bg=PANEL)
+        grid.pack(fill="x", padx=14, pady=8)
+        tiles = [("Gain / loss", engine.gold(f["gain"]), GOOD if f["gain"] >= 0 else BAD),
+                 ("Return", f"{f['roi'] * 100:+.0f}%" if f["roi"] is not None else "—", TEXT),
+                 ("Units", f"{f['qty']:,}", TEXT), ("Held", self._held(f["held"]), TEXT)]
+        for i, (label, value, color) in enumerate(tiles):
+            t = ui.Tile(grid, label, self.f)
+            t.set(value, color)
+            t.grid(row=i // 2, column=i % 2, sticky="ew", padx=(0 if i % 2 == 0 else 6, 0), pady=3)
+            grid.columnconfigure(i % 2, weight=1)
+
+        def line(a, v, c="", color=TEXT):
+            row = tk.Frame(d, bg=PANEL_2)
+            row.pack(fill="x", padx=14, pady=1)
+            tk.Label(row, text=a, bg=PANEL_2, fg=color, font=self.f.body, anchor="w").pack(side="left", padx=6)
+            tk.Label(row, text=c, bg=PANEL_2, fg=DIM, font=self.f.small).pack(side="right", padx=6)
+            tk.Label(row, text=v, bg=PANEL_2, fg=TEXT, font=self.f.body).pack(side="right", padx=4)
+        ui.Section(d, f"Sold on {f['sell_house']}", self.f).pack(fill="x", padx=14, pady=(8, 4))
+        line(f"{f['qty']:,} at", engine.gold(f["sell"]), time.strftime("%d %b %H:%M", time.localtime(f["t"])))
+        line("Sale", engine.gold(f["gross"]))
+        line(f"{flips_mod.cut_of(f['sell_house']) * 100:.0f}% cut", "−" + engine.gold(f["cut"]), "", MUTED)
+        line("Taken in", engine.gold(f["net"]), f["who"] or "", GOOD)
+        if f["unpaired"]:
+            line(f"{f['unpaired']:,} more in this sale", "not paired", "no purchase found for them", DIM)
+        ui.Section(d, "Bought", self.f, f"{len(f['lots'])} purchase{'s' if len(f['lots']) != 1 else ''}").pack(
+            fill="x", padx=14, pady=(10, 4))
+        for l in f["lots"]:
+            line(f"{l['qty']:,} on {l['house']}{'' if l['known'] else ' (?)'}", engine.gold(l["unit"]) + " ea",
+                 time.strftime("%d %b %H:%M", time.localtime(l["t"])))
+        line("Cost", engine.gold(f["cost"]), "", MUTED)
 
     # ================================================================== grind spots page
     def _build_grind(self, parent):
