@@ -1718,6 +1718,250 @@ function ns.RefreshQueue()
   end
 end
 
+-- ---------------------------------------------------------------- farm page
+-- (owner's ask, 1.43.0) Kiwi Farm's statistics (Farm.lua): the session, today, 7 days or everything; what was
+-- looted and what it's worth; zones; instances; and what the bags and the bank are worth now.
+local fm = { period = "session", offset = 0 }
+local FROWS = 13
+local FCOLS = { { "Item", 300, "LEFT" }, { "Looted", 60, "RIGHT" }, { "Each", 90, "RIGHT" }, { "Worth", 100, "RIGHT" } }
+local PERIODS = { { "session", "This session" }, { "today", "Today" }, { "week", "7 days" }, { "all", "All time" } }
+
+local function worthNow()
+  local c = ns.Me and ns.Me() or {}
+  local bags = ns.WorthOf and ns.WorthOf(c.bags) or 0
+  local bank = ns.WorthOf and ns.WorthOf(c.bank) or 0
+  local w = c.worth or {}
+  return bags, bank, w.bankT
+end
+
+local function buildFarm(parent)
+  local p = CreateFrame("Frame", nil, parent)
+  p:SetAllPoints()
+  p:Hide()
+  fm.frame = p
+  local title = text(p, "GameFontHighlightLarge", C.title, 17)
+  title:SetPoint("TOPLEFT", 16, -14)
+  title:SetText("Farming")
+  fm.note = text(p, "GameFontHighlightSmall", C.muted)
+  fm.note:SetPoint("LEFT", title, "RIGHT", 12, -1); fm.note:SetPoint("RIGHT", -16, 0)
+
+  fm.chips = {}
+  local prev
+  for _, e in ipairs(PERIODS) do
+    local c = chip(p, e[2], C.gold, function() fm.period = e[1]; fm.offset = 0; ns.RefreshFarmPage() end)
+    if prev then c:SetPoint("LEFT", prev, "RIGHT", 6, 0) else c:SetPoint("TOPLEFT", 16, -44) end
+    c.key = e[1]
+    fm.chips[#fm.chips + 1] = c
+    prev = c
+  end
+  fm.meter = flatButton(p, "Meter", 64, 24, function()
+    local f = ns.opts and ns.opts().farm
+    if ns.ShowMeter then ns.ShowMeter(not (f and f.meter)) end
+    ns.RefreshFarmPage()
+  end)
+  fm.meter:SetPoint("TOPRIGHT", -16, -44)
+  fm.finish = flatButton(p, "Finish", 64, 24, function()
+    StaticPopupDialogs.FORGELEDGER_FARM_FINISH = StaticPopupDialogs.FORGELEDGER_FARM_FINISH or {
+      text = "Finish this farming session and start a new one?\n(Today's, the zones' and the total stats keep it.)",
+      button1 = YES, button2 = NO, timeout = 0, whileDead = true, hideOnEscape = true,
+      OnAccept = function() ns.Farm.Finish() end,
+    }
+    StaticPopup_Show("FORGELEDGER_FARM_FINISH")
+  end)
+  fm.finish:SetPoint("RIGHT", fm.meter, "LEFT", -6, 0)
+  fm.toggle = flatButton(p, "Start", 64, 24, function()
+    if ns.Farm.State().on then ns.Farm.Pause() else ns.Farm.Start() end
+  end, true)
+  fm.toggle:SetPoint("RIGHT", fm.finish, "LEFT", -6, 0)
+
+  local tw = math.floor((CENTER_W - 32 - 3 * 8) / 4)
+  fm.tiles = {}
+  for i, cap in ipairs({ "Earned", "Gold an hour", "Bags are worth", "Bank is worth" }) do
+    local t = tile(p, cap)
+    t:SetWidth(tw)
+    t:SetPoint("TOPLEFT", 16 + (i - 1) * (tw + 8), -78)
+    fm.tiles[i] = t
+  end
+  fm.sum1 = text(p, "GameFontHighlightSmall", C.text)
+  fm.sum1:SetPoint("TOPLEFT", 16, -146); fm.sum1:SetPoint("RIGHT", -16, 0)
+  fm.sum2 = text(p, "GameFontHighlightSmall", C.muted)
+  fm.sum2:SetPoint("TOPLEFT", 16, -164); fm.sum2:SetPoint("RIGHT", -16, 0)
+
+  local sec = section(p, "Looted", "")
+  sec:SetPoint("TOPLEFT", 16, -186); sec:SetPoint("RIGHT", -16, 0)
+  fm.sec = sec
+  local head = CreateFrame("Frame", nil, p)
+  head:SetHeight(20)
+  head:SetPoint("TOPLEFT", 8, -210); head:SetPoint("RIGHT", -8, 0)
+  local x = 8
+  for _, col in ipairs(FCOLS) do
+    local fs = text(head, "GameFontHighlightSmall", C.muted)
+    fs:SetPoint("LEFT", x, 0); fs:SetWidth(col[2]); fs:SetJustifyH(col[3]); fs:SetText(col[1])
+    x = x + col[2] + 6
+  end
+  local line = tex(head, C.border, "ARTWORK")
+  line:SetPoint("BOTTOMLEFT"); line:SetPoint("BOTTOMRIGHT"); line:SetHeight(1)
+  fm.rows = {}
+  for i = 1, FROWS do
+    local r = CreateFrame("Button", nil, p)
+    r:SetHeight(ROW_H)
+    r:SetPoint("TOPLEFT", 8, -232 - (i - 1) * ROW_H); r:SetPoint("RIGHT", -8, 0)
+    r.bg = tex(r, C.stripe); r.bg:SetAllPoints()
+    r.icon = r:CreateTexture(nil, "ARTWORK")
+    r.icon:SetSize(16, 16); r.icon:SetPoint("LEFT", 8, 0); r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    r.cells = {}
+    local cx = 8
+    for k, col in ipairs(FCOLS) do
+      local fs = text(r, "GameFontHighlightSmall", C.text)
+      if k == 1 then fs:SetPoint("LEFT", cx + 22, 0); fs:SetWidth(col[2] - 22)
+      else fs:SetPoint("LEFT", cx, 0); fs:SetWidth(col[2]) end
+      fs:SetJustifyH(col[3])
+      r.cells[k] = fs
+      cx = cx + col[2] + 6
+    end
+    r:SetScript("OnClick", function(self)
+      if self.id and IsModifiedClick("CHATLINK") then
+        local _, link = C_Item.GetItemInfo(self.id)
+        if link and ChatEdit_InsertLink then ChatEdit_InsertLink(link) end
+      end
+    end)
+    r:SetScript("OnEnter", function(self) if self.id then itemTooltip(self, self.id) end end)
+    r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    fm.rows[i] = r
+  end
+  p:EnableMouseWheel(true)
+  p:SetScript("OnMouseWheel", function(_, d)
+    fm.offset = math.max(0, fm.offset - d * 3)
+    ns.RefreshFarmPage()
+  end)
+  fm.foot = text(p, "GameFontHighlightSmall", C.dim)
+  fm.foot:SetPoint("BOTTOMLEFT", 14, 10); fm.foot:SetPoint("BOTTOMRIGHT", -14, 10)
+  fm.foot:SetWordWrap(true); fm.foot:SetHeight(28); fm.foot:SetJustifyV("BOTTOM")
+  return p
+end
+
+-- the left panel on this page: instances, zones, what the bags and the bank hold
+local function buildFarmLeft(parent, slot)
+  local d = panel(parent)
+  d:SetAllPoints(slot)
+  d:Hide()
+  fm.left = d
+  d.lines = {}
+  for i = 1, 33 do
+    local l = CreateFrame("Button", nil, d)
+    l:SetHeight(16)
+    l:SetPoint("TOPLEFT", 12, -12 - (i - 1) * 17); l:SetPoint("RIGHT", -12, 0)
+    l.a = text(l, "GameFontHighlightSmall", C.muted); l.a:SetPoint("LEFT"); l.a:SetWidth(LEFT_W - 110)
+    l.b = text(l, "GameFontHighlightSmall", C.text); l.b:SetPoint("RIGHT"); l.b:SetJustifyH("RIGHT")
+    l.bar = tex(l, C.gold, "ARTWORK"); l.bar:SetPoint("LEFT"); l.bar:SetSize(3, 14)
+    l:SetScript("OnEnter", function(self) if self.id then itemTooltip(self, self.id) end end)
+    l:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    d.lines[i] = l
+  end
+  d.reset = flatButton(d, "Reset instances", LEFT_W - 24, 24, function() ns.Farm.ResetInstances() end, true)
+  d.reset:SetPoint("BOTTOMLEFT", 12, 12)
+end
+
+local function renderFarmLeft()
+  local d = fm.left
+  local out = {}
+  local function head(t) out[#out + 1] = { t, nil, true } end
+  local function row(a, b, color, id) out[#out + 1] = { a, b, false, color, id } end
+  local hour, day, wait, hmax, dmax = ns.Farm.Instances()
+  head("Instances")
+  row("This hour", hour .. " / " .. hmax, hour >= hmax and C.bad or C.text)
+  row("Today (24 h)", day .. " / " .. dmax, day >= dmax and C.bad or C.text)
+  if wait then row("Next one in", ns.Farm.hms(wait)) end
+  head("Zones, all time")
+  local zones = {}
+  for name, r in pairs(ns.Farm.Zones()) do
+    local e, ph = ns.Farm.Earned(r)
+    zones[#zones + 1] = { name = name, e = e, ph = ph }
+  end
+  table.sort(zones, function(a, b) return a.e > b.e end)
+  if #zones == 0 then row("Nothing farmed yet", "", C.dim) end
+  for i = 1, math.min(7, #zones) do
+    local z = zones[i]
+    row(z.name, smoney(z.e) .. (z.ph and ("  |cff8b8b93" .. smoney(z.ph) .. "/h|r") or ""))
+  end
+  local c = ns.Me and ns.Me() or {}
+  local items = {}
+  for id, n in pairs(c.bags or {}) do
+    local v = ns.ItemValue(id)
+    if v > 0 then items[#items + 1] = { id = id, n = n, v = v * n } end
+  end
+  table.sort(items, function(a, b) return a.v > b.v end)
+  head("Worth most in your bags")
+  if #items == 0 then row("Nothing of value", "", C.dim) end
+  for i = 1, math.min(10, #items) do
+    local e = items[i]
+    local name = C_Item.GetItemNameByID and C_Item.GetItemNameByID(e.id) or ns.ItemName(e.id)
+    row((name or ("Item " .. e.id)) .. (e.n > 1 and ("  x" .. e.n) or ""), smoney(e.v), nil, e.id)
+  end
+  for i, l in ipairs(d.lines) do
+    local e = out[i]
+    l:SetShown(e ~= nil)
+    if e then
+      l.id = e[5]
+      l.bar:SetShown(e[3])
+      l.a:ClearAllPoints(); l.a:SetPoint("LEFT", e[3] and 10 or 0, 0)
+      l.a:SetText(e[1]); paint(l.a, e[3] and C.title or (e[4] or C.muted))
+      if e[5] then l.a:SetTextColor(itemColor(e[5])) end
+      l.b:SetText(e[2] or ""); paint(l.b, e[4] or C.text)
+    end
+  end
+end
+
+function ns.RefreshFarmPage()
+  if not (fm.frame and fm.frame:IsShown()) or not ns.Farm then return end
+  local st = ns.Farm.State()
+  fm.toggle.label:SetText(st.on and "Pause" or "Start")
+  local f = ns.opts and ns.opts().farm
+  fm.meter.label:SetText(f and f.meter and "Hide meter" or "Meter")
+  fm.meter:SetWidth(f and f.meter and 84 or 64)
+  for _, c in ipairs(fm.chips) do c:SetOn(c.key == fm.period) end
+  fm.note:SetText(st.paused and "Paused" or (not st.on and "Starts by itself at your next loot, gold or kill")
+    or (st.idle and "Idle: the clock stops after 5 minutes without loot, gold, kills or XP") or
+    ("Counting in " .. (ns.Farm.Zone() ~= "" and ns.Farm.Zone() or "this zone")))
+  local r = ns.Farm.Period(fm.period)
+  local earned, ph = ns.Farm.Earned(r)
+  fm.tiles[1]:Set(smoney(earned), C.gold, "Earned, " .. ns.Farm.hms(r.dur or 0):gsub(":%d%d$", "") .. " farming")
+  fm.tiles[2]:Set(ph and smoney(ph) or "-", ph and C.gold or C.dim)
+  local bags, bank, bankT = worthNow()
+  fm.tiles[3]:Set(smoney(bags), C.text, "Bags are worth (now)")
+  fm.tiles[4]:Set(bankT and smoney(bank) or "-", bankT and C.text or C.dim,
+    bankT and ("Bank, as of " .. ago(bankT)) or "Bank: open it once")
+  fm.sum1:SetText(string.format("Gold looted %s   ·   Items %s   ·   Quests %s   ·   Items at the vendor %s",
+    smoney(r.cash or 0), smoney(r.items or 0), smoney(r.quests or 0), smoney(r.vendor or 0)))
+  local xph = (r.dur or 0) >= 60 and (r.xp or 0) > 0 and math.floor(r.xp * 3600 / r.dur) or nil
+  fm.sum2:SetText(string.format("%s mobs killed   ·   %s items looted%s", ns.num(r.mobs or 0), ns.num(r.n or 0),
+    xph and ("   ·   " .. ns.num(xph) .. " XP an hour") or ""))
+  local list = {}
+  for id, e in pairs(r.loot or {}) do list[#list + 1] = { id = id, n = e[1], v = e[2] } end
+  table.sort(list, function(a, b) if a.v ~= b.v then return a.v > b.v end return a.n > b.n end)
+  fm.sec.sub:SetText(#list .. " kinds of item")
+  fm.offset = math.max(0, math.min(fm.offset, #list - FROWS))
+  for i, row in ipairs(fm.rows) do
+    local e = list[fm.offset + i]
+    row.id = e and e.id
+    row.bg:SetShown(i % 2 == 0)
+    if e then
+      row:Show()
+      row.icon:SetTexture(C_Item.GetItemIconByID and C_Item.GetItemIconByID(e.id) or 134400)
+      local name = C_Item.GetItemNameByID and C_Item.GetItemNameByID(e.id) or ns.ItemName(e.id) or ("Item " .. e.id)
+      row.cells[1]:SetText(name); row.cells[1]:SetTextColor(itemColor(e.id))
+      row.cells[2]:SetText(ns.num(e.n))
+      row.cells[3]:SetText(e.n > 0 and smoney(math.floor(e.v / e.n + 0.5)) or "-")
+      row.cells[4]:SetText(smoney(e.v)); paint(row.cells[4], C.gold)
+    else
+      row:Hide()
+    end
+  end
+  fm.foot:SetText("Items are worth the higher of the vendor price and ForgeLedger's auction price (gray items: the vendor's), "
+    .. "as Kiwi Farm valued them. Bags and bank use the same prices. Shift-click a row to link it; /forgeledger farm for options.")
+  renderFarmLeft()
+end
+
 -- ---------------------------------------------------------------- window
 local nav = {}
 
@@ -1790,7 +2034,8 @@ local function build()
   navButton(navP, "leveling", "Leveling", "Interface\\Icons\\INV_Misc_Book_09", -76)
   navButton(navP, "queue", "Queue", "Interface\\Icons\\INV_Misc_Note_01", -144)
   navButton(navP, "market", "Market", "Interface\\Icons\\INV_Misc_Coin_17", -212)
-  navButton(navP, "scans", "Scans", "Interface\\Icons\\INV_Misc_Coin_02", -280)
+  navButton(navP, "farm", "Farm", "Interface\\Icons\\INV_Misc_Bag_10", -280)
+  navButton(navP, "scans", "Scans", "Interface\\Icons\\INV_Misc_Coin_02", -348)
   local center = panel(body)
   center:SetPoint("TOPLEFT", l, "TOPRIGHT", PAD, 0)
   center:SetPoint("BOTTOMRIGHT", navP, "BOTTOMLEFT", -PAD, 0)
@@ -1800,13 +2045,18 @@ local function build()
   buildQueue(center)
   buildMarket(center)
   buildMarketDetail(body, l)
+  buildFarm(center)
+  buildFarmLeft(body, l)
   F:SetScript("OnShow", function() ns.Refresh() end)
 end
 
 function ns.Refresh()
   if not (F and F:IsShown()) then return end
   local d = ForgeLedgerData
-  F.prices:SetText(d and d.prices and d.prices > 0 and ("Prices " .. ago(d.prices)) or "No prices from the app yet")
+  -- what the bags and the bank are worth (owner's ask, 1.43.0), then how fresh the app's prices are
+  local bags, bank, bankT = worthNow()
+  F.prices:SetText("|cff8b8b93Bags|r " .. smoney(bags) .. "   |cff8b8b93Bank|r " .. (bankT and smoney(bank) or "-") .. "      " ..
+    (d and d.prices and d.prices > 0 and ("Prices " .. ago(d.prices)) or "No prices from the app yet"))
   for key, b in pairs(nav) do
     local on = key == state.page
     b.bg:SetShown(on); b.bar:SetShown(on)
@@ -1819,7 +2069,9 @@ function ns.Refresh()
   qu.frame:SetShown(state.page == "queue")
   mk.frame:SetShown(state.page == "market")
   mk.detail:SetShown(state.page == "market")
-  left.frame:SetShown(state.page ~= "scans" and state.page ~= "market")
+  fm.frame:SetShown(state.page == "farm")
+  fm.left:SetShown(state.page == "farm")
+  left.frame:SetShown(state.page ~= "scans" and state.page ~= "market" and state.page ~= "farm")
   if state.page == "crafts" then
     ns.RefreshCraftsPage(); ns.RefreshLeft()
   elseif state.page == "leveling" then
@@ -1829,6 +2081,8 @@ function ns.Refresh()
   elseif state.page == "market" then
     mk.all = nil
     ns.RefreshMarket()
+  elseif state.page == "farm" then
+    ns.RefreshFarmPage()
   else
     ns.RefreshScans()
   end
@@ -1852,6 +2106,7 @@ ticker:SetScript("OnUpdate", function(_, e)
   if acc < 0.5 then return end
   acc = 0
   if F and F:IsShown() and state.page == "scans" then ns.RefreshScans() end
+  if F and F:IsShown() and state.page == "farm" then ns.RefreshFarmPage() end
 end)
 
 local ev = CreateFrame("Frame")
@@ -1863,6 +2118,7 @@ end
 ev:RegisterEvent("BAG_UPDATE_DELAYED")   -- bags changed: redo the shopping list's check marks
 ev:SetScript("OnEvent", function(_, event)
   if not (F and F:IsShown() and state.page ~= "scans" and state.page ~= "market") then return end
+  if state.page == "farm" then ns.Refresh(); return end
   if event == "BAG_UPDATE_DELAYED" then
     if state.page == "queue" then ns.RefreshQueue() end
     ns.RefreshLeft()

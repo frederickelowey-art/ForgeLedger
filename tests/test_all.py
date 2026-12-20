@@ -892,6 +892,16 @@ class AddonTests(unittest.TestCase):
         self.assertEqual((got["scans"], got["files"]), (0, 1))
         self.assertFalse(self.sv.exists())
 
+    def test_neutral_scans_are_skipped(self):
+        # a read at a neutral auction house (the addon labels it "Neutral" since 1.43.0) never becomes your prices,
+        # even when its prices look like your house's
+        now = int(time.time()) - 60
+        self.write([self.scan(now, "Neutral")])
+        got = self.addon.collect({"faction": "Horde"}, progress=lambda m: None)
+        self.assertEqual(got["scans"], 0)
+        self.assertTrue(any("Neutral" in s for s in got["skipped"]))
+        self.assertNotEqual(store.load_prices().get("source"), "addon")
+
     def test_collect_takes_recorded_crafts(self):
         now = int(time.time()) - 60
         text = self.lua([]) + ""
@@ -1038,6 +1048,20 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual([v for _, v in ledger.gold_series(data["gold"])], [100000, 300000, 350000])
         everything = ledger.summary(data, None, now=now)
         self.assertEqual(everything["items"][2842]["sold"], 15)
+
+    def test_worth(self):
+        from fl import ledger
+        acc = {"chars": {
+            "Hamilcar Valka": {"name": "Hamilcar Valka", "bags": {2842: 4},
+                               "worth": {"bags": 12000, "bagsT": 100, "bank": 50000, "bankT": 90, "x": "?"}},
+            "Orc Strange": {"name": "Orc Strange", "worth": {"bags": 3000, "bagsT": 120}},
+            "Old": {"name": "Old"}}}
+        data = ledger.normalize(acc)
+        self.assertEqual(data["chars"]["Hamilcar Valka"]["worth"],
+                         {"bags": 12000, "bagsT": 100, "bank": 50000, "bankT": 90})
+        w = ledger.worth(data["chars"])
+        self.assertEqual((w["bags"], w["bank"], w["bagsT"], w["bankT"]), (15000, 50000, 120, 90))
+        self.assertEqual(set(w["chars"]), {"Hamilcar Valka", "Orc Strange"})
 
 
 class SmartPriceTests(unittest.TestCase):

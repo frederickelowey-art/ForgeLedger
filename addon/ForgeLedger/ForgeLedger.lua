@@ -84,6 +84,29 @@ local function idleStatus()
   setStatus(text .. waiting())
 end
 
+-- Which auction house is open (1.43.0, owner's question): the neutral houses (Booty Bay, Gadgetzan,
+-- Everlook; Blizzard's API calls Forever's one "Blackwater") are a separate market with a 15% cut. Their
+-- auctioneers are goblins with no faction, while the Horde and Alliance auctioneers belong to their
+-- faction, so UnitFactionGroup("npc") at AUCTION_HOUSE_SHOW tells them apart when it answers; otherwise the
+-- zone does. A neutral read is saved as faction "Neutral" (the app skips it) and leaves the in-game
+-- cheapest prices and daily lows alone.
+local NEUTRAL_ZONES = { ["Booty Bay"] = true, ["Gadgetzan"] = true, ["Everlook"] = true }
+local houseFaction
+local function detectHouse()
+  local f = UnitExists("npc") and UnitFactionGroup("npc") or nil
+  if f == "Horde" or f == "Alliance" or f == "Neutral" then
+    houseFaction = f
+  else                                           -- no answer: go by where the player stands
+    local z = GetSubZoneText and GetSubZoneText() or ""
+    local zone = GetZoneText and GetZoneText() or ""
+    houseFaction = (NEUTRAL_ZONES[z] or NEUTRAL_ZONES[zone]) and "Neutral" or UnitFactionGroup("player")
+  end
+  return houseFaction
+end
+function ns.HouseFaction() return houseFaction or UnitFactionGroup("player") end
+function ns.AtNeutral() return houseFaction == "Neutral" end
+function ns.AuctionCut() return houseFaction == "Neutral" and 0.15 or 0.05 end
+
 -- the cheapest listing of every item at its latest read, kept across reloads (owner's ask, 1.29.0) in
 -- ForgeLedgerAccount.cheapest = { t = time of the latest read, items = { [id] = "unit:units:time" } }:
 -- the tooltip shows it with how long ago it was read. Items not listed at a read keep their older entry
@@ -149,7 +172,7 @@ local function recordDay(d, id, unit, units, today)
 end
 
 function ns.RecordPrice(id, unit, units)
-  if not (id and unit and unit > 0) then return end
+  if not (id and unit and unit > 0) or ns.AtNeutral() then return end
   local d = dailyTable()
   if not d then return end
   recordDay(d, id, math.floor(unit), units, math.floor(time() / 86400) * 86400)
@@ -255,19 +278,23 @@ local function finish()
     kinds = kinds + 1
   end
   local d = db()
-  d.scans[#d.scans + 1] = { t = r.t, realm = GetRealmName(), faction = UnitFactionGroup("player"),
-                            n = r.n, read = r.read, items = items }
+  local house = r.house or UnitFactionGroup("player")
+  d.scans[#d.scans + 1] = { t = r.t, realm = GetRealmName(), faction = house,
+                            player = UnitFactionGroup("player"), n = r.n, read = r.read, items = items }
   while #d.scans > KEEP do table.remove(d.scans, 1) end
   lastRead = r.t
-  keepCheapest(r.t, items)
-  keepDaily(r.t, items)
+  if house ~= "Neutral" then
+    keepCheapest(r.t, items)
+    keepDaily(r.t, items)
+  end
   -- every item's name, for the Market page's search and the app (ledger.json names)
   local acc = ns.acct and ns.acct()
   if acc then
     acc.names = acc.names or {}
     for id, name in pairs(r.names) do acc.names[id] = name end
   end
-  say(string.format("read %s auctions (%s items).%s", num(r.read), num(kinds), waiting()))
+  say(string.format("read %s auctions (%s items)%s.%s", num(r.read), num(kinds),
+    house == "Neutral" and " at a neutral auction house: kept apart from your faction's prices" or "", waiting()))
   idleStatus()
   if ns.OnScan then pcall(ns.OnScan) end
 end
@@ -297,7 +324,7 @@ local function onReplicate()
   if reading or time() - lastRead < MIN_APART then return end
   local n = C_AuctionHouse.GetNumReplicateItems() or 0
   if n == 0 then return end
-  reading = { t = time(), n = n, at = 0, read = 0, items = {}, names = {} }
+  reading = { t = time(), n = n, at = 0, read = 0, items = {}, names = {}, house = ns.HouseFaction() }
   step()
 end
 
@@ -403,6 +430,8 @@ frame:SetScript("OnEvent", function(_, event, arg)
     opts()
   elseif event == "AUCTION_HOUSE_SHOW" then
     open = true
+    detectHouse()
+    if houseFaction == "Neutral" then say("neutral auction house: its prices are kept apart from your faction's, and the cut here is 15%.") end
     C_Timer.After(0.1, function()               -- after the game has built its auction window
       makePanel()
       if panel:GetParent() == UIParent then panel:Show() end
@@ -411,6 +440,7 @@ frame:SetScript("OnEvent", function(_, event, arg)
     C_Timer.After(3, auto)                      -- let the window settle first
   elseif event == "AUCTION_HOUSE_CLOSED" then
     open = false
+    houseFaction = nil
     turn = turn + 1
     if reading then
       reading = nil
@@ -443,11 +473,13 @@ SlashCmdList.FORGELEDGER = function(msg)
     opts().helper = opts().helper == false
     say("the bank / mail / vendor helper is " .. (opts().helper and "on" or "off") .. ".")
     if ns.RefreshHelper then pcall(ns.RefreshHelper) end
+  elseif msg == "farm" or msg:match("^farm ") then
+    if ns.FarmCommand then ns.FarmCommand(strtrim(msg:sub(5))) end
   elseif msg == "tooltip" then
     opts().tooltip = opts().tooltip == false
     say("item tooltips are " .. (opts().tooltip and "on" or "off") .. ".")
   else
-    say("/forgeledger (window) | scan | send | auto on | auto off | tooltip | helper | overtime | sell." .. waiting())
+    say("/forgeledger (window) | scan | send | auto on | auto off | tooltip | helper | overtime | sell | farm." .. waiting())
   end
 end
 

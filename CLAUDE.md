@@ -228,7 +228,21 @@ that context.
   the app's price; daily lows from ns.Daily + ForgeLedgerHistory; Shift-click links). Names: Blizzard's item
   search (`blizzard.item_index`, ~18 requests, item_index.json weekly; lacks ~3,000 old items on the AH) plus
   every name the whole-house read returns (GetReplicateItemInfo's first value -> ForgeLedgerAccount.names ->
-  ledger.json names); ForgeLedgerNames now uses all of them. Ledger.lua also
+  ledger.json names); ForgeLedgerNames now uses all of them. 1.43.0: neutral auction houses (owner's question):
+  ForgeLedger.lua tells them apart at AUCTION_HOUSE_SHOW by UnitFactionGroup("npc") (goblin auctioneers), else the
+  zone (Booty Bay / Gadgetzan / Everlook); a neutral read is saved with faction "Neutral" (the app's faction check
+  skips it) and doesn't touch `cheapest`, `daily` or ns.RecordPrice; the Sell page's "After the cut" uses 15% there
+  (ns.AuctionCut). Before 1.43.0 every read was labelled with the player's faction. Farm.lua (owner's ask: Kiwi
+  Farm's features; Kiwi Farm prices loot only from Auctionator / TSM / Aux / RECrystallize / Goldwright, so it fell
+  to vendor prices once Auctionator was off): session tracker (gold looted, item value = max(vendor, ForgeLedger's
+  auction price; app value else in-game cheapest), quest gold, gold/hour, mobs via UNIT_DIED + UNIT_COMBAT as Kiwi
+  Farm does on Forever, items, XP/hour, instances entered and reset 5/h 30/day, loot in chat over
+  `notify`), starts by itself at the first loot/gold/kill, the clock stops after 5 min without activity; records
+  in ForgeLedgerAccount.farm (total, days "YYYY/MM/DD" 30 days, zones), session per character in
+  ForgeLedgerOptions.farm; a meter window (Kiwi's) and the window's Farm page; Kiwi Farm's history copied once
+  while it's loaded (`farmKiwi`); /forgeledger farm. Bags / bank worth (owner's ask): ns.WorthOf at each bag /
+  bank scan -> chars[key].worth {bags, bagsT, bank, bankT}, shown in the window header, the Farm page and the app's
+  Ledger tab (ledger.worth). Ledger.lua now also takes the interaction events. Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies

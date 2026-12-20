@@ -4,7 +4,7 @@
 ## IconTexture: Interface\Icons\Trade_BlackSmithing
 ## AddonCompartmentFunc: ForgeLedger_OnAddonCompartmentClick
 ## Author: ForgeLedger
-## Version: 1.26.0
+## Version: 1.27.0
 ## SavedVariables: ForgeLedgerDB, ForgeLedgerAccount
 ## SavedVariablesPerCharacter: ForgeLedgerOptions
 
@@ -19,4 +19,5 @@ Tooltip.lua
 UI.lua
 Mail.lua
 Auction.lua
+Farm.lua
 Minimap.lua

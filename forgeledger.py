@@ -2272,7 +2272,8 @@ class App(tk.Tk):
         tiles = tk.Frame(page, bg=PANEL)
         tiles.pack(fill="x", padx=12, pady=10)
         self.lg_tiles = [ui.Tile(tiles, l, self.f) for l in
-                         ("Gold now", "Gold change", "Sales", "Purchases", "Other income", "Expenses")]
+                         ("Gold now", "Bags worth", "Bank worth", "Gold change", "Sales", "Purchases",
+                          "Other income", "Expenses")]
         for i, t in enumerate(self.lg_tiles):
             t.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 8, 0))
             tiles.columnconfigure(i, weight=1)
@@ -2328,16 +2329,24 @@ class App(tk.Tk):
         n_chars = len(ledger_mod.gold_now(self.ledger.get("gold", {})))
         self.lg_tiles[0].set(engine.gold_short(sm["gold_now"]), GOLD_SOFT,
                              f"{n_chars} character{'s' if n_chars != 1 else ''}")
+        # what the bags and the bank are worth (owner's ask, 1.43.0): the addon values them as it sees them
+        w = ledger_mod.worth(self.ledger.get("chars"))
+        self.lg_tiles[1].set(engine.gold_short(w["bags"]) if w["bagsT"] else "—",
+                             TEXT if w["bagsT"] else MUTED,
+                             f"as of {ago(w['bagsT'])}" if w["bagsT"] else "update the addon")
+        self.lg_tiles[2].set(engine.gold_short(w["bank"]) if w["bankT"] else "—",
+                             TEXT if w["bankT"] else MUTED,
+                             f"as of {ago(w['bankT'])}" if w["bankT"] else "open a bank in game")
         ch = sm["gold_change"]
-        self.lg_tiles[1].set((("+" if ch > 0 else "") + engine.gold_short(ch)) if ch is not None else "—",
+        self.lg_tiles[3].set((("+" if ch > 0 else "") + engine.gold_short(ch)) if ch is not None else "—",
                              money_color(ch), f"over {period}")
-        self.lg_tiles[2].set(engine.gold_short(sm["sales"]), GOOD if sm["sales"] else TEXT,
+        self.lg_tiles[4].set(engine.gold_short(sm["sales"]), GOOD if sm["sales"] else TEXT,
                              f"AH {engine.gold_short(sm['auction_sales'])} · vendor "
                              f"{engine.gold_short(sm['vendor_sales'])}")
-        self.lg_tiles[3].set(engine.gold_short(sm["purchases"]), TEXT, f"{sm['n_buys']} purchases")
-        self.lg_tiles[4].set(engine.gold_short(sm["income"]), TEXT,
+        self.lg_tiles[5].set(engine.gold_short(sm["purchases"]), TEXT, f"{sm['n_buys']} purchases")
+        self.lg_tiles[6].set(engine.gold_short(sm["income"]), TEXT,
                              ", ".join(sorted(sm["income_by"])) or "none")
-        self.lg_tiles[5].set(engine.gold_short(sm["expense"]), TEXT,
+        self.lg_tiles[7].set(engine.gold_short(sm["expense"]), TEXT,
                              ", ".join(sorted(sm["expense_by"])) or "none")
         key, desc = self.sort["ledger"]
         items = list(sm["items"].values())
@@ -2431,6 +2440,12 @@ class App(tk.Tk):
             gold = ledger_mod.gold_now(data.get("gold", {}))
             for name, copper in sorted(gold.items(), key=lambda kv: -kv[1]):
                 line(d, name, engine.gold_short(copper), GOLD_SOFT)
+            w = ledger_mod.worth(data.get("chars"))
+            if w["chars"]:
+                ui.Section(d, "Bags and bank", self.f, "worth, last seen").pack(fill="x", padx=14, pady=(12, 4))
+                for name, cw in sorted(w["chars"].items(), key=lambda kv: -(kv[1].get("bags", 0) + kv[1].get("bank", 0))):
+                    bank = engine.gold_short(cw["bank"]) if cw.get("bankT") else "—"
+                    line(d, name, f"bags {engine.gold_short(cw.get('bags', 0))} · bank {bank}")
             sm = getattr(self, "lg_sum", None) or {}
             for title, by in (("Other income", sm.get("income_by", {})),
                               ("Expenses", sm.get("expense_by", {}))):

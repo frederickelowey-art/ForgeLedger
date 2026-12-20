@@ -1,7 +1,8 @@
 -- The ledger behind the item tooltips: what each character holds (bags, bank, mail, auctions) and
 -- what was bought and sold, at what price. Kept in ForgeLedgerAccount (account-wide SavedVariables;
 -- the app never deletes it, unlike the scans in ForgeLedgerDB).
---   chars[key]  = { name, faction, t, bags = { [id] = n }, bank = {...}, mail = {...}, ah = {...} }
+--   chars[key]  = { name, faction, t, bags = { [id] = n }, bank = {...}, mail = {...}, ah = {...},
+--                   worth = { bags, bagsT, bank, bankT } }  (copper: Farm.lua's ns.ItemValue, 1.43.0)
 --   buys, sales = { "id:qty:unit copper:time:source:character", ... }  (source Auction / Vendor / ...)
 --   seen        = { [mail invoice key] = time }  (auction sales already taken from the mailbox)
 --   tsm         = time TSM's history was copied in (once); tsmGold = TSM's gold log, income and expenses
@@ -179,12 +180,23 @@ local function scanBags()
     end
   end
   lastBags = bags
-  me().bags = bags
+  local c = me()
+  c.bags = bags
+  -- what the bags are worth (owner's ask, 1.43.0), for the window and the app's Ledger tab
+  if ns.WorthOf then
+    c.worth = c.worth or {}
+    c.worth.bags, c.worth.bagsT = math.floor(ns.WorthOf(bags)), time()
+  end
 end
 
 local function scanBank()
   local _, bank = containers()
-  me().bank = count(bank)
+  local c = me()
+  c.bank = count(bank)
+  if ns.WorthOf then
+    c.worth = c.worth or {}
+    c.worth.bank, c.worth.bankT = math.floor(ns.WorthOf(c.bank)), time()
+  end
 end
 
 -- an auction sold: the invoice names the item, the count and the price. Each is taken once; its
@@ -411,10 +423,14 @@ local f = CreateFrame("Frame")
 for _, e in ipairs({ "PLAYER_LOGIN", "PLAYER_ENTERING_WORLD", "BAG_UPDATE_DELAYED", "BANKFRAME_OPENED",
                      "BANKFRAME_CLOSED", "PLAYERBANKSLOTS_CHANGED", "MAIL_INBOX_UPDATE", "MERCHANT_SHOW",
                      "MERCHANT_CLOSED", "AUCTION_HOUSE_SHOW", "OWNED_AUCTIONS_UPDATED", "PLAYER_MONEY",
-                     "PLAYER_LOGOUT", "SKILL_LINES_CHANGED" }) do
+                     "PLAYER_LOGOUT", "SKILL_LINES_CHANGED", "PLAYER_INTERACTION_MANAGER_FRAME_SHOW",
+                     "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" }) do
   pcall(f.RegisterEvent, f, e)
 end
-f:SetScript("OnEvent", function(_, event)
+f:SetScript("OnEvent", function(_, event, arg)
+  -- Forever opens the bank and vendors with the interaction events (ns.Interaction)
+  if ns.Interaction then event = ns.Interaction(event, arg) end
+  if not event then return end
   local ok, err = pcall(function()
     if event == "PLAYER_LOGIN" then
       -- after every addon has loaded, so TSM's saved data is there

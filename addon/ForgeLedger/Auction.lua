@@ -867,7 +867,9 @@ local function refreshSell()
   sell.why:SetText(why and not sell.userPrice and why or (sell.userPrice and "your price" or ""))
   setTile(1, dep and money(dep) or "-")
   setTile(2, p and qty > 0 and money(p * qty) or "-", C.gold)
-  setTile(3, p and qty > 0 and money(math.floor(p * qty * 0.95)) or "-", C.goldSoft)
+  local cut = ns.AuctionCut and ns.AuctionCut() or 0.05
+  sell.tiles[3].k:SetText(string.format("After the %d%% cut", cut * 100 + 0.5))
+  setTile(3, p and qty > 0 and money(math.floor(p * qty * (1 - cut))) or "-", C.goldSoft)
   if p and e.value then
     local d = (p - e.value) / e.value
     setTile(4, string.format("%+.0f%%", d * 100), d >= -0.05 and C.good or (d >= -0.25 and C.goldSoft or C.bad))

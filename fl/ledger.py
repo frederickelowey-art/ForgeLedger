@@ -36,6 +36,9 @@ def normalize(account: dict) -> dict:
             **{k: {str(i): int(n) for i, n in (c.get(k) or {}).items()}
                for k in ("bags", "bank", "mail", "ah")},
             "profs": {str(l): int(s) for l, s in (c.get("profs") or {}).items()},
+            # what the bags and the bank were worth when last seen (Farm.lua's prices, 1.43.0)
+            "worth": {k: int(v) for k, v in (c.get("worth") or {}).items()
+                      if k in ("bags", "bagsT", "bank", "bankT") and isinstance(v, (int, float))},
         }
     names = {str(i): n for i, n in (account.get("names") or {}).items() if isinstance(n, str)}
     return {"buys": rows("buys"), "sales": rows("sales"), "income": rows("income"),
@@ -82,6 +85,21 @@ def money(rows: list[str]) -> list[dict]:
                         "other": p[3] if len(p) > 3 else "", "who": p[4] if len(p) > 4 else ""})
         except ValueError:
             continue
+    return out
+
+
+def worth(chars: dict) -> dict:
+    """What every character's bags and bank were worth when the addon last saw them:
+    {"bags", "bank", "bagsT", "bankT" (newest), "chars": {name: {"bags", "bank", "bagsT", "bankT"}}}."""
+    out = {"bags": 0, "bank": 0, "bagsT": 0, "bankT": 0, "chars": {}}
+    for key, c in (chars or {}).items():
+        w = c.get("worth") or {}
+        if not w:
+            continue
+        out["chars"][c.get("name") or key] = w
+        for k in ("bags", "bank"):
+            out[k] += int(w.get(k) or 0)
+            out[k + "T"] = max(out[k + "T"], int(w.get(k + "T") or 0))
     return out
 
 
