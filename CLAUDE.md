@@ -310,7 +310,12 @@ that context.
   15 min of clicking it on the in-game Arbitrage page (ns.FlipIntent -> ForgeLedgerAccount.flipTags "id:t:route").
   flips.open_flips = FIFO leftovers so tagged, under 30 days; the Flips page's "Open (not sold yet)" chip values
   them at the cheapest listing where they'd sell (Arbitrage route's house, else yours) after the cut; "Not a flip"
-  untags one (settings flips_untagged, "id:t"). Ledger.lua also
+  untags one (settings flips_untagged, "id:t"). 1.49.1 (owner: after Send a new scan was waiting, or an old one
+  seemed unsent): the game re-sends REPLICATE_ITEM_LIST_UPDATE for its kept answer (e.g. after a reload at the AH)
+  and lastRead reset on reload, so the same answer became a new scan; now lastRead is saved (ForgeLedgerDB.lastRead)
+  and an answer counts only within ANSWER (5 min) of askedAt unless another addon asks. Scans loaded at
+  ADDON_LOADED are marked `saved` (on disk already): the waiting count and Send skip them, KEEP (now 6) drops them
+  first; Send during a browse scan keeps what it read. Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies

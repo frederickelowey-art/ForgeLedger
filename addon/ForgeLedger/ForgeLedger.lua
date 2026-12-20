@@ -15,7 +15,8 @@ local _, ns = ...
 
 local GAP = 15 * 60       -- the game allows one whole-house read every 15 minutes
 local STEP = 2500         -- auctions read per frame, so the game never stalls
-local KEEP = 4            -- scans kept until the app collects them (each is about 1-2 MB of text)
+local KEEP = 6            -- scans kept until the app collects them (a full read is about 1-2 MB of text, a browse less)
+local ANSWER = 300        -- a whole-house answer counts only this long after someone asked for it (1.49.1)
 local MIN_APART = 120     -- two answers closer than this are the same read seen twice
 
 local browsing, browseFinish   -- the browse scan in hand, and its end (defined with it, further down; 1.48.0)
@@ -58,8 +59,20 @@ local function othersScan()
   return nil
 end
 
+-- scans not yet written to disk: the ones loaded at login / reload are in the saved file already, waiting only for
+-- the app to take them, so they don't count (1.49.1, owner: after Send the status said a scan was still waiting)
+-- over KEEP: drop the oldest scan already on disk first, else the oldest
+local function trimScans(d)
+  while #d.scans > KEEP do
+    local drop = 1
+    for i, s in ipairs(d.scans) do if s.saved then drop = i; break end end
+    table.remove(d.scans, drop)
+  end
+end
+
 local function waiting()
-  local n = #db().scans
+  local n = 0
+  for _, s in ipairs(db().scans) do if not s.saved then n = n + 1 end end
   if n == 0 then return "" end
   return string.format(" %d scan%s wait%s for the app: log out, or press Send.", n, n == 1 and "" or "s", n == 1 and "s" or "")
 end
@@ -282,8 +295,9 @@ local function finish()
   local house = r.house or UnitFactionGroup("player")
   d.scans[#d.scans + 1] = { t = r.t, realm = GetRealmName(), faction = house,
                             player = UnitFactionGroup("player"), n = r.n, read = r.read, items = items }
-  while #d.scans > KEEP do table.remove(d.scans, 1) end
+  trimScans(d)
   lastRead = r.t
+  d.lastRead = r.t
   if house ~= "Neutral" then
     keepCheapest(r.t, items)
     keepDaily(r.t, items)
@@ -322,7 +336,12 @@ local function step()
 end
 
 local function onReplicate()
+  -- the game keeps the last answer and sends REPLICATE_ITEM_LIST_UPDATE again (item names arriving, a reload at
+  -- the auction house); lastRead lives in the saved data so a reload doesn't forget it, and an answer counts only
+  -- shortly after a read was asked for, by us or by another addon (1.49.1: a reload made the same answer a new scan)
+  lastRead = math.max(lastRead, db().lastRead or 0)
   if reading or time() - lastRead < MIN_APART then return end
+  if not othersScan() and time() - (db().askedAt or 0) > ANSWER then return end
   local n = C_AuctionHouse.GetNumReplicateItems() or 0
   if n == 0 then return end
   reading = { t = time(), n = n, at = 0, read = 0, items = {}, names = {}, house = ns.HouseFaction() }
@@ -365,7 +384,14 @@ end
 
 local function send()
   if reading then say("wait for the read to finish.") return end
-  if #db().scans == 0 then say("nothing to send yet.") return end
+  if browsing then browseFinish(true) end        -- keep what the browse scan read so far (a reload would lose it)
+  local fresh = 0
+  for _, s in ipairs(db().scans) do if not s.saved then fresh = fresh + 1 end end
+  if fresh == 0 then
+    say(#db().scans > 0 and "nothing new to send: the scans here are in the saved file already; the app takes them from there."
+        or "nothing to send yet.")
+    return
+  end
   ReloadUI()     -- the game writes saved data on a reload; the app picks it up from there
 end
 
@@ -427,6 +453,8 @@ frame:SetScript("OnEvent", function(_, event, arg)
     for _, s in ipairs(db().scans) do
       if (tonumber(s.t) or 0) > taken then keep[#keep + 1] = s end
     end
+    -- what's left was loaded from the saved file: on disk already, the app takes it from there
+    for _, s in ipairs(keep) do s.saved = true end
     db().scans = keep
     -- the same for recorded crafts (Leveling.lua): "t:spell:line:before:after:difficulty:overtime"
     local crafts = {}
@@ -626,7 +654,7 @@ browseFinish = function(stopped)
   d.scans[#d.scans + 1] = { t = b.t, kind = "browse", realm = GetRealmName(), faction = b.house,
                             player = UnitFactionGroup("player"), n = b.n, read = units, items = items,
                             partial = stopped or nil }
-  while #d.scans > KEEP do table.remove(d.scans, 1) end
+  trimScans(d)
   if b.house ~= "Neutral" then keepDaily(b.t, items) end
   say(string.format("browse scan%s: %s items, %s units listed (cheapest of each)%s.%s",
     stopped and " (stopped part way)" or "", num(b.n), num(units),
@@ -687,5 +715,5 @@ ns.ScanIdle = function() idleStatus() end
 ns.Send = send
 ns.ScanState = function()
   return { reading = reading and { at = reading.at, n = reading.n } or nil, lastRead = lastRead, open = open,
-           pending = #db().scans, others = othersScan(), auto = opts().autoScan }
+           pending = (function() local n = 0; for _, s in ipairs(db().scans) do if not s.saved then n = n + 1 end end; return n end)(), others = othersScan(), auto = opts().autoScan }
 end
