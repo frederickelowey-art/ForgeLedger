@@ -286,7 +286,12 @@ that context.
   every page waiting on that item (the Cancel page's undercut check used to take them alone) whichever kind they are;
   a Sell search without an answer in 5 s is asked again with SendSearchQuery (gear first uses SendSellSearchQuery),
   twice, then falls back to ForgeLedger's price; an undercut check without an answer in 6 s moves on. Not confirmed
-  in game which of these was the cause. Ledger.lua also
+  in game which of these was the cause. 1.47.5 (owner: Red Winter Clothes flips sold but not recorded): invoices
+  name the item only; C_Item.GetItemInfoInstant(name) finds only cached items (in the bags), so sales of items no
+  longer held were skipped. ns.IdByName falls back to GetItemInfo's link, then ForgeLedgerNames, ForgeLedgerData
+  items and ForgeLedgerAccount.names (whole-house reads); an unnamed sale isn't marked seen, so it's retried.
+  Identical invoices (item|count|bid|hour) now count apart: the nth such mail in the inbox gets "#n" on its seen
+  key (they counted once). Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies

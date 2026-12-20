@@ -206,22 +206,62 @@ local function scanBank()
   end
 end
 
--- an auction sold: the invoice names the item, the count and the price. Each is taken once; its
--- key is the time it was sent (worked out from the days it has left). Called for every mail when
--- the inbox is read, and for each one just before Open all takes it.
+-- an item's id from its name (invoices only name the item). The game's own lookup only finds items it has cached
+-- (e.g. in the bags), so everything sold off and gone used to be skipped (1.47.5, owner: Red Winter Clothes flips
+-- missing); then the names the addon keeps (every whole-house read, the app's Data.lua, the ledger's own).
+local byName, byNameSize = nil, -1
+local function idByName(name)
+  local id = C_Item and C_Item.GetItemInfoInstant and C_Item.GetItemInfoInstant(name)
+  if not id and GetItemInfoInstant then id = GetItemInfoInstant(name) end
+  if not id then
+    local link = select(2, (C_Item and C_Item.GetItemInfo or GetItemInfo)(name))
+    id = link and tonumber(link:match("item:(%d+)"))
+  end
+  if id then return id end
+  local a = acct()
+  local size = 0
+  for _ in pairs(a.names) do size = size + 1 end
+  if not byName or size ~= byNameSize then
+    byName, byNameSize = {}, size
+    for _, t in ipairs({ ForgeLedgerNames or {}, (ForgeLedgerData and ForgeLedgerData.items) or {}, a.names }) do
+      for k, v in pairs(t) do
+        if type(v) == "string" and tonumber(k) then byName[v:lower()] = tonumber(k) end
+      end
+    end
+  end
+  return byName[name:lower()]
+end
+ns.IdByName = idByName
+
+local function invoiceKey(i)
+  local ok, kind, itemName, _, bid, _, _, cut, _, _, _, n = pcall(GetInboxInvoiceInfo, i)
+  if not (ok and kind == "seller" and itemName and bid and bid > 0) then return nil end
+  local daysLeft = select(7, GetInboxHeaderInfo(i)) or 30
+  local sent = time() - math.floor((30 - daysLeft) * 86400)
+  return itemName .. "|" .. (n or 1) .. "|" .. bid .. "|", math.floor(sent / 3600), itemName, bid, cut, n, sent
+end
+
+-- an auction sold: the invoice names the item, the count and the price. Each is taken once; its key is the time
+-- it was sent (worked out from the days it has left), and, for identical sales (same item, count and price in
+-- the same hour, e.g. several of one item posted at one price), which of them it is in the inbox: they used to
+-- count once (1.47.5). Called for every mail when the inbox is read, and for each one just before Open all takes
+-- it. A sale whose item can't be named yet isn't marked as taken, so a later read tries again.
 function ns.TakeInvoice(i)
   local a, now = acct(), time()
-  local ok, kind, itemName, _, bid, _, _, cut, _, _, _, n = pcall(GetInboxInvoiceInfo, i)
-  if not (ok and kind == "seller" and itemName and bid and bid > 0) then return end
-  local daysLeft = select(7, GetInboxHeaderInfo(i)) or 30
-  local sent = now - math.floor((30 - daysLeft) * 86400)
-  local hour = math.floor(sent / 3600)
-  local key = itemName .. "|" .. (n or 1) .. "|" .. bid .. "|"
-  if a.seen[key .. hour] or a.seen[key .. (hour - 1)] or a.seen[key .. (hour + 1)] then return end
-  local id = C_Item and C_Item.GetItemInfoInstant and C_Item.GetItemInfoInstant(itemName)
-  if not id and GetItemInfoInstant then id = GetItemInfoInstant(itemName) end
+  local key, hour, itemName, bid, cut, n, sent = invoiceKey(i)
+  if not key then return end
+  local nth = 1
+  for j = 1, i - 1 do
+    local k2, h2 = invoiceKey(j)
+    if k2 == key and math.abs(h2 - hour) <= 1 then nth = nth + 1 end
+  end
+  local suffix = nth > 1 and ("#" .. nth) or ""
+  for _, h in ipairs({ hour, hour - 1, hour + 1 }) do
+    if a.seen[key .. h .. suffix] then return end
+  end
+  local id = idByName(itemName)
   if id then
-    a.seen[key .. hour] = now
+    a.seen[key .. hour .. suffix] = now
     -- which house sold it: its cut (5% faction, 15% neutral, rounded down; told apart from 1s up), else the
     -- sender's name (1.47.0, flips)
     local house
@@ -233,6 +273,8 @@ function ns.TakeInvoice(i)
       elseif type(sender) == "string" and sender ~= "" then house = UnitFactionGroup("player") or "Horde" end
     end
     ns.RecordSale(id, n or 1, bid / math.max(1, n or 1), house and ("Auction@" .. house) or "Auction", sent)
+  elseif ns.debug then
+    ns.say("ledger: couldn't tell which item \"" .. itemName .. "\" is; its sale waits for the next mailbox visit.")
   end
 end
 
