@@ -158,6 +158,68 @@ local function keepDaily(t, items)
   end
 end
 
+-- Auctionator's price database, copied once (owner's ask, 1.41.1): Auctionator.Database.db, as Auctionator
+-- loads it, is { [key] = { l = {[day] = lowest low}, h = {[day] = highest low}, a = {[day] = most listed} } },
+-- key the item id (or "gr:id:..." for gear), day counted from 1 Jan 2020 local time. Each day merges with ours,
+-- the lower price kept; 21 days at most. Done in batches so login doesn't stutter.
+local function importAuctionator()
+  local a = ns.acct and ns.acct() or nil
+  local adb = Auctionator and Auctionator.Database and Auctionator.Database.db
+  local day0 = Auctionator and Auctionator.Constants and Auctionator.Constants.SCAN_DAY_0
+  if not a or a.auctionatorDaily or type(adb) ~= "table" or not day0 then return end
+  local d = dailyTable()
+  local oldest = (math.floor(time() / 86400) - (DAYS_KEPT - 1)) * 86400
+  local keys = {}
+  for k in pairs(adb) do keys[#keys + 1] = k end
+  local i, items, days = 1, 0, 0
+  local function batch()
+    local stop = math.min(#keys, i + 499)
+    for j = i, stop do
+      local k = keys[j]
+      local e = adb[k]
+      local id = tonumber(k) or tonumber(tostring(k):match("^gr:(%d+)"))
+      if id and type(e) == "table" and type(e.h) == "table" then
+        -- ours and theirs, by UTC day start
+        local merged = {}
+        for ent in (d[id] or ""):gmatch("[^,]+") do
+          local ed, eu, en = ent:match("^(%d+):(%d+):(%d+)")
+          if ed then merged[tonumber(ed)] = { tonumber(eu), tonumber(en) } end
+        end
+        local added = false
+        for dk, high in pairs(e.h) do
+          local low = (e.l and e.l[dk]) or high
+          local n = e.a and e.a[dk] or 0
+          local day = math.floor((day0 + (tonumber(dk) or 0) * 86400 + 43200) / 86400) * 86400
+          if day >= oldest and tonumber(low) then
+            local cur = merged[day]
+            if not cur or low < cur[1] then merged[day] = { low, n }; added = true; days = days + 1 end
+          end
+        end
+        if added then
+          local order = {}
+          for day in pairs(merged) do order[#order + 1] = day end
+          table.sort(order, function(x, y) return x > y end)
+          local parts = {}
+          for m = 1, math.min(#order, DAYS_KEPT) do
+            local x = merged[order[m]]
+            parts[m] = order[m] .. ":" .. x[1] .. ":" .. (x[2] or 0)
+          end
+          d[id] = table.concat(parts, ",")
+          items = items + 1
+        end
+      end
+    end
+    i = stop + 1
+    if i <= #keys then
+      C_Timer.After(0, batch)
+    else
+      a.auctionatorDaily = time()
+      say(string.format("copied Auctionator's price history: %d days of prices for %d items.", days, items))
+    end
+  end
+  batch()
+end
+
 function ns.Daily(id)
   local d = ForgeLedgerAccount and ForgeLedgerAccount.daily
   return d and d[id]
@@ -297,7 +359,13 @@ frame:RegisterEvent("ADDON_LOADED")
 frame:RegisterEvent("AUCTION_HOUSE_SHOW")
 frame:RegisterEvent("AUCTION_HOUSE_CLOSED")
 frame:RegisterEvent("REPLICATE_ITEM_LIST_UPDATE")
+frame:RegisterEvent("PLAYER_ENTERING_WORLD")
 frame:SetScript("OnEvent", function(_, event, arg)
+  if event == "PLAYER_ENTERING_WORLD" then
+    frame:UnregisterEvent("PLAYER_ENTERING_WORLD")
+    C_Timer.After(10, function() pcall(importAuctionator) end)     -- once Auctionator has decoded its database
+    return
+  end
   if event == "ADDON_LOADED" and arg == "ForgeLedger" then
     -- scans the app has already taken (it says so in Collected.lua) are dropped here
     local taken = tonumber(ForgeLedgerCollected) or 0

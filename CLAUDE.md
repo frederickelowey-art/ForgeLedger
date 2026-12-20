@@ -217,7 +217,10 @@ that context.
   (owner's ask, "our own price records like Auctionator"): ForgeLedgerAccount `daily` = {id = "day:unit:units,..."},
   the lowest price per UTC day for 21 days, from every whole-house read (keepDaily) and the auction window's Buy /
   Sell searches (ns.RecordPrice); another in-game exception like `cheapest` (ledger.normalize ignores it). Price
-  history shows per day the lowest of the in-game record, the app's scans and Umbral's. Ledger.lua also
+  history shows per day the lowest of the in-game record, the app's scans and Umbral's. 1.41.1: Auctionator's
+  price database copied into `daily` once (10 s after entering the world, in batches; Auctionator.Database.db
+  {key = {l, h, a}} by day since SCAN_DAY_0 = 1 Jan 2020 local; key = item id or "gr:id:..."; lower price wins;
+  `auctionatorDaily` marks it done). Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies
