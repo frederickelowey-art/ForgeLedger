@@ -64,7 +64,9 @@ local function waiting()
 end
 
 local function setStatus(text)
+  ns.scanStatus = text
   if panel then panel.status:SetText(text) end
+  if ns.OnScanStatus then pcall(ns.OnScanStatus, text) end     -- the ForgeLedger auction window's header
 end
 
 local function idleStatus()
@@ -332,6 +334,7 @@ function ns.LiveMin(id)
   return tonumber(unit), tonumber(units), tonumber(t), c.t
 end
 ns.Scan = function() ask(true) end
+ns.ScanIdle = function() idleStatus() end
 ns.Send = send
 ns.ScanState = function()
   return { reading = reading and { at = reading.at, n = reading.n } or nil, lastRead = lastRead, open = open,

@@ -16,6 +16,7 @@ local BAG_ROWS, RESULT_ROWS, CANCEL_ROWS = 24, 13, 23
 local DUR_HOURS = { 2, 8, 24 }          -- Forever's three auction durations (index 1 / 2 / 3)
 
 local U, C, hex, text, tex, panel, flatButton, paint
+local ahUI                              -- Blizzard's auction window aside / back (defined with the window)
 local A                                -- the window
 local page = "buy"
 local sell = { list = {}, offset = 0, results = {} }
@@ -1697,6 +1698,10 @@ local function refreshBuy()
   buy.lNote:SetText(not buy.lSearched and "Searching..." or (#L == 0 and "None listed." or ""))
 end
 
+function ns.OnScanStatus(t)
+  if A and A.scanStatus then A.scanStatus:SetText(t or "") end
+end
+
 -- the shopping list's reagent clicks search here when this window is open (UI.lua)
 function ns.AuctionBuySearch(name)
   if not (A and A:IsShown() and ahOpen) then return false end
@@ -1756,6 +1761,41 @@ local function build()
   end
   local close = flatButton(head, "x", 28, 28, function() o().open = false; A:Hide() end)
   close:SetPoint("RIGHT", -PAD, 0)
+  close:SetScript("OnEnter", function(self)
+    self:SetBackdropColor(hex(C.hover))
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM"); GameTooltip:SetText("Close ForgeLedger's auction window")
+    GameTooltip:AddLine("Blizzard's auction window comes back, and stays until you open this again with the button at its top left.", 1, 1, 1, true)
+    GameTooltip:Show()
+  end)
+  close:SetScript("OnLeave", function(self) self:SetBackdropColor(hex(C.panel2)); GameTooltip:Hide() end)
+  -- Blizzard's window for this visit only (as the mail window's switch)
+  local wow = flatButton(head, "WoW UI", 64, 28, function() A:Hide() end)
+  wow:SetPoint("RIGHT", close, "LEFT", -6, 0)
+  -- the whole-house scan (ForgeLedger.lua): status, Scan and Send, moved here from Blizzard's window (1.38.0)
+  local sendB = flatButton(head, "Send", 56, 28, function() if ns.Send then ns.Send() end end)
+  sendB:SetPoint("RIGHT", wow, "LEFT", -14, 0)
+  sendB:SetScript("OnEnter", function(self)
+    self:SetBackdropColor(hex(C.hover))
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM"); GameTooltip:SetText("Send to ForgeLedger")
+    GameTooltip:AddLine("Reloads the interface, which makes the game save the scans so the app can take them. Logging out does the same.", 1, 1, 1, true)
+    GameTooltip:Show()
+  end)
+  sendB:SetScript("OnLeave", function(self) self:SetBackdropColor(hex(C.panel2)); GameTooltip:Hide() end)
+  local scanB = flatButton(head, "Scan", 56, 28, function() if ns.Scan then ns.Scan() end end, true)
+  scanB:SetPoint("RIGHT", sendB, "LEFT", -6, 0)
+  scanB:SetScript("OnEnter", function(self)
+    self:SetBackdropColor(hex(C.hover))
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM"); GameTooltip:SetText("Read the whole auction house")
+    GameTooltip:AddLine("Happens by itself a few seconds after the auction house opens, then every 15 minutes while it's open (the game allows one read per 15 minutes).", 1, 1, 1, true)
+    GameTooltip:Show()
+  end)
+  scanB:SetScript("OnLeave", function(self) self:SetBackdropColor(hex(C.sel)); GameTooltip:Hide() end)
+  A.scanStatus = text(head, "GameFontHighlightSmall", C.muted)
+  A.scanStatus:SetPoint("RIGHT", scanB, "LEFT", -8, 0)
+  A.scanStatus:SetWidth(200)
+  A.scanStatus:SetJustifyH("RIGHT")
+  A.scanStatus:SetWordWrap(true)
+  A.scanStatus:SetMaxLines(2)
   local line = tex(A, C.border, "ARTWORK")
   line:SetPoint("TOPLEFT", 0, -46); line:SetPoint("TOPRIGHT", 0, -46); line:SetHeight(1)
   buildSell(A)
@@ -1773,7 +1813,7 @@ local function build()
       pcall(self.SetPropagateKeyboardInput, self, true)
     end
   end)
-  A:SetScript("OnHide", function() GameTooltip:Hide() end)
+  A:SetScript("OnHide", function() GameTooltip:Hide(); pcall(ahUI, true) end)
 end
 
 function ns.RefreshAuction()
@@ -1785,15 +1825,54 @@ function ns.RefreshAuction()
   if page == "sell" then refreshSell() elseif page == "buy" then refreshBuy() else refreshCancel() end
 end
 
+-- Blizzard's auction window steps aside while ours is open (owner's ask, 1.38.0). Hiding it would close the
+-- auction house, so it moves off-screen, held there by a SetPoint hook, as Mail.lua does with the mailbox.
+local ahAway, ahHooked, ahIgnore, ahRestore = false, false, false, nil
+local function ahSave()
+  local p, rel, rp, x, y = AuctionHouseFrame:GetPoint(1)
+  if p then ahRestore = { p, rel, rp, x, y } end
+end
+local function ahMove()
+  if InCombatLockdown() and AuctionHouseFrame:IsProtected() then return end
+  ahIgnore = true
+  AuctionHouseFrame:ClearAllPoints()
+  AuctionHouseFrame:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 100000, 100000)
+  ahIgnore = false
+end
+ahUI = function(show)
+  if not AuctionHouseFrame then return end
+  if not ahHooked then
+    ahHooked = true
+    hooksecurefunc(AuctionHouseFrame, "SetPoint", function()
+      if ahAway and not ahIgnore then ahSave(); ahMove() end
+    end)
+  end
+  if show then
+    if ahAway then
+      ahAway = false
+      if ahRestore and not (InCombatLockdown() and AuctionHouseFrame:IsProtected()) then
+        ahIgnore = true
+        AuctionHouseFrame:ClearAllPoints()
+        AuctionHouseFrame:SetPoint(unpack(ahRestore))
+        ahIgnore = false
+      end
+    end
+  else
+    if not ahAway then ahSave(); ahAway = true end
+    ahMove()
+  end
+end
+
 local function place()
   A:ClearAllPoints()
   local pos = o().pos
   if type(pos) == "table" and pos[1] then
     A:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", pos[1], pos[2])
-  elseif AuctionHouseFrame then
-    A:SetPoint("TOPLEFT", AuctionHouseFrame, "TOPRIGHT", 6, 0)
+  elseif AuctionHouseFrame and not ahAway and AuctionHouseFrame:GetLeft() then
+    -- where Blizzard's window is, since it steps aside
+    A:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", AuctionHouseFrame:GetLeft(), AuctionHouseFrame:GetTop())
   else
-    A:SetPoint("CENTER")
+    A:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 20, -110)
   end
 end
 
@@ -1802,6 +1881,9 @@ function ns.ShowAuction()
   place()
   sell.dirty = true
   A:Show()
+  if ahOpen then pcall(ahUI, false) end
+  A.scanStatus:SetText(ns.scanStatus or "")
+  if ns.ScanIdle then pcall(ns.ScanIdle) end
   if ahOpen then pcall(C_AuctionHouse.QueryOwnedAuctions, {}) end
   ns.RefreshAuction()
 end

@@ -198,7 +198,11 @@ that context.
   items PlaceBid at the buyout (ns.BuyKey lets Leveling.lua's PlaceBid hook record it). Shopping-list reagent
   clicks search here when the window is open (ns.AuctionBuySearch). Options (1.37.0, Auctionator's Extended Search
   Options in a drop-down panel; `ForgeLedgerOptions.auction.buyOpts`): required level min/max (query minLevel /
-  maxLevel), item level, buyout price and rarity (filtering the browse results here), quantity to buy. Ledger.lua also
+  maxLevel), item level, buyout price and rarity (filtering the browse results here), quantity to buy. 1.38.0 (owner's
+  ask): the scan status, Scan and Send sit in this window's header (ForgeLedger.lua setStatus -> ns.OnScanStatus;
+  the auto scan 3 s after opening, then every 15 min, was already there), and Blizzard's AuctionHouseFrame moves
+  off-screen while it's open (SetPoint hook, as Mail.lua; hiding it would close the AH), back on × / "WoW UI"
+  (this visit) / closing. Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies
