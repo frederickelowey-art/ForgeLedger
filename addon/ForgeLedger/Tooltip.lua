@@ -95,44 +95,44 @@ local function line(tt, left, right, indent, color)
   tt:AddDoubleLine((indent and "  " or "") .. left, right or "", color[1], color[2], color[3], 1, 1, 1)
 end
 
--- how many items the hovered slot holds (bags, bank, merchant, buyback, equipped, guild bank), as Auctionator
--- reads it; 1 when unknown
-local function slotCount(tt)
+-- how many to price when Shift is held (owner's ask, 1.35.2: everything you have, not one stack):
+-- an item in your bags or bank, or shown by a link or a ForgeLedger window: all of it this character holds
+-- (bags, plus the bank when hovering the bank); a merchant, buyback, equipped or guild bank slot: that slot's count
+local function shiftCount(tt, id)
   local info = tt.processingInfo
   local args = info and info.getterArgs
   local getter = info and info.getterName
-  local n
+  local function held(bank)
+    local n = C_Item.GetItemCount and C_Item.GetItemCount(id, bank) or (GetItemCount and GetItemCount(id, bank)) or 0
+    return n > 0 and n or nil
+  end
   if getter == "GetBagItem" and args then
+    local bags = ns.Containers and ns.Containers() or {}
+    local inBags = false
+    for _, b in ipairs(bags) do if b == args[1] then inBags = true end end
     local loc = ItemLocation:CreateFromBagAndSlot(args[1], args[2])
-    if C_Item.DoesItemExist(loc) then n = C_Item.GetStackCount(loc) end
+    local slot = C_Item.DoesItemExist(loc) and C_Item.GetStackCount(loc) or nil
+    return held(not inBags) or slot, inBags and "in your bags" or "in your bags and bank"
   elseif getter == "GetInventoryItem" and args then
-    n = GetInventoryItemCount(args[1], args[2])
+    return GetInventoryItemCount(args[1], args[2]), nil
   elseif getter == "GetMerchantItem" and args then
     local i = C_MerchantFrame and C_MerchantFrame.GetItemInfo and C_MerchantFrame.GetItemInfo(args[1])
-    n = i and i.stackCount or select(4, GetMerchantItemInfo and GetMerchantItemInfo(args[1]))
+    return i and i.stackCount or select(4, GetMerchantItemInfo and GetMerchantItemInfo(args[1])), nil
   elseif getter == "GetBuybackItem" and args then
-    n = select(4, GetBuybackItemInfo(args[1]))
+    return select(4, GetBuybackItemInfo(args[1])), nil
   elseif getter == "GetGuildBankItem" and args then
-    n = select(2, GetGuildBankItemInfo(args[1], args[2]))
+    return select(2, GetGuildBankItemInfo(args[1], args[2])), nil
   end
-  if not n then
-    -- older clients: the button the tooltip belongs to
-    local owner = tt.GetOwner and tt:GetOwner()
-    if owner and owner.GetBagID and owner.GetID then
-      local ok, loc = pcall(ItemLocation.CreateFromBagAndSlot, ItemLocation, owner:GetBagID(), owner:GetID())
-      if ok and loc and C_Item.DoesItemExist(loc) then n = C_Item.GetStackCount(loc) end
-    end
-  end
-  return (n and n > 0) and n or 1
+  return held(false), "in your bags"
 end
 
 local function addLines(tt, id)
   if not id or (ns.opts and ns.opts().tooltip == false) then return end
-  -- Shift shows the prices for the whole stack (owner's ask, 1.35.1, as Auctionator does)
-  local stack = 1
+  -- Shift shows the prices for everything you have (owner's ask, 1.35.1 / 1.35.2, after Auctionator's stack prices)
+  local stack, where = 1, nil
   if IsShiftKeyDown() then
-    local ok, n = pcall(slotCount, tt)
-    stack = ok and n or 1
+    local ok, n, w = pcall(shiftCount, tt, id)
+    if ok and n and n > 1 then stack, where = n, w end
   end
   local xs = stack > 1 and (" x" .. stack) or ""
   local function sm(c) return money(c and c * stack) end
@@ -156,7 +156,12 @@ local function addLines(tt, id)
   if not (v or live or (sell and sell > 0) or craft or refines or hist or held > 0) then return end
 
   tt:AddLine(" ")
-  tt:AddLine("ForgeLedger", GOLD[1], GOLD[2], GOLD[3])
+  if stack > 1 then
+    tt:AddDoubleLine("ForgeLedger", "for " .. stack .. (where and (" " .. where) or ""), GOLD[1], GOLD[2], GOLD[3],
+      MUTED[1], MUTED[2], MUTED[3])
+  else
+    tt:AddLine("ForgeLedger", GOLD[1], GOLD[2], GOLD[3])
+  end
   local basis = ForgeLedgerPrices and ForgeLedgerPrices.basis or "market"
   -- the price: the cheapest listing (owner's ask, 1.30.0), from whichever scan is newer, the in-game read
   -- or the app's, with how long ago it was scanned
@@ -274,3 +279,21 @@ else
   hook(GameTooltip)
   if ItemRefTooltip then hook(ItemRefTooltip) end
 end
+
+-- Shift pressed or released while hovering: Blizzard redraws slot tooltips (bags, merchant) itself; tooltips shown
+-- from a link or an item id (ForgeLedger's windows, Auctionator's lists) are redrawn here by re-entering their owner
+local SLOT_GETTERS = { GetBagItem = true, GetInventoryItem = true, GetMerchantItem = true, GetBuybackItem = true,
+                       GetGuildBankItem = true }
+local mod = CreateFrame("Frame")
+mod:RegisterEvent("MODIFIER_STATE_CHANGED")
+mod:SetScript("OnEvent", function(_, _, key)
+  if key ~= "LSHIFT" and key ~= "RSHIFT" then return end
+  local tt = GameTooltip
+  if not (tt and tt:IsShown()) then return end
+  local info = tt.processingInfo
+  if info and SLOT_GETTERS[info.getterName] then return end
+  local owner = tt:GetOwner()
+  if not owner or not owner.IsMouseOver or not owner:IsMouseOver() then return end
+  local enter = owner.GetScript and owner:GetScript("OnEnter")
+  if enter then pcall(enter, owner) end
+end)
