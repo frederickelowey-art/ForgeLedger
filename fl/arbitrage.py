@@ -1,4 +1,4 @@
-"""The Arbitrage tab (owner's ask, 1.45.0; a prototype): buying on one auction house and selling on the other,
+"""The Arbitrage tab (owner's ask, 1.45.0; finished 1.45.1): buying on one auction house and selling on the other,
 your faction's house and the neutral (Blackwater) one, both ways. Any character can use the neutral house, so a
 trade is: buy here, walk to Booty Bay / Gadgetzan / Everlook (or back), post there.
 

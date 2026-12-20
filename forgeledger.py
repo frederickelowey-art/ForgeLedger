@@ -2255,7 +2255,7 @@ class App(tk.Tk):
 
     # ================================================================== arbitrage page
     def _build_arbitrage(self, parent):
-        """Prototype (owner's ask, 1.45.0): buy on one house, sell on the other (your faction's and the neutral
+        """Owner's ask (1.45.0; finished 1.45.1): buy on one house, sell on the other (your faction's and the neutral
         one), both ways, with fl/arbitrage.py's numbers."""
         page = tk.Frame(parent, bg=PANEL)
         head = tk.Frame(page, bg=PANEL)
@@ -2407,7 +2407,7 @@ class App(tk.Tk):
                 f"Neutral sales aren't measured yet ({n_hours:,.0f} h of snapshots; a day is needed), so Horde → "
                 f"Neutral trades are capped at what's listed there now and show \"no data\".")
         self.ab_note.configure(text=(
-            f"Prototype. {len(shown):,} trades shown, {engine.gold_short(total)} profit if all of them sell. "
+            f"{len(shown):,} trades shown, {engine.gold_short(total)} profit if all of them sell. "
             f"Your house's prices {ago(self.prices.get('updated'))} ({src}); the neutral {n.get('house_name') or 'house'} "
             f"{ago(n.get('updated'))}. Buy up the cheapest listings on one house while they cost less than the other "
             f"house's cheapest after its cut (15% neutral, 5% yours) and the deposits you'd expect to lose; at most "

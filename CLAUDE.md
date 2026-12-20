@@ -254,8 +254,8 @@ that context.
   group as yours (#116 for #113; settings neutral_house_id overrides) into prices_neutral.json (items, tracked
   history 14 days, daily lows of every item 60 days); in-game neutral reads fold in there too (same_house against
   it). Not used for anything yet (owner: later, cross-market trades); the Market tab's note says it's recorded.
-  Measured 19 Dec: 4,101 items, neutral cheapest ~1.66x Horde's. 1.45.0: the Arbitrage tab (prototype, owner's
-  ask; fl/arbitrage.py): per item and direction (Horde -> Neutral, Neutral -> Horde) buy up the other house's ladder
+  Measured 19 Dec: 4,101 items, neutral cheapest ~1.66x Horde's. 1.45.0: the Arbitrage tab (owner's ask; a prototype
+  until 1.45.1, when the owner approved it as is; fl/arbitrage.py): per item and direction (Horde -> Neutral, Neutral -> Horde) buy up the other house's ladder
   while a unit costs less than net = engine.sell_price(selling house) x (1 - cut: 5% / 15% neutral) - expected lost
   deposits (neutral deposit rate 0.25); capped at the selling house's sold/day x 1 day (Horde: _item_per_day;
   neutral: its own sale detection, store.update_neutral now diffs snapshot_neutral.json for every item like ours,
