@@ -315,7 +315,15 @@ that context.
   and lastRead reset on reload, so the same answer became a new scan; now lastRead is saved (ForgeLedgerDB.lastRead)
   and an answer counts only within ANSWER (5 min) of askedAt unless another addon asks. Scans loaded at
   ADDON_LOADED are marked `saved` (on disk already): the waiting count and Send skip them, KEEP (now 6) drops them
-  first; Send during a browse scan keeps what it read. Ledger.lua also
+  first; Send during a browse scan keeps what it read. 1.50.0 (owner's ask: irregularly low listings matter most
+  for Arbitrage; highlight higher margin + wider spread): nothing drops low listings on the buying side (the
+  ladder keeps the cheapest levels; only the selling price has guards: stray units, SPIKE). arbitrage.find adds
+  buy_median (buying house's 7-day median daily low), dip = cheapest / that, spread = sell / buy avg, and
+  deal(o): 0 / 1 (return >= DEAL_ROI 50%, profit >= 1g) / 2 (return >= BIG_ROI 100%, or a deal with dip <= DIP 0.7);
+  needs sell_median (no usual selling price = no deal: unmeasured thin markets gave x500 "returns"). On real data:
+  2,704 trades, 5 deals, 11 big. Tab: Spread and "Buy vs usual" columns, "Deals only" chip, rows tinted (ui.Table
+  row "bg" / "mark"); ForgeLedgerArb rows gain deal:dip:spread; the in-game page tints rows and has the chip too.
+  Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies

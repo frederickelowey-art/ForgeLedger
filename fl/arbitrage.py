@@ -48,6 +48,28 @@ def median_low(daily: list, now: float, days: int = 7):
     return statistics.median(lows) if lows else None
 
 
+# Highlighting (owner's ask, 1.50.0: "higher margin with a wider price spread"; irregularly low listings are what
+# they look for). A deal: return >= DEAL_ROI and >= DEAL_MIN profit; a big deal: return >= BIG_ROI. A low listing:
+# the cheapest on the buying house is at most DIP of that house's usual daily low (7-day median, days before today).
+DEAL_ROI = 0.5
+BIG_ROI = 1.0
+DEAL_MIN = 10000        # 1g
+DIP = 0.7
+
+
+def deal(o: dict) -> int:
+    """0 = ordinary, 1 = deal, 2 = big deal (return over BIG_ROI, or a deal bought from an unusually low listing)."""
+    roi = o.get("roi") or 0
+    # the selling price must be checkable against its usual daily low: with no price history there, a huge "return"
+    # is usually one odd listing on a thin market (Trophy Raptor Skull at x500 on the first try)
+    if not o.get("sell_median"):
+        return 0
+    if roi < DEAL_ROI or o.get("profit", 0) < DEAL_MIN:
+        return 0
+    low = o.get("dip") is not None and o["dip"] <= DIP
+    return 2 if roi >= BIG_ROI or low else 1
+
+
 def opportunity(iid, buy_p: dict, sell_p: dict, sell_house: str, vendor_sell, sell_per_day, sale_rate,
                 days: float = 1.0, budget: int | None = None, hours: int = 24, usual=None) -> dict | None:
     """One item, one direction. None when nothing can be bought below the net selling price.
@@ -111,8 +133,12 @@ def find(horde: dict, neutral: dict, vendor_sell, per_day, sale_rate, daily, now
                             sale_rate(sell_house, iid), days, budget, hours, usual=med)
             if not o:
                 continue
+            buy_med = median_low(daily(buy_house, iid) or [], now)
             o.update(buy=buy_house, sell_house=sell_house, sell_median=med,
-                     stable=(o["sell_now"] / med) if med else None)
+                     stable=(o["sell_now"] / med) if med else None,
+                     buy_median=buy_med, dip=(o["buy_min"] / buy_med) if buy_med else None,
+                     spread=o["sell"] / o["buy_avg"] if o["buy_avg"] else None)
+            o["deal"] = deal(o)
             out.append(o)
     out.sort(key=lambda o: -o["profit"])
     return out

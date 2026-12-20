@@ -10,6 +10,7 @@ local C = {
   bg = "#0e0e10", panel = "#16161a", panel2 = "#1d1d22", stripe = "#1a1a1e", hover = "#24242a",
   border = "#2b2b31", sel = "#3a3018", text = "#e6e6e6", muted = "#8b8b93", dim = "#5c5c63",
   gold = "#f5c400", goldSoft = "#e8b64c", title = "#f3e2b3", good = "#4cd964", bad = "#ff5a5a",
+  deal = "#7fd67f", dealBg = "#1b2419", big = "#ffd84a", bigBg = "#262a14",   -- Arbitrage highlights (1.50.0)
   orange = "#ff8040", yellow = "#ffff00", green = "#40c040", gray = "#808080",
 }
 local CHIP = {
@@ -1186,7 +1187,8 @@ local function arbTrades()
     if id then
       local x = { id = id, route = f[2], n = tonumber(f[3]) or 0, buy = tonumber(f[4]), top = tonumber(f[5]),
                   sell = tonumber(f[6]), net = tonumber(f[7]), profit = tonumber(f[8]) or 0,
-                  perDay = tonumber(f[9]), measured = f[10] == "1", stable = tonumber(f[11]) }
+                  perDay = tonumber(f[9]), measured = f[10] == "1", stable = tonumber(f[11]),
+                  deal = tonumber(f[12]) or 0, dip = tonumber(f[13]), spread = tonumber(f[14]) }
       x.each = (x.net and x.buy) and (x.net - x.buy) or nil
       x.buyHouse = x.route == "hn" and (UnitFactionGroup("player") or "Horde") or "Neutral"
       x.sellHouse = x.route == "hn" and "Neutral" or (UnitFactionGroup("player") or "Horde")
@@ -1249,6 +1251,8 @@ local function buildArb(parent)
   ab.steadyChip:SetPoint("LEFT", ab.measuredChip, "RIGHT", 6, 0)
   ab.minChip = chip(p, "1g+ profit", C.gold, flag("min1g"))
   ab.minChip:SetPoint("LEFT", ab.steadyChip, "RIGHT", 6, 0)
+  ab.dealChip = chip(p, "Deals only", C.big, flag("deals"))
+  ab.dealChip:SetPoint("LEFT", ab.minChip, "RIGHT", 6, 0)
 
   local head = CreateFrame("Frame", nil, p)
   head:SetHeight(20)
@@ -1335,7 +1339,7 @@ local function buildArbDetail(parent, slot)
   d.sub = text(d, "GameFontHighlightSmall", C.dim)
   d.sub:SetPoint("BOTTOMLEFT", d.icon, "BOTTOMRIGHT", 8, 1)
   d.lines = {}
-  for i = 1, 16 do
+  for i = 1, 19 do
     local l = CreateFrame("Frame", nil, d)
     l:SetHeight(16)
     l:SetPoint("TOPLEFT", 12, -56 - (i - 1) * 17); l:SetPoint("RIGHT", -12, 0)
@@ -1384,6 +1388,14 @@ local function renderArbDetail()
     x.measured and C.text or C.dim)
   if x.stable then row("vs its 7-day low", string.format("%+d%%", math.floor((x.stable - 1) * 100 + 0.5))) end
   head("Result")
+  if x.deal > 0 then
+    row(x.deal == 2 and "Big deal" or "Deal", x.spread and string.format("sells at x%.2f", x.spread) or "",
+      x.deal == 2 and C.big or C.deal)
+  end
+  if x.dip then
+    row("Cheapest vs usual low here", string.format("%+d%%", math.floor((x.dip - 1) * 100 + 0.5)),
+      x.dip <= 0.7 and C.good or C.text)
+  end
   if x.each then row("Margin each", smoney(math.floor(x.each + 0.5)), C.good) end
   row("Profit", smoney(math.floor(x.profit + 0.5)), C.good)
   for i, e in ipairs(out) do
@@ -1418,6 +1430,7 @@ function ns.RefreshArb()
       if ok and ab.measured and not x.measured then ok = false end
       if ok and ab.steady and not (x.stable and x.stable <= steady) then ok = false end
       if ok and ab.min1g and x.profit < 10000 then ok = false end
+      if ok and ab.deals and x.deal == 0 then ok = false end
       if ok then list[#list + 1] = x end
     end
     local key = ab.sort
@@ -1437,7 +1450,7 @@ function ns.RefreshArb()
     b.fs:SetText(b.col[1] .. (on and (ab.desc and " v" or " ^") or "")); paint(b.fs, on and C.gold or C.muted)
   end
   for _, b in ipairs(ab.chips) do b:SetOn(b.key == ab.route) end
-  ab.measuredChip:SetOn(ab.measured); ab.steadyChip:SetOn(ab.steady); ab.minChip:SetOn(ab.min1g)
+  ab.measuredChip:SetOn(ab.measured); ab.steadyChip:SetOn(ab.steady); ab.minChip:SetOn(ab.min1g); ab.dealChip:SetOn(ab.deals)
   ab.offset = math.max(0, math.min(ab.offset, #list - AROWS))
   ab.selX = nil
   if ab.sel then for _, x in ipairs(all) do if x.id .. x.route == ab.sel then ab.selX = x end end end
@@ -1448,7 +1461,9 @@ function ns.RefreshArb()
     r.x = x
     if x then
       r:Show()
-      r.bg:SetColorTexture(hex(C.stripe)); r.bg:SetShown(i % 2 == 0)
+      -- deals tinted green, big deals yellow (1.50.0, as in the app)
+      local tint = x.deal == 2 and C.bigBg or (x.deal == 1 and C.dealBg or nil)
+      r.bg:SetColorTexture(hex(tint or C.stripe)); r.bg:SetShown(tint ~= nil or i % 2 == 0)
       r.sel:SetShown(x.id .. x.route == ab.sel)
       r.icon:SetTexture(C_Item.GetItemIconByID and C_Item.GetItemIconByID(x.id) or 134400)
       local c = r.cells
@@ -1458,7 +1473,8 @@ function ns.RefreshArb()
       c[4]:SetText(x.sell and smoney(x.sell) or "-"); paint(c[4], C.text)
       c[5]:SetText(x.each and smoney(math.floor(x.each + 0.5)) or "-"); paint(c[5], C.good)
       c[6]:SetText(tostring(x.n)); paint(c[6], C.text)
-      c[7]:SetText(smoney(math.floor(x.profit + 0.5))); paint(c[7], C.good)
+      c[7]:SetText(smoney(math.floor(x.profit + 0.5)))
+      paint(c[7], x.deal == 2 and C.big or C.good)
       c[8]:SetText(x.perDay and string.format(x.perDay < 10 and "%.1f" or "%.0f", x.perDay) or "no data")
       paint(c[8], x.measured and C.text or C.dim)
       local st = x.stable

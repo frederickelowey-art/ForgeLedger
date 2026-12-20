@@ -31,7 +31,9 @@ from fl.ui import (BAD, BG, BORDER, DIM, GOLD, GOLD_SOFT, GOOD, MUTED, PANEL, PA
                    TEXT, TITLE)
 
 APP = "ForgeLedger"
-STEADY = 1.25   # Arbitrage: a selling price within 25% of its 7-day median daily low counts as steady (= arbitrage.SPIKE)
+STEADY = 1.25
+# Arbitrage highlighting (1.50.0): (row tint, accent) for a deal and a big deal (arbitrage.deal)
+DEAL_COLORS = {1: ("#1b2419", "#7fd67f"), 2: ("#262a14", "#ffd84a")}   # Arbitrage: a selling price within 25% of its 7-day median daily low counts as steady (= arbitrage.SPIKE)
 QUICK_HOURS = 6    # "Quick sale": the next sale at market price comes within this many hours
 QUICK_RATE = 0.6   # ...and at least this share of listings sell (TSM)
 SOURCE_ROWS = 5    # vendors/quests/drops listed per kind under "Where to get it"
@@ -2300,10 +2302,11 @@ class App(tk.Tk):
         self.ab_measured = tk.BooleanVar(value=self.settings.get("arb_measured", True))
         self.ab_steady = tk.BooleanVar(value=self.settings.get("arb_steady", True))
         self.ab_minprofit = tk.BooleanVar(value=self.settings.get("arb_minprofit", True))
+        self.ab_deals = tk.BooleanVar(value=self.settings.get("arb_deals", False))
 
         def flags():
             self.settings.update(arb_measured=self.ab_measured.get(), arb_steady=self.ab_steady.get(),
-                                 arb_minprofit=self.ab_minprofit.get())
+                                 arb_minprofit=self.ab_minprofit.get(), arb_deals=self.ab_deals.get())
             store.save_settings(self.settings)
             self.fill_arbitrage()
         chips.add(ui.Chip(chips, "Sales measured", GOOD, self.ab_measured, self.f, flags))
@@ -2311,10 +2314,12 @@ class App(tk.Tk):
         self.ab_count = tk.Label(chips, text="", bg=PANEL, fg=DIM, font=self.f.small)
         chips.add(self.ab_count)
         chips.add(ui.Chip(chips, "1g+ profit", GOLD_SOFT, self.ab_minprofit, self.f, flags))
+        chips.add(ui.Chip(chips, "Deals only", DEAL_COLORS[2][1], self.ab_deals, self.f, flags))
         cols = [("item", "Item", 190, "w", True), ("route", "Route", 120, "w", False),
                 ("buy_avg", "Buy at", 84, "e", False), ("sell", "Sell at", 84, "e", False),
                 ("each", "Margin each", 86, "e", False), ("n", "Units", 60, "e", False),
                 ("profit", "Profit", 90, "e", False), ("roi", "Return", 64, "e", False),
+                ("spread", "Spread", 64, "e", False), ("dip", "Buy vs usual", 90, "e", False),
                 ("per_day", "Sells a day where sold", 140, "e", False), ("stable", "vs 7-day low", 84, "e", False)]
         self.abt = ui.Table(page, cols, self.f, on_select=self._arb_detail,
                             on_sort=lambda k: self._sort_by("arb", k, self.fill_arbitrage))
@@ -2404,6 +2409,8 @@ class App(tk.Tk):
                 continue
             if self.ab_steady.get() and not (o["stable"] and o["stable"] <= STEADY):
                 continue
+            if self.ab_deals.get() and not o.get("deal"):
+                continue
             if self.ab_minprofit.get() and o["profit"] < 10000:
                 continue
             shown.append(o)
@@ -2415,7 +2422,11 @@ class App(tk.Tk):
         for i, o in enumerate(shown[:2000]):
             st = o["stable"]
             route = f"{arbitrage.label(o['buy'])} → {arbitrage.label(o['sell_house'])}"
-            rows.append({"iid": f"{o['buy'][0]}{o['id']}", "stripe": i % 2 == 1, "cells": [
+            dl = o.get("deal") or 0
+            dip, spread = o.get("dip"), o.get("spread")
+            rows.append({"iid": f"{o['buy'][0]}{o['id']}", "stripe": i % 2 == 1,
+                         "bg": DEAL_COLORS[dl][0] if dl else None, "mark": DEAL_COLORS[dl][1] if dl else None,
+                         "cells": [
                 (self.item_name(o["id"]), self.quality_color(o["id"])),
                 (route, GOLD_SOFT if o["buy"] == arbitrage.HORDE else ui.CHIP.get("Fishing", TEXT)),
                 (engine.gold_short(o["buy_avg"]), TEXT),
@@ -2423,7 +2434,10 @@ class App(tk.Tk):
                 (engine.gold_short(o["each"]), GOOD),
                 (f"{o['n']:,}", TEXT),
                 (engine.gold_short(o["profit"]), GOOD),
-                (f"{o['roi'] * 100:,.0f}%" if o["roi"] is not None else "—", TEXT),
+                (f"{o['roi'] * 100:,.0f}%" if o["roi"] is not None else "—", DEAL_COLORS[dl][1] if dl else TEXT),
+                (f"×{spread:.2f}" if spread else "—", DEAL_COLORS[dl][1] if dl else MUTED),
+                (f"{(dip - 1) * 100:+.0f}%" if dip else "—",
+                 (GOOD if dip <= arbitrage.DIP else TEXT if dip <= 1 else MUTED) if dip else DIM),
                 # names the house (owner: "sold/day there" didn't say which market)
                 (((f"{o['per_day']:.1f}" if o["per_day"] < 10 else f"{o['per_day']:,.0f}") if o["per_day"]
                   else "no data") + f" on {arbitrage.label(o['sell_house'])}", TEXT if o["measured"] else DIM),
@@ -2445,8 +2459,11 @@ class App(tk.Tk):
             f"what sells there in a day. {meas} \"vs 7-day low\": the selling price against its usual daily low; "
             f"far above it, the gap may not last, so such sales are valued at the usual daily low instead "
             f"(\"Steady price\" hides them: it keeps prices within {(STEADY - 1) * 100:.0f}%, "
-            f"\"Sales measured\" those whose selling house's sales are measured). Travel and posting time aren't "
-            f"counted."))
+            f"\"Sales measured\" those whose selling house's sales are measured). Low listings on the buying house "
+            f"are always used, however low. Highlighted: deals (green, {arbitrage.DEAL_ROI * 100:.0f}%+ return and "
+            f"1g+ profit) and big deals (yellow: {arbitrage.BIG_ROI * 100:.0f}%+ return, or a deal bought from a "
+            f"listing at least {(1 - arbitrage.DIP) * 100:.0f}% under that house's usual daily low, \"Buy vs usual\"). "
+            f"Spread = selling price ÷ buying price. Travel and posting time aren't counted."))
         if getattr(self, "current", None) == "arbitrage":
             self._arb_detail(self.abt.sel)
 
@@ -2468,6 +2485,14 @@ class App(tk.Tk):
                  anchor="w", wraplength=DETAIL_WRAP, justify="left").pack(fill="x")
         tk.Label(top, text=f"Buy on {buy}, sell on {sell} · item {o['id']}", bg=PANEL, fg=MUTED, font=self.f.body,
                  anchor="w").pack(fill="x")
+        dl = o.get("deal") or 0
+        if dl:
+            why = [f"{o['roi'] * 100:,.0f}% return", f"sells at ×{o['spread']:.2f} what it costs"]
+            if o.get("dip") is not None and o["dip"] <= arbitrage.DIP:
+                why.append(f"cheapest on {buy} is {(1 - o['dip']) * 100:.0f}% under its usual low")
+            tk.Label(top, text=("Big deal: " if dl == 2 else "Deal: ") + ", ".join(why), bg=PANEL,
+                     fg=DEAL_COLORS[dl][1], font=self.f.body, anchor="w", wraplength=DETAIL_WRAP,
+                     justify="left").pack(fill="x", pady=(4, 0))
         grid = tk.Frame(d, bg=PANEL)
         grid.pack(fill="x", padx=14, pady=8)
         tiles = [("Profit", engine.gold(o["profit"]), GOOD), ("Units", f"{o['n']:,}", TEXT),
@@ -2506,7 +2531,11 @@ class App(tk.Tk):
         lines.append((f"Sold a day on {sell}", f"{o['per_day']:.1f}" if o["per_day"] else "not measured",
                       "" if o["measured"] else f"capped at the {o['cap']:,} listed", TEXT if o["measured"] else DIM))
         if o["sell_median"]:
-            lines.append(("Its usual daily low", engine.gold(o["sell_median"]), "7-day median", MUTED))
+            lines.append((f"Usual daily low on {sell}", engine.gold(o["sell_median"]), "7-day median", MUTED))
+        if o.get("buy_median"):
+            lines.append((f"Usual daily low on {buy}", engine.gold(o["buy_median"]),
+                          f"cheapest now {(o['dip'] - 1) * 100:+.0f}%",
+                          GOOD if o["dip"] <= arbitrage.DIP else MUTED))
         box(lines)
         horde = (self.prices.get("items") or {}).get(str(o["id"])) or {}
         neutral = ((getattr(self, "neutral", None) or {}).get("items") or {}).get(str(o["id"])) or {}

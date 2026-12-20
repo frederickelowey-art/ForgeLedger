@@ -343,10 +343,12 @@ class Table(tk.Frame):
                               fill=MUTED, font=self.f.body)
                 continue
             bg = SEL if r.get("iid") == self.sel else HOVER if i == self.hover else \
-                (STRIPE if r.get("stripe") else PANEL)
+                (r.get("bg") or (STRIPE if r.get("stripe") else PANEL))
             c.create_rectangle(0, y, right, y + self.ROW_H - 1, fill=bg, outline="")
             if r.get("iid") == self.sel:
                 c.create_rectangle(0, y, 3, y + self.ROW_H - 1, fill=GOLD, outline="")
+            elif r.get("mark"):                           # a colored left edge (e.g. Arbitrage deals)
+                c.create_rectangle(0, y, 3, y + self.ROW_H - 1, fill=r["mark"], outline="")
             for (x1, x2), col, (text, color) in zip(xs, self.cols, r["cells"]):
                 text = self._fit(str(text), x2 - x1 - 16, self.f.body)
                 if col[3] == "e":

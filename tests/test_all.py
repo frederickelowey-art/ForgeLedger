@@ -1139,6 +1139,27 @@ class GrindTests(unittest.TestCase):
         self.assertEqual(len(grind.spots([self.session(), self.session(t0=9000, t1=12600)])), 1)
 
 
+class ArbitrageDealTests(unittest.TestCase):
+    def test_deal_levels(self):
+        from fl import arbitrage
+        u = {"sell_median": 1000}
+        self.assertEqual(arbitrage.deal({**u, "roi": 0.3, "profit": 50000}), 0)       # thin margin
+        self.assertEqual(arbitrage.deal({**u, "roi": 0.8, "profit": 5000}), 0)        # under 1g
+        self.assertEqual(arbitrage.deal({**u, "roi": 0.8, "profit": 50000, "dip": 0.9}), 1)
+        self.assertEqual(arbitrage.deal({**u, "roi": 0.8, "profit": 50000, "dip": 0.5}), 2)   # unusually low listing
+        self.assertEqual(arbitrage.deal({**u, "roi": 1.5, "profit": 50000}), 2)
+        self.assertEqual(arbitrage.deal({"roi": 1.5, "profit": 50000}), 0)           # no usual selling price known
+
+    def test_low_buy_listing_is_used(self):
+        from fl import arbitrage
+        # one listing far below the rest on the buying house: bought, never filtered out
+        buy = {"min": 100, "qty": 21, "ladder": [[100, 1], [1000, 20]]}
+        sell = {"min": 1200, "qty": 30, "ladder": [[1200, 30]]}
+        o = arbitrage.opportunity(1, buy, sell, "Horde", None, 5, 0.5)
+        self.assertEqual((o["n"], o["buy_min"]), (5, 100))
+        self.assertEqual(o["cost"], 100 + 4 * 1000)
+
+
 class OpenFlipsTests(unittest.TestCase):
     def test_posted_or_arbitrage_tagged(self):
         from fl import flips
@@ -1212,7 +1233,7 @@ class ArbitrageTests(unittest.TestCase):
         o = arbitrage.opportunity(7, {"min": 100, "qty": 5}, {"min": 1000, "qty": 2}, arbitrage.NEUTRAL, 10, None, None)
         o.update(buy=arbitrage.HORDE, sell_house=arbitrage.NEUTRAL, stable=1.1)
         text = addon.arb_lua([o], 100, 200, 3.5)
-        self.assertIn('"7:hn:2:100:100:1000:820:1440::0:1.100",', text)
+        self.assertIn('"7:hn:2:100:100:1000:820:1440::0:1.100:0::",', text)
         self.assertIn("hours = 3.5,", text)
 
     def test_spike_valued_at_usual_low(self):
