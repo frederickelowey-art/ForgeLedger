@@ -887,6 +887,380 @@ function ns.RefreshScans()
   sc.auto:SetOn(s.auto)
 end
 
+-- ---------------------------------------------------------------- market page
+-- (owner's ask, 1.42.0) Search the auction house's items and prices anywhere, away from it: the latest
+-- in-game read (ForgeLedgerAccount.cheapest: cheapest + up to 8 price levels per item), the app's prices
+-- (ForgeLedgerPrices) and the daily lows (ns.Daily + ForgeLedgerHistory). Names from the reads (acct names),
+-- the app (ForgeLedgerNames) and the game's item cache. Looking only: buying needs the auction house.
+local mk = { offset = 0, sort = "sold", desc = true, search = "", listed = true, selling = false }
+local MCOLS = { { "Item", 232, "LEFT", "name" }, { "Cheapest", 76, "RIGHT", "price" }, { "Listed", 46, "RIGHT", "units" },
+                { "Seen", 58, "RIGHT", "seen" }, { "ForgeLedger", 76, "RIGHT", "value" },
+                { "Sold/day", 50, "RIGHT", "sold" }, { "21-day low", 76, "RIGHT", "low" } }
+local MROWS = 19
+
+local function appPrice(id)
+  local P = ForgeLedgerPrices and ForgeLedgerPrices.items
+  local s = P and P[id]
+  if not s then return {} end
+  local f = {}
+  for v in (s .. ":"):gmatch("([^:]*):") do f[#f + 1] = v end
+  return { value = tonumber(f[1]), min = tonumber(f[2]), sold = tonumber(f[3]), avg = tonumber(f[4]),
+           recent = tonumber(f[5]) }
+end
+
+-- per day the lowest of the in-game record and the app's history, newest first
+local function dailyLows(id)
+  local days = {}
+  local function put(day, unit, qty, src)
+    day, unit = tonumber(day), tonumber(unit)
+    if not (day and unit) then return end
+    local cur = days[day]
+    if not cur or unit < cur.unit then days[day] = { day = day, unit = unit, qty = tonumber(qty) or 0, src = src } end
+  end
+  for d, u, q in ((ns.Daily and ns.Daily(id)) or ""):gmatch("(%d+):(%d+):(%d+)") do put(d, u, q, "in game") end
+  local h = ForgeLedgerHistory and ForgeLedgerHistory[id]
+  for d, u, q, src in (h or ""):gmatch("(%d+):(%d+):(%d+):(%a)") do put(d, u, q, src == "o" and "app scans" or "Umbral") end
+  local out = {}
+  for _, x in pairs(days) do out[#out + 1] = x end
+  table.sort(out, function(a, b) return a.day > b.day end)
+  while #out > 21 do table.remove(out) end
+  return out
+end
+
+-- every item with a price and a name
+local function marketItems()
+  local a = ns.acct and ns.acct() or {}
+  local c = a.cheapest and a.cheapest.items or {}
+  local P = ForgeLedgerPrices and ForgeLedgerPrices.items or {}
+  local names, N = a.names or {}, ForgeLedgerNames or {}
+  local ids, out = {}, {}
+  for id in pairs(c) do ids[id] = true end
+  for id in pairs(P) do ids[id] = true end
+  local appAt = ForgeLedgerPrices and ForgeLedgerPrices.prices or 0
+  local lastRead = a.cheapest and a.cheapest.t or 0
+  for id in pairs(ids) do
+    local name = names[id] or N[id] or
+      (C_Item.IsItemDataCachedByID and C_Item.IsItemDataCachedByID(id) and C_Item.GetItemInfo(id)) or nil
+    if name then
+      local x = { id = id, name = name, lname = name:lower(), app = appPrice(id) }
+      local g = c[id]
+      local gu, gn, gt = (g or ""):match("^(%d+):(%d+):(%d+)")
+      gu, gn, gt = tonumber(gu), tonumber(gn), tonumber(gt)
+      -- the newer of the in-game read and the app's scan
+      if gt and (gt >= appAt or not x.app.min) then
+        x.price, x.units, x.seen, x.src = gu, gn, gt, "in game"
+      elseif x.app.min then
+        x.price, x.seen, x.src = x.app.min, appAt, "app"
+      end
+      x.listed = x.price ~= nil and ((x.src == "in game" and gt == lastRead) or (x.src == "app" and appAt >= lastRead))
+      out[#out + 1] = x
+    end
+  end
+  return out
+end
+
+local function buildMarket(parent)
+  local p = CreateFrame("Frame", nil, parent)
+  p:SetAllPoints()
+  mk.frame = p
+  local title = text(p, "GameFontHighlightLarge", C.title, 17)
+  title:SetPoint("TOPLEFT", 16, -14)
+  title:SetText("Auction house prices")
+  mk.note = text(p, "GameFontHighlightSmall", C.muted)
+  mk.note:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -6)
+  mk.note:SetPoint("RIGHT", -16, 0)
+  mk.note:SetWordWrap(true); mk.note:SetHeight(26); mk.note:SetJustifyV("TOP")
+
+  local box = CreateFrame("EditBox", nil, p, "BackdropTemplate")
+  box:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+  box:SetBackdropColor(hex(C.panel2)); box:SetBackdropBorderColor(hex(C.gold))
+  box:SetSize(260, 26)
+  box:SetPoint("TOPLEFT", 16, -70)
+  box:SetFontObject("GameFontHighlight")
+  box:SetTextInsets(8, 8, 0, 0)
+  box:SetAutoFocus(false)
+  box.hint = text(box, "GameFontHighlightSmall", C.dim)
+  box.hint:SetPoint("LEFT", 8, 0); box.hint:SetText("Search items (\"quotes\" = exact name)")
+  box:SetScript("OnTextChanged", function(self)
+    mk.search = (self:GetText() or ""):lower()
+    self.hint:SetShown(self:GetText() == "")
+    mk.offset = 0
+    ns.RefreshMarket()
+  end)
+  box:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+  box:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+  mk.box = box
+  mk.listedChip = chip(p, "Listed at the last scan", C.good, function() mk.listed = not mk.listed; mk.offset = 0; ns.RefreshMarket() end)
+  mk.listedChip:SetPoint("LEFT", box, "RIGHT", 10, 0)
+  mk.sellChip = chip(p, "Sells daily", C.gold, function() mk.selling = not mk.selling; mk.offset = 0; ns.RefreshMarket() end)
+  mk.sellChip:SetPoint("LEFT", mk.listedChip, "RIGHT", 6, 0)
+
+  local head = CreateFrame("Frame", nil, p)
+  head:SetHeight(20)
+  head:SetPoint("TOPLEFT", 8, -108); head:SetPoint("RIGHT", -8, 0)
+  mk.heads = {}
+  local x = 8
+  for i, col in ipairs(MCOLS) do
+    local b = CreateFrame("Button", nil, head)
+    b:SetPoint("LEFT", x, 0); b:SetSize(col[2], 20)
+    b.fs = text(b, "GameFontHighlightSmall", C.muted)
+    b.fs:SetAllPoints(); b.fs:SetJustifyH(col[3])
+    b.col = col
+    b:SetScript("OnClick", function()
+      if mk.sort == col[4] then mk.desc = not mk.desc
+      else mk.sort, mk.desc = col[4], col[4] == "units" or col[4] == "sold" or col[4] == "seen" end
+      mk.offset = 0
+      ns.RefreshMarket()
+    end)
+    mk.heads[i] = b
+    x = x + col[2] + 6
+  end
+  local line = tex(head, C.border, "ARTWORK")
+  line:SetPoint("BOTTOMLEFT"); line:SetPoint("BOTTOMRIGHT"); line:SetHeight(1)
+
+  mk.rows = {}
+  for i = 1, MROWS do
+    local r = CreateFrame("Button", nil, p)
+    r:SetHeight(ROW_H)
+    r:SetPoint("TOPLEFT", 8, -130 - (i - 1) * ROW_H)
+    r:SetPoint("RIGHT", -8, 0)
+    r.bg = tex(r, C.stripe); r.bg:SetAllPoints()
+    r.sel = tex(r, C.sel); r.sel:SetAllPoints(); r.sel:Hide()
+    r.icon = r:CreateTexture(nil, "ARTWORK")
+    r.icon:SetSize(16, 16); r.icon:SetPoint("LEFT", 8, 0); r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    r.cells = {}
+    local cx = 8
+    for k, col in ipairs(MCOLS) do
+      local fs = text(r, "GameFontHighlightSmall", C.text)
+      if k == 1 then fs:SetPoint("LEFT", cx + 22, 0); fs:SetWidth(col[2] - 22)
+      else fs:SetPoint("LEFT", cx, 0); fs:SetWidth(col[2]) end
+      fs:SetJustifyH(col[3])
+      r.cells[k] = fs
+      cx = cx + col[2] + 6
+    end
+    r:RegisterForClicks("LeftButtonUp")
+    r:SetScript("OnClick", function(self)
+      if not self.x then return end
+      if IsModifiedClick("CHATLINK") then
+        local _, link = C_Item.GetItemInfo(self.x.id)
+        if link and ChatEdit_InsertLink then ChatEdit_InsertLink(link) end
+        return
+      end
+      mk.sel = self.x.id
+      ns.RefreshMarket()
+    end)
+    r:SetScript("OnEnter", function(self)
+      if self.x then self.bg:SetColorTexture(hex(C.hover)); self.bg:Show(); itemTooltip(self, self.x.id) end
+    end)
+    r:SetScript("OnLeave", function() GameTooltip:Hide(); ns.RefreshMarket() end)
+    mk.rows[i] = r
+  end
+  p:EnableMouseWheel(true)
+  p:SetScript("OnMouseWheel", function(_, d)
+    mk.offset = math.max(0, mk.offset - d * 3)
+    ns.RefreshMarket()
+  end)
+  mk.foot = text(p, "GameFontHighlightSmall", C.dim)
+  mk.foot:SetPoint("BOTTOMLEFT", 14, 10); mk.foot:SetPoint("BOTTOMRIGHT", -14, 10)
+  mk.foot:SetJustifyH("RIGHT")
+  return p
+end
+
+-- the chosen item, in the left panel's place
+local function buildMarketDetail(parent, slot)
+  local d = panel(parent)
+  d:SetAllPoints(slot)
+  d:Hide()
+  mk.detail = d
+  d.icon = d:CreateTexture(nil, "ARTWORK")
+  d.icon:SetSize(32, 32); d.icon:SetPoint("TOPLEFT", 12, -12); d.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+  d.name = text(d, "GameFontHighlight", C.text, 14)
+  d.name:SetPoint("TOPLEFT", d.icon, "TOPRIGHT", 8, -1); d.name:SetPoint("RIGHT", -10, 0); d.name:SetWordWrap(true)
+  d.sub = text(d, "GameFontHighlightSmall", C.dim)
+  d.sub:SetPoint("BOTTOMLEFT", d.icon, "BOTTOMRIGHT", 8, 1)
+  d.lines = {}
+  for i = 1, 30 do
+    local l = CreateFrame("Frame", nil, d)
+    l:SetHeight(16)
+    l:SetPoint("TOPLEFT", 12, -56 - (i - 1) * 17); l:SetPoint("RIGHT", -12, 0)
+    l.a = text(l, "GameFontHighlightSmall", C.muted); l.a:SetPoint("LEFT")
+    l.b = text(l, "GameFontHighlightSmall", C.text); l.b:SetPoint("RIGHT"); l.b:SetJustifyH("RIGHT")
+    l.bar = tex(l, C.gold, "ARTWORK"); l.bar:SetPoint("LEFT"); l.bar:SetSize(3, 14)
+    d.lines[i] = l
+  end
+  d.ah = flatButton(d, "Search it on the auction house", LEFT_W - 24, 24, function()
+    local x = mk.selX
+    if x and ns.AuctionBuySearch and ns.AuctionBuySearch(x.name) then return end
+    if x and AuctionHouseFrame and AuctionHouseFrame:IsShown() and AuctionHouseFrame.SearchBar then
+      AuctionHouseFrame.SearchBar:SetSearchText(x.name); AuctionHouseFrame.SearchBar:StartSearch()
+    end
+  end, true)
+  d.ah:SetPoint("BOTTOMLEFT", 12, 12)
+  d.empty = text(d, "GameFontHighlightSmall", C.muted)
+  d.empty:SetPoint("TOPLEFT", 14, -16); d.empty:SetPoint("RIGHT", -14, 0); d.empty:SetWordWrap(true)
+  d.empty:SetText("Pick an item to see its listings at the last scan and its daily lows.\n\n"
+    .. "Prices come from the last whole-house read in game and the app's scans, so they're as fresh as "
+    .. "those; buying still needs the auction house.\n\nShift-click a row to link the item in chat.")
+end
+
+local function renderDetail()
+  local d = mk.detail
+  local x = mk.selX
+  for _, l in ipairs(d.lines) do l:Hide() end
+  d.icon:SetShown(x ~= nil); d.name:SetShown(x ~= nil); d.sub:SetShown(x ~= nil); d.empty:SetShown(x == nil)
+  d.ah:SetShown(x ~= nil and AuctionHouseFrame ~= nil and AuctionHouseFrame:IsShown())
+  if not x then return end
+  d.icon:SetTexture(C_Item.GetItemIconByID and C_Item.GetItemIconByID(x.id) or 134400)
+  d.name:SetText(x.name); d.name:SetTextColor(itemColor(x.id))
+  d.sub:SetText("Item " .. x.id)
+  local out = {}
+  local function head(t) out[#out + 1] = { t, nil, true } end
+  local function row(a, b, color) out[#out + 1] = { a, b, false, color } end
+  local a = ns.acct and ns.acct() or {}
+  local c = a.cheapest or {}
+  head("Right now")
+  local g = c.items and c.items[x.id]
+  local gu, gn, gt = (g or ""):match("^(%d+):(%d+):(%d+)")
+  if gu then row("In-game read, " .. ago(tonumber(gt)), smoney(tonumber(gu)) .. "  x" .. gn,
+    tonumber(gt) == c.t and C.text or C.muted) end
+  if g and tonumber(gt) ~= c.t then row("Not listed at the last read", ago(c.t), C.muted) end
+  local appAt = ForgeLedgerPrices and ForgeLedgerPrices.prices
+  if x.app.min then row("App's scan, " .. ago(appAt), smoney(x.app.min)) end
+  if x.app.value then row("ForgeLedger's price", smoney(x.app.value), C.gold) end
+  if x.app.recent then row("Recent average", smoney(x.app.recent)) end
+  if x.app.sold then row("Sold a day", tostring(x.app.sold)) end
+  if x.app.avg then row("Average sale", smoney(x.app.avg)) end
+  local ladder = c.ladder and c.ladder[x.id]
+  if ladder and ladder ~= "" then
+    head("Listings at the last read")
+    local cum = 0
+    for u, n, au in ladder:gmatch("(%d+):(%d+):(%d+)") do
+      cum = cum + tonumber(n)
+      row(n .. " in " .. au .. " auction" .. (au == "1" and "" or "s") .. "  (" .. cum .. ")", smoney(tonumber(u)), C.text)
+    end
+  end
+  local days = dailyLows(x.id)
+  if #days > 0 then
+    local lo, hi, sum = nil, nil, 0
+    for _, e in ipairs(days) do
+      lo = (not lo or e.unit < lo) and e.unit or lo
+      hi = (not hi or e.unit > hi) and e.unit or hi
+      sum = sum + e.unit
+    end
+    head("Daily lows, " .. #days .. " days")
+    row("Low / average / high", smoney(lo) .. " / " .. smoney(math.floor(sum / #days + 0.5)) .. " / " .. smoney(hi))
+    for _, e in ipairs(days) do
+      row(date("!%a %d %b", e.day) .. "  |cff5c5c63" .. e.src .. "|r", smoney(e.unit), C.muted)
+    end
+  end
+  local maxLines = #d.lines - 1
+  for i, e in ipairs(out) do
+    if i > maxLines then break end
+    local l = d.lines[i]
+    l:Show()
+    l.bar:SetShown(e[3])
+    l.a:ClearAllPoints(); l.a:SetPoint("LEFT", e[3] and 10 or 0, 0)
+    l.a:SetText(e[1]); paint(l.a, e[3] and C.title or (e[4] or C.muted))
+    l.b:SetText(e[2] or ""); paint(l.b, e[4] or C.text)
+  end
+end
+
+function ns.RefreshMarket()
+  if not mk.frame or not mk.frame:IsShown() then return end
+  -- the item list is rebuilt only when the data, search, filters or sort change (not on hover or scroll)
+  if not mk.all then mk.all, mk.key = marketItems(), nil end
+  local all = mk.all
+  local appAt = ForgeLedgerPrices and ForgeLedgerPrices.prices or 0
+  local key = table.concat({ mk.search, tostring(mk.listed), tostring(mk.selling), mk.sort, tostring(mk.desc) }, "|")
+  if mk.key ~= key then
+    mk.key = key
+    mk.list = nil
+  end
+  local list = mk.list or {}
+  if not mk.list then
+  local q = mk.search
+  local exact = q:match('^"(.*)"$')
+  for _, x in ipairs(all) do
+    local ok = (q == "") or (exact and x.lname == exact) or (not exact and x.lname:find(q, 1, true))
+    if ok and mk.listed and not x.listed then ok = false end
+    if ok and mk.selling and not (x.app.sold and x.app.sold >= 1) then ok = false end
+    if ok then list[#list + 1] = x end
+  end
+  local sortKey = mk.sort
+  local function val(x)
+    local key = sortKey
+    if key == "name" then return x.lname end
+    if key == "price" then return x.price end
+    if key == "units" then return x.units end
+    if key == "seen" then return x.seen end
+    if key == "value" then return x.app.value end
+    if key == "sold" then return x.app.sold end
+    if key == "low" then
+      if x.low == nil then
+        local days = dailyLows(x.id)
+        local lo = false
+        for _, e in ipairs(days) do if not lo or e.unit < lo then lo = e.unit end end
+        x.low = lo
+      end
+      return x.low or nil
+    end
+  end
+  local v = {}
+  for _, x in ipairs(list) do v[x] = val(x) end
+  table.sort(list, function(a, b)
+    local va, vb = v[a], v[b]
+    if va == nil and vb == nil then return a.lname < b.lname end
+    if va == nil then return false end
+    if vb == nil then return true end
+    if va == vb then return a.lname < b.lname end
+    if mk.desc then return va > vb end
+    return va < vb
+  end)
+  mk.list = list
+  end
+  for _, b in ipairs(mk.heads) do
+    local on = b.col[4] == mk.sort
+    b.fs:SetText(b.col[1] .. (on and (mk.desc and " v" or " ^") or "")); paint(b.fs, on and C.gold or C.muted)
+  end
+  mk.listedChip:SetOn(mk.listed); mk.sellChip:SetOn(mk.selling)
+  mk.offset = math.max(0, math.min(mk.offset, #list - MROWS))
+  mk.selX = nil
+  if mk.sel then for _, x in ipairs(all) do if x.id == mk.sel then mk.selX = x end end end
+  for i, r in ipairs(mk.rows) do
+    local x = list[mk.offset + i]
+    r.x = x
+    if x then
+      r:Show()
+      r.bg:SetColorTexture(hex(C.stripe)); r.bg:SetShown(i % 2 == 0)
+      r.sel:SetShown(x.id == mk.sel)
+      r.icon:SetTexture(C_Item.GetItemIconByID and C_Item.GetItemIconByID(x.id) or 134400)
+      local c = r.cells
+      c[1]:SetText(x.name); c[1]:SetTextColor(itemColor(x.id))
+      c[2]:SetText(x.price and smoney(x.price) or "-"); paint(c[2], x.listed and C.goldSoft or C.muted)
+      c[3]:SetText(x.units and tostring(x.units) or "-"); paint(c[3], C.text)
+      c[4]:SetText(x.seen and (ago(x.seen):gsub(" ago", "")) or "-"); paint(c[4], C.muted)
+      c[5]:SetText(x.app.value and smoney(x.app.value) or "-"); paint(c[5], C.text)
+      c[6]:SetText(x.app.sold and tostring(x.app.sold) or "-"); paint(c[6], C.text)
+      local low = x.low
+      if low == nil then
+        local lo = false
+        for _, e in ipairs(dailyLows(x.id)) do if not lo or e.unit < lo then lo = e.unit end end
+        x.low, low = lo, lo
+      end
+      c[7]:SetText(low and smoney(low) or "-"); paint(c[7], C.muted)
+    else
+      r:Hide()
+    end
+  end
+  local a = ns.acct and ns.acct() or {}
+  local lastRead = a.cheapest and a.cheapest.t
+  mk.note:SetText("Every item seen on the auction house, at its last scan: the in-game read (" .. ago(lastRead) ..
+    ") or the app's (" .. ago(appAt ~= 0 and appAt or nil) .. "), whichever is newer. Searching works anywhere; buying needs the auction house.")
+  mk.foot:SetText(string.format("%d of %d items", #list, #all) ..
+    ((ForgeLedgerPrices and ForgeLedgerPrices.umbral) and "  ·  Sales data by Umbral Market" or ""))
+  renderDetail()
+end
+
 -- ---------------------------------------------------------------- crafts page
 -- The app's Crafts tab: every craft with its profit after the cut and lost deposits, the hour's
 -- profit capped by what sells (Gold/hr), what to make this session, and how fast it sells. The
@@ -1415,7 +1789,8 @@ local function build()
   navButton(navP, "crafts", "Crafts", "Interface\\Icons\\INV_Hammer_20", -8)
   navButton(navP, "leveling", "Leveling", "Interface\\Icons\\INV_Misc_Book_09", -76)
   navButton(navP, "queue", "Queue", "Interface\\Icons\\INV_Misc_Note_01", -144)
-  navButton(navP, "scans", "Scans", "Interface\\Icons\\INV_Misc_Coin_02", -212)
+  navButton(navP, "market", "Market", "Interface\\Icons\\INV_Misc_Coin_17", -212)
+  navButton(navP, "scans", "Scans", "Interface\\Icons\\INV_Misc_Coin_02", -280)
   local center = panel(body)
   center:SetPoint("TOPLEFT", l, "TOPRIGHT", PAD, 0)
   center:SetPoint("BOTTOMRIGHT", navP, "BOTTOMLEFT", -PAD, 0)
@@ -1423,6 +1798,8 @@ local function build()
   buildLeveling(center)
   buildScans(center)
   buildQueue(center)
+  buildMarket(center)
+  buildMarketDetail(body, l)
   F:SetScript("OnShow", function() ns.Refresh() end)
 end
 
@@ -1440,19 +1817,24 @@ function ns.Refresh()
   lv.frame:SetShown(state.page == "leveling")
   sc.frame:SetShown(state.page == "scans")
   qu.frame:SetShown(state.page == "queue")
-  left.frame:SetShown(state.page ~= "scans")
+  mk.frame:SetShown(state.page == "market")
+  mk.detail:SetShown(state.page == "market")
+  left.frame:SetShown(state.page ~= "scans" and state.page ~= "market")
   if state.page == "crafts" then
     ns.RefreshCraftsPage(); ns.RefreshLeft()
   elseif state.page == "leveling" then
     ns.RefreshLeveling()
   elseif state.page == "queue" then
     ns.RefreshQueue(); ns.RefreshLeft()
+  elseif state.page == "market" then
+    mk.all = nil
+    ns.RefreshMarket()
   else
     ns.RefreshScans()
   end
 end
 
-ns.OnScan = function() if state.page == "scans" then ns.Refresh() end end
+ns.OnScan = function() if state.page == "scans" or state.page == "market" then ns.Refresh() end end
 
 function ns.Toggle(page)
   if not F then build() end
@@ -1480,7 +1862,7 @@ for _, e in ipairs({ "TRAIT_CONFIG_UPDATED", "TRAIT_TREE_CHANGED", "TRAIT_NODE_C
 end
 ev:RegisterEvent("BAG_UPDATE_DELAYED")   -- bags changed: redo the shopping list's check marks
 ev:SetScript("OnEvent", function(_, event)
-  if not (F and F:IsShown() and state.page ~= "scans") then return end
+  if not (F and F:IsShown() and state.page ~= "scans" and state.page ~= "market") then return end
   if event == "BAG_UPDATE_DELAYED" then
     if state.page == "queue" then ns.RefreshQueue() end
     ns.RefreshLeft()

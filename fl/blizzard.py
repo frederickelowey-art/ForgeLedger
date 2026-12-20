@@ -208,6 +208,34 @@ class BlizzardClient:
         }
 
 
+    def item_index(self, progress=None) -> dict[str, list]:
+        """Every item in Forever's game data: {id: [name, quality, class, subclass]}, from the item search
+        (1000 a page, ordered by id, each page starting after the last id: ~18 requests). Items the
+        game's API lacks (a few thousand old ones) aren't there; the addon's scans name those."""
+        out: dict[str, list] = {}
+        start = 0
+        while True:
+            q = urllib.parse.quote(f"[{start},]")
+            r = self.get(f"/data/wow/search/item?orderby=id&_pageSize=1000&_page=1&id={q}", self.static)
+            res = (r or {}).get("results") or []
+            for x in res:
+                d = x.get("data") or {}
+                if "id" not in d:
+                    continue
+                out[str(d["id"])] = [_en(d.get("name")), (d.get("quality") or {}).get("type"),
+                                     _en((d.get("item_class") or {}).get("name")),
+                                     _en((d.get("item_subclass") or {}).get("name"))]
+            if progress:
+                progress(f"Item names: {len(out):,}")
+            if len(res) < 1000:
+                return out
+            start = int(res[-1]["data"]["id"]) + 1
+
+
+def _en(v):
+    return v.get("en_US") if isinstance(v, dict) else v
+
+
 def character_slug(character: str) -> str:
     """'Hamilcar Valka' / 'Hamilcar-Valka' -> 'hamilcar-valka'."""
     parts = character.strip().replace("-", " ").split()

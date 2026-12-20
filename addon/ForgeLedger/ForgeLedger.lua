@@ -103,6 +103,19 @@ local function keepCheapest(t, items)
     local et = tonumber(e:match(":(%d+)$"))
     if not et or t - et > 30 * 86400 then c.items[id] = nil end
   end
+  -- the cheapest price levels at that read, for the Market page away from the auction house (owner's ask,
+  -- 1.42.0): "unit:units:auctions,..." up to 8 levels; gone with the item's cheapest entry
+  c.ladder = c.ladder or {}
+  for id, ladder in pairs(items) do
+    local parts, n = {}, 0
+    for e in ladder:gmatch("[^,]+") do
+      n = n + 1
+      if n > 8 then break end
+      parts[n] = e
+    end
+    c.ladder[id] = table.concat(parts, ",")
+  end
+  for id in pairs(c.ladder) do if not c.items[id] then c.ladder[id] = nil end end
 end
 
 -- the lowest price of every item per day, kept in game like Auctionator's price database (owner's ask,
@@ -248,6 +261,12 @@ local function finish()
   lastRead = r.t
   keepCheapest(r.t, items)
   keepDaily(r.t, items)
+  -- every item's name, for the Market page's search and the app (ledger.json names)
+  local acc = ns.acct and ns.acct()
+  if acc then
+    acc.names = acc.names or {}
+    for id, name in pairs(r.names) do acc.names[id] = name end
+  end
   say(string.format("read %s auctions (%s items).%s", num(r.read), num(kinds), waiting()))
   idleStatus()
   if ns.OnScan then pcall(ns.OnScan) end
@@ -258,7 +277,8 @@ local function step()
   if not r then return end
   local stop = math.min(r.n, r.at + STEP)
   for i = r.at, stop - 1 do                      -- the game numbers these from nought
-    local _, _, count, _, _, _, _, _, _, buyout, _, _, _, _, _, _, id = C_AuctionHouse.GetReplicateItemInfo(i)
+    local name, _, count, _, _, _, _, _, _, buyout, _, _, _, _, _, _, id = C_AuctionHouse.GetReplicateItemInfo(i)
+    if id and id > 0 and name and name ~= "" then r.names[id] = name end
     if id and id > 0 and count and count > 0 and buyout and buyout > 0 then
       local unit = math.floor(buyout / count + 0.5)
       local ladder = r.items[id]
@@ -277,7 +297,7 @@ local function onReplicate()
   if reading or time() - lastRead < MIN_APART then return end
   local n = C_AuctionHouse.GetNumReplicateItems() or 0
   if n == 0 then return end
-  reading = { t = time(), n = n, at = 0, read = 0, items = {} }
+  reading = { t = time(), n = n, at = 0, read = 0, items = {}, names = {} }
   step()
 end
 

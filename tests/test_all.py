@@ -92,6 +92,20 @@ def fake_blizzard(url, headers, data):
     return 404, b""
 
 
+def fake_item_search(url, headers, data):
+    """Blizzard's item search: 1000 a page by id, from the id in the query's [start,] range."""
+    if "oauth" in url:
+        return 200, json.dumps({"access_token": "t", "expires_in": 3600}).encode()
+    import urllib.parse as up
+    q = dict(up.parse_qsl(up.urlsplit(url).query))
+    start = int(q["id"].strip("[],"))
+    ids = [i for i in range(25, 2600, 2) if i >= start][:1000]
+    res = [{"data": {"id": i, "name": {"en_US": f"Item{i}", "de_DE": "x"}, "quality": {"type": "COMMON"},
+                     "item_class": {"name": {"en_US": "Trade Goods"}},
+                     "item_subclass": {"name": {"en_US": "Metal & Stone"}}}} for i in ids]
+    return 200, json.dumps({"page": 1, "pageSize": 1000, "results": res}).encode()
+
+
 def fake_seemeta(url):
     for name in ("blacksmithing", "mining"):
         if url.rstrip("/").split("/")[-1] == name:
@@ -1240,3 +1254,12 @@ class AddonDataTests(unittest.TestCase):
                 merged.append((n, x, y))
         self.assertEqual(merged, want)
         self.assertEqual(p["routes"][0][75].split(",")[0].split(":")[0], "1")
+
+
+class ItemIndexTest(unittest.TestCase):
+    def test_item_index_pages_by_id(self):
+        bz = BlizzardClient("x", "y", opener=fake_item_search)
+        idx = bz.item_index()
+        self.assertEqual(len(idx), len(range(25, 2600, 2)))       # 1288 items over two pages
+        self.assertEqual(idx["25"], ["Item25", "COMMON", "Trade Goods", "Metal & Stone"])
+        self.assertIn("2599", idx)

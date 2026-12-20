@@ -50,6 +50,33 @@ def _save(name, obj):
     tmp.replace(f)
 
 
+# ------------------------------------------------------------------ item index (Market tab)
+ITEM_INDEX = "item_index.json"
+ITEM_INDEX_DAYS = 7
+
+
+def load_item_index() -> dict:
+    """{"updated": t, "items": {id: [name, quality, class, subclass]}} from Blizzard's item search."""
+    return _load(ITEM_INDEX, {"updated": 0, "items": {}})
+
+
+def item_index_due(settings: dict) -> bool:
+    if not settings.get("client_id"):
+        return False
+    return time.time() - (load_item_index().get("updated") or 0) > ITEM_INDEX_DAYS * 86400
+
+
+def update_item_index(settings: dict, progress=print) -> dict:
+    from .blizzard import BlizzardClient
+    bz = BlizzardClient(settings["client_id"], settings["client_secret"], settings.get("region", "us"))
+    items = bz.item_index(progress)
+    if not items:
+        raise RuntimeError("Blizzard's item search returned nothing.")
+    data = {"updated": time.time(), "items": items}
+    _save(ITEM_INDEX, data)
+    return data
+
+
 # ------------------------------------------------------------------ settings
 DEFAULT_SETTINGS = {
     "client_id": "",

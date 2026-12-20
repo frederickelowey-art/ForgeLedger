@@ -116,12 +116,15 @@ class App(tk.Tk):
         self.msgs: queue.Queue = queue.Queue()
         self.busy = False
         self.sort = {"crafts": ("profit", True), "recipes": ("req", False), "plan": ("gold", True),
-                     "gathering": ("need", False), "ledger": ("revenue", True)}
+                     "gathering": ("need", False), "ledger": ("revenue", True),
+                     "market": ("sold", True)}
         self.selected = None
         self.remote_version = None
         self.current_was, self.level = None, None
         self.wt = whatstraining.load(self.settings)
         self.leveling_data = store.load_leveling()
+        self.item_index = store.load_item_index().get("items") or {}
+        self.ledger_names = (ledger_mod.load() or {}).get("names") or {}
 
         self._build_header()
         main = tk.Frame(self, bg=BG)
@@ -140,6 +143,7 @@ class App(tk.Tk):
         self.pages["plan"] = self._build_plan(self.center)
         self.pages["leveling"] = self._build_leveling(self.center)
         self.pages["gathering"] = self._build_gathering(self.center)
+        self.pages["market"] = self._build_market(self.center)
         self.pages["ledger"] = self._build_ledger(self.center)
         self.pages["recipes"] = self._build_recipes(self.center)
         self.pages["settings"] = self._build_settings(self.center)
@@ -150,6 +154,7 @@ class App(tk.Tk):
                                      lambda: self.show("leveling")),
             "gathering": ui.NavButton(self.nav, "⛏", "Gathering", self.f,
                                       lambda: self.show("gathering")),
+            "market": ui.NavButton(self.nav, "⌕", "Market", self.f, lambda: self.show("market")),
             "ledger": ui.NavButton(self.nav, "⚖", "Ledger", self.f, lambda: self.show("ledger")),
             "recipes": ui.NavButton(self.nav, "☰", "Recipes", self.f, lambda: self.show("recipes")),
             "settings": ui.NavButton(self.nav, "⚙", "Settings", self.f, lambda: self.show("settings")),
@@ -166,6 +171,7 @@ class App(tk.Tk):
         self.after(3500, self._umbral_if_due)
         self.after(8000, self._new_professions_if_due)
         self.after(4000, self._addon_start)
+        self.after(12000, self._item_index_if_due)
 
     # ================================================================== in-game addon
     def _addon_start(self):
@@ -240,8 +246,7 @@ class App(tk.Tk):
                                          self.settings.get("price_field", "smart"), bool(self.tsm))
             text += addon_mod.refine_lua(self._addon_refine_rows())
             text += addon_mod.history_lua(self._addon_history())
-            text += addon_mod.names_lua({iid: (items.get(str(iid)) or {}).get("name")
-                                         for iid in (self.priced or {})})
+            text += addon_mod.names_lua({iid: self.known_name(iid) for iid in (self.priced or {})})
             text += addon_mod.characters_lua(self.settings.get("characters") or [])
             addon_mod.write_data(text, self.settings)
             self._addon_export_key = key
@@ -490,7 +495,10 @@ class App(tk.Tk):
             self._gather_detail(None)
         elif name == "ledger":
             self.fill_ledger()
-        elif self.current_was in ("leveling", "gathering", "ledger"):
+        elif name == "market":
+            self.fill_market()
+            self._market_detail(self.mt.sel)
+        elif self.current_was in ("leveling", "gathering", "ledger", "market"):
             self.show_detail(self.selected)
         self.current_was = name
 
@@ -816,11 +824,17 @@ class App(tk.Tk):
 
     def quality_color(self, item_id):
         it = self.recipes.get("items", {}).get(str(item_id)) or {}
-        return QUALITY.get(it.get("quality"), TEXT)
+        q = it.get("quality") or (self.item_index.get(str(item_id)) or [None, None])[1]
+        return QUALITY.get(q, TEXT)
+
+    def known_name(self, item_id):
+        """An item's name from the recipe data, Blizzard's item index or the addon's scans; None if unknown."""
+        k = str(item_id)
+        it = self.recipes.get("items", {}).get(k) or {}
+        return it.get("name") or (self.item_index.get(k) or [None])[0] or self.ledger_names.get(k)
 
     def item_name(self, item_id, fallback=""):
-        it = self.recipes.get("items", {}).get(str(item_id)) or {}
-        return it.get("name") or fallback or f"Item {item_id}"
+        return self.known_name(item_id) or fallback or f"Item {item_id}"
 
     def fill_crafts(self):
         q = self.v_search.get().strip().lower()
@@ -1933,6 +1947,298 @@ class App(tk.Tk):
     # ================================================================== ledger page
     LEDGER_PERIODS = (("7 days", 7), ("30 days", 30), ("90 days", 90), ("All", None))
 
+    # ================================================================== market page
+    # (owner's ask, 1.42.0) Search every item on the auction house away from it: the last scan's prices
+    # (Blizzard's hourly snapshot, or the addon's whole-house read when newer), price levels, sales and
+    # 21 days of daily lows. Looking only; buying happens in game.
+    def _build_market(self, parent):
+        page = tk.Frame(parent, bg=PANEL)
+        head = tk.Frame(page, bg=PANEL)
+        head.pack(fill="x", padx=16, pady=(14, 4))
+        tk.Label(head, text="Auction house", bg=PANEL, fg=TITLE, font=self.f.title,
+                 anchor="w").pack(fill="x")
+        self.mk_note = tk.Label(head, text="", bg=PANEL, fg=DIM, font=self.f.small, anchor="w",
+                                justify="left", wraplength=900)
+        self.mk_note.pack(fill="x", pady=(2, 0))
+        head.bind("<Configure>", lambda e: self.mk_note.configure(wraplength=max(300, e.width - 10)))
+
+        bar = tk.Frame(page, bg=PANEL)
+        bar.pack(fill="x", padx=12, pady=(8, 0))
+        self.mk_search = tk.StringVar()
+        ent = tk.Entry(bar, textvariable=self.mk_search, bg=PANEL_2, fg=TEXT, insertbackground=TEXT,
+                       relief="flat", font=self.f.body, highlightthickness=1,
+                       highlightbackground=BORDER, highlightcolor=GOLD, width=34)
+        ent.pack(side="left", ipady=5, padx=(0, 10))
+        tk.Label(bar, text='Search ("quotes" = exact name)', bg=PANEL, fg=DIM,
+                 font=self.f.small).pack(side="left")
+        self._mk_after = None
+
+        def typed(*_):
+            if self._mk_after:
+                self.after_cancel(self._mk_after)
+            self._mk_after = self.after(200, self.fill_market)
+        self.mk_search.trace_add("write", typed)
+
+        chips = ui.Flow(page)
+        chips.pack(fill="x", padx=12, pady=(8, 0))
+        self.mk_listed = tk.BooleanVar(value=self.settings.get("market_listed", True))
+        self.mk_selling = tk.BooleanVar(value=self.settings.get("market_selling", False))
+
+        def flags():
+            self.settings["market_listed"] = self.mk_listed.get()
+            self.settings["market_selling"] = self.mk_selling.get()
+            store.save_settings(self.settings)
+            self.fill_market()
+        chips.add(ui.Chip(chips, "Listed now", GOOD, self.mk_listed, self.f, flags))
+        chips.add(ui.Chip(chips, "Sells daily", GOLD, self.mk_selling, self.f, flags))
+        # item types: one at a time ("All" = every type)
+        self.mk_class = self.settings.get("market_class") or "All"
+        self.mk_class_vars = {}
+        self.mk_chips = ui.Flow(page)
+        self.mk_chips.pack(fill="x", padx=12, pady=(6, 0))
+
+        cols = [("item", "Item", 220, "w", True), ("cls", "Type", 150, "w", False),
+                ("price", "Cheapest", 84, "e", False), ("units", "Listed", 64, "e", False),
+                ("auctions", "Auctions", 66, "e", False), ("market", "Market", 84, "e", False),
+                ("value", "ForgeLedger", 92, "e", False), ("sold", "Sold/day", 72, "e", False),
+                ("low", "7-day low", 84, "e", False)]
+        self.mt = ui.Table(page, cols, self.f, on_select=self._market_detail,
+                           on_sort=lambda k: self._sort_by("market", k, self.fill_market))
+        credit = tk.Label(page, text=f"Sales data: {umbral_mod.CREDIT}  ↗", bg=PANEL, fg=DIM,
+                          font=self.f.small, cursor="hand2")
+        credit.pack(side="bottom", anchor="e", padx=14, pady=(0, 8))
+        credit.bind("<Button-1>", lambda e: webbrowser.open(umbral_mod.HOME))
+        self.mt.pack(fill="both", expand=True, padx=12, pady=(8, 6))
+        return page
+
+    def _mk_class_chips(self):
+        for w in self.mk_chips.winfo_children():
+            w.destroy()
+        self.mk_chips.items = []
+        counts: dict[str, int] = {}
+        for iid in (self.prices.get("items") or {}):
+            c = (self.item_index.get(str(iid)) or [None, None, None])[2] or "Other"
+            counts[c] = counts.get(c, 0) + 1
+        classes = ["All"] + sorted(counts, key=lambda c: -counts[c])
+        if self.mk_class not in classes:
+            self.mk_class = "All"
+        self.mk_class_vars = {}
+
+        def pick(c):
+            def fn():
+                self.mk_class = c
+                for k, v in self.mk_class_vars.items():
+                    v.set(k == c)
+                self.settings["market_class"] = c
+                store.save_settings(self.settings)
+                self.fill_market()
+            return fn
+        for c in classes:
+            v = tk.BooleanVar(value=c == self.mk_class)
+            self.mk_class_vars[c] = v
+            label = c if c == "All" else f"{c} {counts[c]:,}"
+            self.mk_chips.add(ui.Chip(self.mk_chips, label, GOLD if c == "All" else MUTED, v, self.f,
+                                      pick(c)))
+        self._mk_classes_for = (len(self.prices.get("items") or {}), len(self.item_index))
+
+    def _market_rows(self):
+        """Every priced item: name, type, the last scan's cheapest / units / auctions / market value,
+        ForgeLedger's price, sold a day and the 7-day low."""
+        items = self.prices.get("items") or {}
+        own = self.prices.get("history") or {}
+        field = self.settings.get("price_field", "smart")
+        week = getattr(self, "week", None) or {}
+        now = time.time()
+        out = []
+        for k, p in items.items():
+            iid = int(k)
+            idx = self.item_index.get(k) or [None, None, None, None]
+            pr = (getattr(self, "priced", None) or {}).get(iid) or {}
+            w = week.get(k) or {}
+            lows = addon_mod.daily_lows(own.get(k, []), w.get("daily") or [], now, days=7)
+            out.append({
+                "id": iid, "name": self.item_name(iid), "cls": idx[2] or "Other", "sub": idx[3] or "",
+                "price": p.get("min"), "units": p.get("qty"), "auctions": p.get("listings"),
+                "market": p.get("market"), "value": pr.get(field) or pr.get("market"),
+                "unlisted": bool(pr.get("unlisted")) or not p.get("qty"),
+                "sold": self._item_per_day(iid),
+                "low": min((x[1] for x in lows), default=None),
+                "ladder": p.get("ladder") or []})
+        return out
+
+    def fill_market(self):
+        if not hasattr(self, "mt") or not hasattr(self, "demand"):
+            return
+        if getattr(self, "_mk_classes_for", None) != (len(self.prices.get("items") or {}),
+                                                     len(self.item_index)):
+            self._mk_class_chips()
+        lf = store.data_dir() / ledger_mod.FILE
+        mt = lf.stat().st_mtime if lf.exists() else 0
+        if mt != getattr(self, "_mk_ledger_mtime", None):     # names the addon's scans found
+            self._mk_ledger_mtime = mt
+            self.ledger_names = (ledger_mod.load() or {}).get("names") or {}
+        rows = self._market_rows()
+        self.market = {r["id"]: r for r in rows}
+        q = self.mk_search.get().strip().lower()
+        exact = q[1:-1] if len(q) > 1 and q.startswith('"') and q.endswith('"') else None
+        shown = []
+        for r in rows:
+            n = r["name"].lower()
+            if exact is not None and n != exact:
+                continue
+            if exact is None and q and q not in n and q != str(r["id"]):
+                continue
+            if self.mk_listed.get() and r["unlisted"]:
+                continue
+            if self.mk_selling.get() and not (r["sold"] and r["sold"] >= 1):
+                continue
+            if self.mk_class != "All" and r["cls"] != self.mk_class:
+                continue
+            shown.append(r)
+        key, desc = self.sort["market"]
+        keyf = {"item": lambda r: r["name"].lower(), "cls": lambda r: (r["cls"], r["sub"]),
+                "price": lambda r: r["price"], "units": lambda r: r["units"],
+                "auctions": lambda r: r["auctions"], "market": lambda r: r["market"],
+                "value": lambda r: r["value"], "sold": lambda r: r["sold"],
+                "low": lambda r: r["low"]}[key]
+        have = sorted([r for r in shown if keyf(r) is not None], key=keyf, reverse=desc)
+        shown = have + sorted([r for r in shown if keyf(r) is None], key=lambda r: r["name"].lower())
+        self.mt.set_sort(key, desc)
+        table = []
+        for i, r in enumerate(shown[:3000]):
+            un = r["unlisted"]
+            sold = r["sold"]
+            table.append({"iid": r["id"], "stripe": i % 2 == 1, "cells": [
+                (r["name"], self.quality_color(r["id"])),
+                (r["cls"] + (f" · {r['sub']}" if r["sub"] and r["sub"] != r["cls"] else ""), MUTED),
+                (engine.gold_short(r["price"]) if r["price"] and not un else "—",
+                 DIM if un else GOLD_SOFT),
+                (f"{r['units']:,}" if r["units"] and not un else "—", TEXT),
+                (f"{r['auctions']:,}" if r["auctions"] and not un else "—", MUTED),
+                (engine.gold_short(r["market"]) if r["market"] and not un else "—", TEXT),
+                (engine.gold_short(r["value"]) if r["value"] else "—", TEXT),
+                (("—" if sold is None else f"{sold:.1f}" if sold < 10 else f"{sold:,.0f}"),
+                 GOOD if (sold or 0) >= 1 else MUTED),
+                (engine.gold_short(r["low"]) if r["low"] else "—", MUTED)]})
+        self.mt.set_rows(table)
+        src = "the in-game read" if self.prices.get("source") == "addon" else "Blizzard's hourly snapshot"
+        more = f" (the first 3,000 shown: search to narrow it)" if len(shown) > 3000 else ""
+        names = "" if self.item_index else (" Item names are still loading from Blizzard; until then "
+                                            "some items show as \"Item 123\".")
+        self.mk_note.configure(text=(
+            f"{len(shown):,} of {len(rows):,} items{more}. Prices from the last scan, "
+            f"{ago(self.prices.get('updated'))} ({src}). Search works anywhere; buying happens in game. "
+            f"Click an item for its price levels and daily lows.{names}"))
+
+    def _market_detail(self, iid):
+        if getattr(self, "current", None) != "market":
+            return
+        for w in self.detail.winfo_children():
+            w.destroy()
+        r = (getattr(self, "market", None) or {}).get(iid)
+        if not r:
+            tk.Label(self.detail, text="Click an item to see its\nlistings and price history",
+                     bg=PANEL, fg=MUTED, font=self.f.body, justify="center").pack(expand=True)
+            return
+        d = self._scrolling(self.detail)
+        top = tk.Frame(d, bg=PANEL)
+        top.pack(fill="x", padx=14, pady=(14, 4))
+        tk.Label(top, text=r["name"], bg=PANEL, fg=self.quality_color(r["id"]), font=self.f.title,
+                 anchor="w", wraplength=DETAIL_WRAP, justify="left").pack(fill="x")
+        tk.Label(top, text=" · ".join(x for x in (r["cls"], r["sub"], f"item {r['id']}") if x),
+                 bg=PANEL, fg=MUTED, font=self.f.body, anchor="w").pack(fill="x")
+        grid = tk.Frame(d, bg=PANEL)
+        grid.pack(fill="x", padx=14, pady=8)
+        un, sold = r["unlisted"], r["sold"]
+        sells = "—"
+        if sold:
+            hours = 24 / sold
+            sells = ("under a minute" if hours < 1 / 60 else f"{hours * 60:.0f} min" if hours < 1 else
+                     f"{hours:,.1f} h" if hours < 48 else f"{hours / 24:,.0f} d")
+        tiles = [("Cheapest now", "none listed" if un else engine.gold(r["price"]),
+                  DIM if un else GOLD_SOFT),
+                 ("ForgeLedger's price", engine.gold(r["value"]) if r["value"] else "—", TEXT),
+                 ("Sold a day", f"{sold:,.1f}" if sold is not None else "—",
+                  GOOD if (sold or 0) >= 1 else MUTED),
+                 ("Sells in", sells, TEXT)]
+        for n, (label, value, color) in enumerate(tiles):
+            t = ui.Tile(grid, label, self.f)
+            t.set(value, color)
+            t.grid(row=n // 2, column=n % 2, sticky="ew", padx=(0 if n % 2 == 0 else 6, 0), pady=3)
+            grid.columnconfigure(n % 2, weight=1)
+
+        def rows_box(lines):
+            box = tk.Frame(d, bg=PANEL)
+            box.pack(fill="x", padx=14)
+            for a, b, c, color in lines:
+                row = tk.Frame(box, bg=PANEL_2)
+                row.pack(fill="x", pady=1)
+                tk.Label(row, text=a, bg=PANEL_2, fg=color, font=self.f.body,
+                         anchor="w").pack(side="left", padx=6)
+                tk.Label(row, text=c, bg=PANEL_2, fg=DIM, font=self.f.small).pack(side="right", padx=6)
+                tk.Label(row, text=b, bg=PANEL_2, fg=TEXT, font=self.f.body).pack(side="right", padx=4)
+
+        if r["ladder"] and not un:
+            ui.Section(d, "Listings at the last scan", self.f, ago(self.prices.get("updated"))).pack(
+                fill="x", padx=14, pady=(10, 4))
+            cum, lines = 0, []
+            for unit, n in r["ladder"]:
+                cum += n
+                lines.append((engine.gold(unit), f"{n:,}", f"{cum:,} so far",
+                              GOLD_SOFT if not lines else TEXT))
+            rows_box(lines)
+            rest = (r["units"] or 0) - cum
+            if rest > 0:
+                tk.Label(d, text=f"+ {rest:,} more at higher prices (scans keep the cheapest levels).",
+                         bg=PANEL, fg=DIM, font=self.f.small, anchor="w").pack(fill="x", padx=16,
+                                                                                 pady=(2, 0))
+        own = (self.prices.get("history") or {}).get(str(r["id"]), [])
+        w = (getattr(self, "week", None) or {}).get(str(r["id"])) or {}
+        days = addon_mod.daily_lows(own, w.get("daily") or [], time.time())
+        if days:
+            lows = [x[1] for x in days]
+            ui.Section(d, "Daily lows", self.f, f"{len(days)} days").pack(fill="x", padx=14,
+                                                                          pady=(10, 4))
+            tk.Label(d, text=f"Low {engine.gold_short(min(lows))} · average "
+                             f"{engine.gold_short(sum(lows) / len(lows))} · high "
+                             f"{engine.gold_short(max(lows))}",
+                     bg=PANEL, fg=MUTED, font=self.f.body, anchor="w").pack(fill="x", padx=16,
+                                                                             pady=(0, 4))
+            rows_box([(time.strftime("%a %d %b", time.gmtime(day)), engine.gold(mn),
+                       f"x{q:,}  " + ("scans" if mine else "Umbral"), MUTED)
+                      for day, mn, q, mine in days])
+        craft = self.row_by_id.get(str(r["id"]))
+        if craft and craft.get("profit") is not None:
+            ui.Section(d, "Crafting it", self.f).pack(fill="x", padx=14, pady=(10, 4))
+            rows_box([("Cost", engine.gold(craft["cost"]), craft["recipe"]["profession"], MUTED),
+                      ("Profit", engine.gold(craft["profit"]), "after cut and deposits",
+                       money_color(craft["profit"]))])
+        link = tk.Label(d, text="Open on Wowhead  ↗", bg=PANEL, fg=GOLD_SOFT, font=self.f.body,
+                        cursor="hand2", anchor="w")
+        link.pack(fill="x", padx=16, pady=(12, 14))
+        link.bind("<Button-1>",
+                  lambda e: webbrowser.open(f"https://www.wowhead.com/forever/item={r['id']}"))
+
+    def _item_index_if_due(self):
+        """Every item's name and type from Blizzard's item search, weekly (~18 requests, ~15 s)."""
+        if not store.item_index_due(self.settings):
+            return
+
+        def work():
+            try:
+                data = store.update_item_index(self.settings, lambda m: None)
+            except Exception:
+                store.log_error("Loading item names", traceback.format_exc())
+                return
+            self.msgs.put(("call", lambda: self._item_index_loaded(data)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _item_index_loaded(self, data):
+        self.item_index = data.get("items") or {}
+        self.fill_market()
+        self._addon_export_key = None
+        self._export_addon_data()
+
     def _build_ledger(self, parent):
         """TSM's ledger and dashboard: gold over time, sales, purchases, income and expenses, from
         the addon's records (and TSM's history, copied in once)."""
@@ -2959,6 +3265,7 @@ class App(tk.Tk):
         self.fill_plan()
         self.fill_leveling()
         self.fill_gathering()
+        self.fill_market()
         self.fill_recipes()
         if getattr(self, "current", None) == "leveling":
             self._level_detail(None)
@@ -2966,6 +3273,8 @@ class App(tk.Tk):
             self._gather_detail(None)
         elif getattr(self, "current", None) == "ledger":
             self.fill_ledger()
+        elif getattr(self, "current", None) == "market":
+            self._market_detail(self.mt.sel)
         elif not self.selected:
             self.show_detail(None)
 

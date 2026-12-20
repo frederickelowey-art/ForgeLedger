@@ -220,7 +220,15 @@ that context.
   history shows per day the lowest of the in-game record, the app's scans and Umbral's. 1.41.1: Auctionator's
   price database copied into `daily` once (10 s after entering the world, in batches; Auctionator.Database.db
   {key = {l, h, a}} by day since SCAN_DAY_0 = 1 Jan 2020 local; key = item id or "gr:id:..."; lower price wins;
-  `auctionatorDaily` marks it done). Ledger.lua also
+  `auctionatorDaily` marks it done). 1.42.0 (owner's ask: search the AH away from it): the app's Market tab
+  (every item in prices.json: cheapest / listed / auctions / market / ForgeLedger price / sold a day / 7-day low,
+  search with "quotes" or an item id, Listed now / Sells daily chips, one item type at a time; the detail shows
+  the scan's price ladder and 21 days of daily lows) and the in-game window's Market page (UI.lua: the latest
+  in-game read's cheapest + up to 8 price levels per item, ForgeLedgerAccount.cheapest.ladder, newer of that and
+  the app's price; daily lows from ns.Daily + ForgeLedgerHistory; Shift-click links). Names: Blizzard's item
+  search (`blizzard.item_index`, ~18 requests, item_index.json weekly; lacks ~3,000 old items on the AH) plus
+  every name the whole-house read returns (GetReplicateItemInfo's first value -> ForgeLedgerAccount.names ->
+  ledger.json names); ForgeLedgerNames now uses all of them. Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies
