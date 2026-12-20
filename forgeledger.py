@@ -2302,7 +2302,7 @@ class App(tk.Tk):
                 ("buy_avg", "Buy at", 84, "e", False), ("sell", "Sell at", 84, "e", False),
                 ("each", "Margin each", 86, "e", False), ("n", "Units", 60, "e", False),
                 ("profit", "Profit", 90, "e", False), ("roi", "Return", 64, "e", False),
-                ("per_day", "Sold/day there", 92, "e", False), ("stable", "vs 7-day low", 84, "e", False)]
+                ("per_day", "Sells a day where sold", 140, "e", False), ("stable", "vs 7-day low", 84, "e", False)]
         self.abt = ui.Table(page, cols, self.f, on_select=self._arb_detail,
                             on_sort=lambda k: self._sort_by("arb", k, self.fill_arbitrage))
         self.abt.pack(fill="both", expand=True, padx=12, pady=(8, 8))
@@ -2396,8 +2396,9 @@ class App(tk.Tk):
                 (f"{o['n']:,}", TEXT),
                 (engine.gold_short(o["profit"]), GOOD),
                 (f"{o['roi'] * 100:,.0f}%" if o["roi"] is not None else "—", TEXT),
-                ((f"{o['per_day']:.1f}" if o["per_day"] < 10 else f"{o['per_day']:,.0f}") if o["per_day"]
-                 else "no data", TEXT if o["measured"] else DIM),
+                # names the house (owner: "sold/day there" didn't say which market)
+                (((f"{o['per_day']:.1f}" if o["per_day"] < 10 else f"{o['per_day']:,.0f}") if o["per_day"]
+                  else "no data") + f" on {arbitrage.label(o['sell_house'])}", TEXT if o["measured"] else DIM),
                 (f"{(st - 1) * 100:+.0f}%" if st else "—",
                  (GOOD if st <= STEADY else BAD if st > 1.5 else GOLD_SOFT) if st else DIM)]})
         self.abt.set_sort(key, desc)
