@@ -180,6 +180,7 @@ end
 -- search the auction house for an item, as typing its name in the Buy tab's search bar would
 local function searchAH(id)
   local name = (C_Item and C_Item.GetItemInfo and C_Item.GetItemInfo(id)) or ns.ItemName(id)
+  if ns.AuctionBuySearch and ns.AuctionBuySearch(name) then return end
   local ah = AuctionHouseFrame
   if not (ah and ah:IsShown() and ah.SearchBar) then
     if ns.say then ns.say("open the auction house first, then click " .. name .. " again.") end

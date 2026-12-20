@@ -686,6 +686,17 @@ def refine_lua(rows: list[dict]) -> str:
     return "\n".join(out) + "\n"
 
 
+def names_lua(names: dict) -> str:
+    """ForgeLedgerNames: item id -> name for every priced item the app has a name for, for the in-game Buy
+    page's search box (it completes names as you type)."""
+    out = ["ForgeLedgerNames = {"]
+    for iid in sorted(names, key=int):
+        if names[iid]:
+            out.append(f"[{int(iid)}] = {_lua_str(names[iid])},")
+    out.append("}")
+    return "\n".join(out) + "\n"
+
+
 def characters_lua(names: list[str]) -> str:
     """The app's saved characters, for the mail window's Alts list (a character shows there without
     having logged in with the addon)."""

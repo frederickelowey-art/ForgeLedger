@@ -239,6 +239,8 @@ class App(tk.Tk):
                                          self.prices.get("updated"),
                                          self.settings.get("price_field", "smart"), bool(self.tsm))
             text += addon_mod.refine_lua(self._addon_refine_rows())
+            text += addon_mod.names_lua({iid: (items.get(str(iid)) or {}).get("name")
+                                         for iid in (self.priced or {})})
             text += addon_mod.characters_lua(self.settings.get("characters") or [])
             addon_mod.write_data(text, self.settings)
             self._addon_export_key = key

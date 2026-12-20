@@ -189,7 +189,14 @@ that context.
   app's price, confirms below vendor or under half the app's price (StaticPopup), Space posts
   (PostCommodity / PostItem + CachePendingPost, as Auctionator). Cancel: QueryOwnedAuctions, a
   one-at-a-time undercut search per item, cancel by click (CancelAuction needs a hardware event).
-  Searching stays on Blizzard's Buy tab. Ledger.lua also
+  Buy (owner's ask, 1.36.0: Blizzard's category list + Auctionator's search): AuctionCategories tree (filters ->
+  SendBrowseQuery itemClassFilters) and Recent searches (ForgeLedgerAccount `searches`, Auctionator's
+  AUCTIONATOR_RECENT_SEARCHES imported once); the box completes names inline like Auctionator (recents, then
+  Data.lua `ForgeLedgerNames` = `addon.names_lua`, priced items with names, most sold first); "Exact name" or
+  quotes; results show ForgeLedger's price and % vs it; a result -> SendSearchQuery listings. Buying asks first:
+  commodities StartCommoditiesPurchase -> COMMODITY_PRICE_UPDATED -> StaticPopup -> ConfirmCommoditiesPurchase;
+  items PlaceBid at the buyout (ns.BuyKey lets Leveling.lua's PlaceBid hook record it). Shopping-list reagent
+  clicks search here when the window is open (ns.AuctionBuySearch). Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies

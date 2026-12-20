@@ -17,7 +17,7 @@ local DUR_HOURS = { 2, 8, 24 }          -- Forever's three auction durations (in
 
 local U, C, hex, text, tex, panel, flatButton, paint
 local A                                -- the window
-local page = "sell"
+local page = "buy"
 local sell = { list = {}, offset = 0, results = {} }
 local can = { rows = {}, offset = 0, lowest = {}, queue = nil }
 local ahOpen = false
@@ -1031,8 +1031,552 @@ local function refreshCancel()
   can.note:SetText("Lowest with * is from the last scan, not checked live.")
 end
 
+-- ------------------------------------------------------------------ Buy
+-- (1.36.0, owner's ask: Blizzard's category list on the side, Auctionator's search box that fills in the rest of
+-- a name, its recent searches.) Search -> SendBrowseQuery (with the chosen category's filters); a result ->
+-- SendSearchQuery for its listings. Buying: commodities StartCommoditiesPurchase -> COMMODITY_PRICE_UPDATED ->
+-- a yes -> ConfirmCommoditiesPurchase; items: a yes -> PlaceBid at the buyout. Every purchase asks first.
+
+local buy = { results = {}, offset = 0, listings = {}, lOffset = 0, open = {}, catOffset = 0 }
+local BUY_LEFT_W, BUY_ROWS, LIST_ROWS, CAT_ROWS = 200, 11, 8, 22
+local BUY_COLS = { { "Price", 120, "RIGHT" }, { "Name", 250 }, { "Available", 80, "RIGHT" },
+                   { "ForgeLedger", 110, "RIGHT" }, { "vs it", 50, "RIGHT" } }
+local LIST_COLS = { { "Price each", 130, "RIGHT" }, { "Available", 90, "RIGHT" }, { "Item level", 80, "RIGHT" },
+                    { "Time left", 110, "RIGHT" }, { "", 60, "RIGHT" } }
+
+local function searches()
+  local a = acct()
+  a.searches = a.searches or {}
+  if not a.searchesFromAuctionator and type(AUCTIONATOR_RECENT_SEARCHES) == "table" then
+    -- the owner's Auctionator recents, once (their text fill came from these)
+    for _, s in ipairs(AUCTIONATOR_RECENT_SEARCHES) do
+      if type(s) == "string" and s ~= "" and #a.searches < 30 then a.searches[#a.searches + 1] = s end
+    end
+    a.searchesFromAuctionator = true
+  end
+  return a.searches
+end
+
+local function remember(term)
+  term = (term or ""):gsub("^%s+", ""):gsub("%s+$", "")
+  if term == "" then return end
+  local list = searches()
+  for i = #list, 1, -1 do if list[i]:lower() == term:lower() then table.remove(list, i) end end
+  table.insert(list, 1, term)
+  while #list > 30 do table.remove(list) end
+end
+
+-- names to complete: recent searches first, then every item ForgeLedger knows a name for, most sold first
+local nameList
+local function names()
+  if nameList then return nameList end
+  local seen, out = {}, {}
+  local function add(n, rank)
+    if type(n) ~= "string" or n == "" then return end
+    local k = n:lower()
+    if seen[k] then return end
+    seen[k] = true
+    out[#out + 1] = { n = n, k = k, r = rank or 0 }
+  end
+  local sold = function(id) return (appInfo(id).sold or 0) end
+  for id, n in pairs(ForgeLedgerNames or {}) do add(n, sold(id)) end
+  for id, n in pairs(ForgeLedgerCrafts and ForgeLedgerCrafts.items or {}) do add(n, sold(id)) end
+  for id, n in pairs(ForgeLedgerRefine and ForgeLedgerRefine.names or {}) do add(n, sold(id)) end
+  for id, n in pairs(acct().names or {}) do add(n, sold(id)) end
+  table.sort(out, function(a, b) if a.r ~= b.r then return a.r > b.r end return a.k < b.k end)
+  nameList = out
+  return out
+end
+
+local function complete(cur)
+  cur = cur:lower()
+  for _, s in ipairs(searches()) do if s:lower():sub(1, #cur) == cur then return s end end
+  for _, x in ipairs(names()) do if x.k:sub(1, #cur) == cur then return x.n end end
+end
+
+-- the categories, as Blizzard's Buy tab lists them (AuctionCategories, from the auction house's own UI)
+local function catRows()
+  local out = {}
+  local function walk(list, depth, path)
+    for i, c in ipairs(list or {}) do
+      local key = path .. "/" .. i
+      out[#out + 1] = { c = c, depth = depth, key = key, has = c.subCategories and #c.subCategories > 0 }
+      if buy.open[key] and c.subCategories then walk(c.subCategories, depth + 1, key) end
+    end
+  end
+  walk(AuctionCategories, 0, "")
+  return out
+end
+
+local function keyName(key)
+  local info = C_AuctionHouse.GetItemKeyInfo(key)
+  if info and info.itemName then return info.itemName, info.quality, info.isCommodity end
+  return C_Item.GetItemNameByID and C_Item.GetItemNameByID(key.itemID), nil, nil
+end
+
+local function doSearch(term)
+  if not ahOpen then say("open the auction house first."); return end
+  term = term or buy.box:GetText()
+  term = (term or ""):gsub("^%s+", ""):gsub("%s+$", "")
+  local exact = o().exact
+  if term:match('^".*"$') then exact, term = true, term:sub(2, -2) end
+  if term == "" and not buy.cat then say("type a name or pick a category."); return end
+  if not ready() then say("the auction house is busy; try again in a moment."); return end
+  remember(term ~= "" and term or nil)
+  buy.term, buy.exactNow = term, exact
+  buy.results, buy.offset, buy.sel, buy.listings, buy.searching = {}, 0, nil, {}, true
+  local q = { searchString = term, sorts = { { sortOrder = Enum.AuctionHouseSortOrder.Price, reverseSort = false } },
+              filters = {} }
+  if buy.cat and buy.cat.filters then q.itemClassFilters = buy.cat.filters end
+  C_AuctionHouse.SendBrowseQuery(q)
+  buy.box:ClearFocus()
+  if buy.drop then buy.drop:Hide() end
+  ns.RefreshAuction()
+end
+
+local function readBrowse()
+  local out = {}
+  local term = buy.term and buy.term:lower()
+  for _, r in ipairs(C_AuctionHouse.GetBrowseResults() or {}) do
+    local name, quality, commodity = keyName(r.itemKey)
+    if not (buy.exactNow and term and term ~= "" and name and name:lower() ~= term) then
+      out[#out + 1] = { key = r.itemKey, id = r.itemKey.itemID, price = r.minPrice, qty = r.totalQuantity,
+                        mine = r.containsOwnerItem, name = name, quality = quality, commodity = commodity }
+    end
+  end
+  buy.results, buy.searching = out, false
+  buy.full = C_AuctionHouse.HasFullBrowseResults and C_AuctionHouse.HasFullBrowseResults()
+end
+
+local function pickResult(r)
+  buy.sel, buy.listings, buy.lOffset, buy.lSearched = r, {}, 0, false
+  local _, _, commodity = keyName(r.key)
+  if commodity == nil then
+    -- no item key info yet: stackable items are commodities
+    local stack = select(8, (C_Item and C_Item.GetItemInfo or GetItemInfo)(r.id))
+    commodity = (stack or 1) > 1
+  end
+  r.commodity = commodity
+  buy.qty:SetText(r.commodity and "1" or "")
+  if ready() then
+    C_AuctionHouse.SendSearchQuery(r.key, { { sortOrder = Enum.AuctionHouseSortOrder.Price, reverseSort = false } }, true)
+  else
+    buy.pending = true
+  end
+  ns.RefreshAuction()
+end
+
+local function readBuyListings(r)
+  local out = {}
+  if r.commodity then
+    for i = 1, C_AuctionHouse.GetNumCommoditySearchResults(r.id) or 0 do
+      local x = C_AuctionHouse.GetCommoditySearchResultInfo(r.id, i)
+      if x then out[#out + 1] = { unit = x.unitPrice, qty = x.quantity, own = x.numOwnerItems or 0, left = x.timeLeftSeconds,
+                                  mine = x.containsOwnerItem } end
+    end
+  else
+    for i = 1, C_AuctionHouse.GetNumItemSearchResults(r.key) or 0 do
+      local x = C_AuctionHouse.GetItemSearchResultInfo(r.key, i)
+      if x then out[#out + 1] = { id = x.auctionID, unit = x.buyoutAmount, bid = x.bidAmount, qty = x.quantity or 1,
+                                  band = x.timeLeft, ilvl = x.itemKey and x.itemKey.itemLevel, link = x.itemLink,
+                                  mine = x.containsOwnerItem, key = x.itemKey } end
+    end
+    table.sort(out, function(a, b) return (a.unit or math.huge) < (b.unit or math.huge) end)
+  end
+  return out
+end
+
+-- what n units cost bought from the cheapest up (not your own), and the highest unit price paid
+local function commodityCost(n)
+  local total, left, top = 0, n, nil
+  for _, x in ipairs(buy.listings) do
+    local take = math.min(left, (x.qty or 0) - (x.own or 0))
+    if take > 0 then total, left, top = total + take * x.unit, left - take, x.unit end
+    if left <= 0 then break end
+  end
+  if left > 0 then return nil end
+  return total, top
+end
+
+StaticPopupDialogs["FORGELEDGER_CONFIRM_BUY"] = {
+  text = "%s", button1 = (PURCHASE or BUY or "Buy"), button2 = CANCEL or "Cancel",
+  OnAccept = function(_, data)
+    if not data then return end
+    if data.commodity then
+      C_AuctionHouse.ConfirmCommoditiesPurchase(data.id, data.n)
+    else
+      ns.BuyKey = data.key
+      C_AuctionHouse.PlaceBid(data.auction, data.price)
+      ns.BuyKey = nil
+    end
+  end,
+  OnCancel = function(_, data)
+    if data and data.commodity and C_AuctionHouse.CancelCommoditiesPurchase then C_AuctionHouse.CancelCommoditiesPurchase() end
+  end,
+  timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
+}
+
+local function buyCommodity()
+  local r = buy.sel
+  if not (r and r.commodity and ahOpen) then return end
+  local n = tonumber(buy.qty:GetText())
+  if not n or n < 1 then say("enter how many to buy."); return end
+  if not commodityCost(n) then say("not that many listed (your own don't count)."); return end
+  buy.starting = { id = r.id, n = n, name = r.name or ("item " .. r.id) }
+  C_AuctionHouse.StartCommoditiesPurchase(r.id, n)      -- the game answers with the exact price
+end
+
+local function buyItem(x)
+  local r = buy.sel
+  if not (r and x and x.id and x.unit and ahOpen) or x.mine then return end
+  if x.unit > GetMoney() then say("you don't have " .. money(x.unit) .. "."); return end
+  local v = appInfo(r.id).value
+  local msg = string.format("Buy %s%s for %s?%s", x.link or r.name or "it", (x.qty or 1) > 1 and (" x" .. x.qty) or "",
+    money(x.unit), v and string.format("\nForgeLedger's price: %s.", money(v)) or "")
+  local d = StaticPopup_Show("FORGELEDGER_CONFIRM_BUY", msg)
+  if d then d.data = { commodity = false, auction = x.id, price = x.unit, key = x.key or r.key } end
+end
+
+local function buildBuy(p)
+  local f = CreateFrame("Frame", nil, p)
+  f:SetAllPoints()
+  buy.f = f
+
+  -- the search bar
+  buy.box = editBox(f, 340, "Search: name, or \"exact name\"")
+  buy.box:SetPoint("TOPLEFT", PAD, -56)
+  buy.box:SetJustifyH("LEFT")
+  buy.box.hint:ClearAllPoints(); buy.box.hint:SetPoint("LEFT", 9, 0)
+  buy.box:SetScript("OnEnterPressed", function() doSearch() end)
+  buy.box.onChange = function(self, user)
+    -- Auctionator's text fill: complete the name from recent searches and known items, the rest highlighted
+    if not user or (self.IsInIMECompositionMode and self:IsInIMECompositionMode()) then return end
+    local cur = self:GetText()
+    local prev = buy.prev or ""
+    buy.prev = cur
+    if cur == "" or #cur <= #prev then return end
+    local full = complete(cur)
+    if full and #full > #cur then
+      self:SetText(full)
+      buy.prev = cur
+      self:SetCursorPosition(#cur)
+      self:HighlightText(#cur, #full)
+    end
+  end
+  buy.go = actionButton(f, "Search", 90, 26, function() doSearch() end, true)
+  buy.go:SetPoint("LEFT", buy.box, "RIGHT", 8, 0)
+  buy.exact = flatButton(f, "Exact name", 100, 26, function() o().exact = not o().exact; ns.RefreshAuction() end)
+  buy.exact:SetPoint("LEFT", buy.go, "RIGHT", 8, 0)
+  buy.clear = actionButton(f, "Clear", 70, 26, function()
+    buy.box:SetText(""); buy.prev = ""; buy.cat = nil; buy.results = {}; buy.sel = nil; ns.RefreshAuction()
+  end)
+  buy.clear:SetPoint("LEFT", buy.exact, "RIGHT", 8, 0)
+  buy.catNote = label(f, "", C.muted)
+  buy.catNote:SetPoint("LEFT", buy.clear, "RIGHT", 12, 0); buy.catNote:SetPoint("RIGHT", -PAD, 0)
+
+  -- left: Categories | Recent
+  local left = panel(f)
+  left:SetPoint("TOPLEFT", PAD, -92); left:SetPoint("BOTTOMLEFT", PAD, PAD)
+  left:SetWidth(BUY_LEFT_W)
+  left:EnableMouseWheel(true)
+  left:SetScript("OnMouseWheel", function(_, d) buy.catOffset = buy.catOffset - d * 3; ns.RefreshAuction() end)
+  buy.leftTabs = {}
+  for k, t in ipairs({ { "cats", "Categories" }, { "recent", "Recent" } }) do
+    local b = flatButton(left, t[2], BUY_LEFT_W / 2 - 1, 24, function()
+      o().buyLeft = t[1]; buy.catOffset = 0; ns.RefreshAuction()
+    end)
+    b:SetPoint("TOPLEFT", 1 + (k - 1) * (BUY_LEFT_W / 2 - 1), -1)
+    b.key = t[1]
+    buy.leftTabs[k] = b
+  end
+  buy.cats = {}
+  for k = 1, CAT_ROWS do
+    local r = CreateFrame("Button", nil, left)
+    r:SetHeight(21)
+    r:SetPoint("TOPLEFT", 1, -27 - (k - 1) * 21); r:SetPoint("RIGHT", -1, 0)
+    r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    r.sel = tex(r, C.sel, "BORDER"); r.sel:SetAllPoints(); r.sel:Hide()
+    r.hl = tex(r, C.hover, "BORDER"); r.hl:SetAllPoints(); r.hl:Hide()
+    r.line = tex(r, C.border, "ARTWORK"); r.line:SetPoint("BOTTOMLEFT"); r.line:SetPoint("BOTTOMRIGHT"); r.line:SetHeight(1)
+    r.t = text(r, "GameFontHighlightSmall", C.text, 12)
+    r.t:SetPoint("LEFT", 8, 0); r.t:SetPoint("RIGHT", -20, 0)
+    r.arrow = label(r, "", C.dim); r.arrow:SetPoint("RIGHT", -8, 0)
+    r:SetScript("OnEnter", function(self) self.hl:Show() end)
+    r:SetScript("OnLeave", function(self) self.hl:Hide() end)
+    r:SetScript("OnClick", function(self, button)
+      if self.cat then
+        local c = self.cat
+        if c.has then buy.open[c.key] = not buy.open[c.key] or nil end
+        if buy.cat == c.c and not c.has then buy.cat = nil else buy.cat = c.c end
+        buy.catName = c.c.name
+        doSearch()
+      elseif self.recent then
+        if button == "RightButton" then
+          local list = searches()
+          for i = #list, 1, -1 do if list[i] == self.recent then table.remove(list, i) end end
+          ns.RefreshAuction()
+          return
+        end
+        buy.box:SetText(self.recent); buy.prev = self.recent
+        doSearch(self.recent)
+      end
+    end)
+    buy.cats[k] = r
+  end
+
+  -- right: results, then the chosen item's listings
+  local x = PAD + BUY_LEFT_W + PAD
+  local res = panel(f)
+  res:SetPoint("TOPLEFT", x, -92); res:SetPoint("TOPRIGHT", -PAD, -92)
+  res:SetHeight(24 + BUY_ROWS * 20 + 4)
+  res:EnableMouseWheel(true)
+  res:SetScript("OnMouseWheel", function(_, d)
+    buy.offset = buy.offset - d * 3
+    if buy.offset > #buy.results - BUY_ROWS and not buy.full and C_AuctionHouse.RequestMoreBrowseResults then
+      C_AuctionHouse.RequestMoreBrowseResults()
+    end
+    ns.RefreshAuction()
+  end)
+  local head = CreateFrame("Frame", nil, res)
+  head:SetPoint("TOPLEFT", 1, -1); head:SetPoint("TOPRIGHT", -1, -1); head:SetHeight(22)
+  local hb = tex(head, C.panel2); hb:SetAllPoints()
+  local cx = 0
+  for _, col in ipairs(BUY_COLS) do
+    local fs = label(head, col[1]); fs:SetPoint("LEFT", cx + 8, 0); fs:SetWidth(col[2] - 16); fs:SetJustifyH(col[3] or "LEFT")
+    cx = cx + col[2]
+  end
+  buy.rows = {}
+  for k = 1, BUY_ROWS do
+    local r = CreateFrame("Button", nil, res)
+    r:SetHeight(20)
+    r:SetPoint("TOPLEFT", 1, -24 - (k - 1) * 20); r:SetPoint("RIGHT", -1, 0)
+    r.bg = tex(r, k % 2 == 0 and C.stripe or C.panel); r.bg:SetAllPoints()
+    r.sel = tex(r, C.sel, "BORDER"); r.sel:SetAllPoints(); r.sel:Hide()
+    r.hl = tex(r, C.hover, "BORDER"); r.hl:SetAllPoints(); r.hl:Hide()
+    r.cells = {}
+    local c2 = 0
+    for c, col in ipairs(BUY_COLS) do
+      local fs = text(r, "GameFontHighlightSmall", C.text)
+      fs:SetPoint("LEFT", c2 + 8, 0); fs:SetWidth(col[2] - 16); fs:SetJustifyH(col[3] or "LEFT")
+      r.cells[c] = fs
+      c2 = c2 + col[2]
+    end
+    r:SetScript("OnEnter", function(self)
+      self.hl:Show()
+      if self.r then
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetItemByID(self.r.id)
+        GameTooltip:Show()
+      end
+    end)
+    r:SetScript("OnLeave", function(self) self.hl:Hide(); GameTooltip:Hide() end)
+    r:SetScript("OnClick", function(self) if self.r then pickResult(self.r) end end)
+    buy.rows[k] = r
+  end
+  buy.resNote = label(res, "", C.muted); buy.resNote:SetPoint("CENTER", 0, -10)
+
+  -- the chosen item
+  local det = CreateFrame("Frame", nil, f)
+  det:SetPoint("TOPLEFT", res, "BOTTOMLEFT", 0, -10); det:SetPoint("BOTTOMRIGHT", -PAD, PAD)
+  buy.det = det
+  buy.icon = det:CreateTexture(nil, "ARTWORK")
+  buy.icon:SetSize(28, 28); buy.icon:SetPoint("TOPLEFT", 0, 0); buy.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+  buy.name = text(det, "GameFontHighlight", C.text, 14)
+  buy.name:SetPoint("LEFT", buy.icon, "RIGHT", 8, 0); buy.name:SetWidth(230)
+  buy.qtyL = label(det, "Buy", C.text, 12); buy.qtyL:SetPoint("LEFT", buy.icon, "RIGHT", 250, 0)
+  buy.qty = editBox(det, 64, "0")
+  buy.qty:SetPoint("LEFT", buy.qtyL, "RIGHT", 8, 0)
+  buy.qty:SetNumeric(true)
+  buy.qty.onChange = function() ns.RefreshAuction() end
+  buy.qty:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+  buy.buyBtn = actionButton(det, "Buy", 220, 28, buyCommodity, true)
+  buy.buyBtn:SetPoint("LEFT", buy.qty, "RIGHT", 8, 0)
+  buy.detNote = label(det, "", C.muted)
+  buy.detNote:SetPoint("TOPLEFT", 0, -34); buy.detNote:SetPoint("RIGHT", 0, 0)
+
+  local lst = panel(det)
+  lst:SetPoint("TOPLEFT", 0, -52); lst:SetPoint("BOTTOMRIGHT", 0, 0)
+  lst:EnableMouseWheel(true)
+  lst:SetScript("OnMouseWheel", function(_, d) buy.lOffset = buy.lOffset - d * 3; ns.RefreshAuction() end)
+  local lh = CreateFrame("Frame", nil, lst)
+  lh:SetPoint("TOPLEFT", 1, -1); lh:SetPoint("TOPRIGHT", -1, -1); lh:SetHeight(22)
+  local lhb = tex(lh, C.panel2); lhb:SetAllPoints()
+  cx = 0
+  for _, col in ipairs(LIST_COLS) do
+    local fs = label(lh, col[1]); fs:SetPoint("LEFT", cx + 8, 0); fs:SetWidth(col[2] - 16); fs:SetJustifyH(col[3] or "LEFT")
+    cx = cx + col[2]
+  end
+  buy.lrows = {}
+  for k = 1, LIST_ROWS do
+    local r = CreateFrame("Button", nil, lst)
+    r:SetHeight(20)
+    r:SetPoint("TOPLEFT", 1, -24 - (k - 1) * 20); r:SetPoint("RIGHT", -1, 0)
+    r.bg = tex(r, k % 2 == 0 and C.stripe or C.panel); r.bg:SetAllPoints()
+    r.hl = tex(r, C.hover, "BORDER"); r.hl:SetAllPoints(); r.hl:Hide()
+    r.cells = {}
+    local c2 = 0
+    for c, col in ipairs(LIST_COLS) do
+      local fs = text(r, "GameFontHighlightSmall", C.text)
+      fs:SetPoint("LEFT", c2 + 8, 0); fs:SetWidth(col[2] - 16); fs:SetJustifyH(col[3] or "LEFT")
+      r.cells[c] = fs
+      c2 = c2 + col[2]
+    end
+    r:SetScript("OnEnter", function(self)
+      self.hl:Show()
+      local x2 = self.x
+      if x2 and x2.link then
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:SetHyperlink(x2.link)
+        if not x2.mine then GameTooltip:AddLine(" "); GameTooltip:AddLine("Click to buy it (it asks first).", 1, 0.82, 0) end
+        GameTooltip:Show()
+      end
+    end)
+    r:SetScript("OnLeave", function(self) self.hl:Hide(); GameTooltip:Hide() end)
+    r:SetScript("OnClick", function(self)
+      local s = buy.sel
+      if not (s and self.x) then return end
+      if s.commodity then
+        -- buy up to and including this price level
+        local n = 0
+        for i = 1, buy.lOffset + self.k do
+          local y = buy.listings[i]
+          if y then n = n + (y.qty or 0) - (y.own or 0) end
+        end
+        buy.qty:SetText(tostring(n))
+      else
+        buyItem(self.x)
+      end
+    end)
+    r.k = k
+    buy.lrows[k] = r
+  end
+  buy.lNote = label(lst, "", C.muted); buy.lNote:SetPoint("CENTER", 0, -10)
+end
+
+local function refreshBuy()
+  -- left
+  local mode = o().buyLeft or "cats"
+  for _, b in ipairs(buy.leftTabs) do
+    local on = b.key == mode
+    b.on = on
+    b:SetBackdropColor(hex(on and C.sel or C.panel2)); b:SetBackdropBorderColor(hex(on and C.gold or C.border))
+    paint(b.label, on and C.gold or C.text)
+  end
+  local rows = {}
+  if mode == "cats" then
+    for _, c in ipairs(catRows()) do rows[#rows + 1] = { cat = c } end
+  else
+    for _, s in ipairs(searches()) do rows[#rows + 1] = { recent = s } end
+  end
+  buy.catOffset = math.max(0, math.min(buy.catOffset, #rows - CAT_ROWS))
+  for k, r in ipairs(buy.cats) do
+    local x = rows[buy.catOffset + k]
+    r.cat, r.recent = x and x.cat, x and x.recent
+    if x and x.cat then
+      local c = x.cat
+      r.t:ClearAllPoints(); r.t:SetPoint("LEFT", 8 + c.depth * 12, 0); r.t:SetPoint("RIGHT", -20, 0)
+      r.t:SetText(c.c.name or "?")
+      paint(r.t, c.depth == 0 and C.text or C.muted)
+      r.arrow:SetText(c.has and (buy.open[c.key] and "-" or "+") or "")
+      r.sel:SetShown(buy.cat == c.c)
+      r:Show()
+    elseif x then
+      r.t:ClearAllPoints(); r.t:SetPoint("LEFT", 8, 0); r.t:SetPoint("RIGHT", -20, 0)
+      r.t:SetText(x.recent); paint(r.t, C.text)
+      r.arrow:SetText(""); r.sel:Hide()
+      r:Show()
+    else
+      r:Hide()
+    end
+  end
+  paint(buy.exact.label, o().exact and C.gold or C.text)
+  buy.exact:SetBackdropBorderColor(hex(o().exact and C.gold or C.border))
+  buy.exact.on = o().exact
+  buy.catNote:SetText(buy.cat and ("in " .. (buy.catName or "category") .. "  (click it again for all)") or
+    (mode == "recent" and "right-click a recent search to remove it" or ""))
+
+  -- results
+  local res = buy.results
+  buy.offset = math.max(0, math.min(buy.offset, #res - BUY_ROWS))
+  for k, r in ipairs(buy.rows) do
+    local x = res[buy.offset + k]
+    r.r = x
+    if x then
+      if not x.name then x.name, x.quality = keyName(x.key) end
+      local c = r.cells
+      c[1]:SetText(x.price and money(x.price) or "-"); paint(c[1], C.gold)
+      c[2]:SetText(x.name or ("item " .. x.id)); c[2]:SetTextColor(U.itemColor(x.id))
+      c[3]:SetText(x.qty or ""); paint(c[3], C.text)
+      local v = appInfo(x.id).value
+      c[4]:SetText(v and money(v) or ""); paint(c[4], C.muted)
+      if v and x.price and v > 0 then
+        local d = (x.price - v) / v
+        c[5]:SetText(string.format("%+.0f%%", d * 100))
+        paint(c[5], d <= -0.05 and C.good or (d <= 0.15 and C.text or C.bad))
+      else
+        c[5]:SetText("")
+      end
+      r.sel:SetShown(buy.sel ~= nil and buy.sel.id == x.id and buy.sel.key.itemLevel == x.key.itemLevel)
+      r:Show()
+    else
+      r:Hide()
+    end
+  end
+  buy.resNote:SetText(buy.searching and "Searching..." or (#res == 0 and (buy.term and "Nothing found." or
+    "Search by name, or pick a category on the left.") or ""))
+
+  -- the chosen item
+  local s = buy.sel
+  buy.det:SetShown(s ~= nil)
+  if not s then return end
+  buy.icon:SetTexture(C_Item.GetItemIconByID and C_Item.GetItemIconByID(s.id))
+  buy.name:SetText(s.name or ("item " .. s.id)); buy.name:SetTextColor(U.itemColor(s.id))
+  for _, w in ipairs({ buy.qtyL, buy.qty, buy.buyBtn }) do w:SetShown(s.commodity and true or false) end
+  local v = appInfo(s.id).value
+  if s.commodity then
+    local n = tonumber(buy.qty:GetText()) or 0
+    local total, top = commodityCost(n)
+    local ok = ahOpen and n > 0 and total and total <= GetMoney() and ready()
+    buy.buyBtn.label:SetText(total and n > 0 and ("Buy " .. n .. " for " .. money(total)) or "Buy")
+    buy.buyBtn:SetUsable(ok and true or false)
+    buy.detNote:SetText(total and n > 0 and string.format("%s each on average, up to %s%s", money(total / n), money(top),
+      v and ("   ForgeLedger's price " .. money(v)) or "") or
+      ("Click a price level to buy everything up to it." .. (v and ("   ForgeLedger's price " .. money(v)) or "")))
+  else
+    buy.detNote:SetText("Click a listing to buy it." .. (v and ("   ForgeLedger's price " .. money(v)) or ""))
+  end
+  local L = buy.listings
+  buy.lOffset = math.max(0, math.min(buy.lOffset, #L - LIST_ROWS))
+  for k, r in ipairs(buy.lrows) do
+    local x = L[buy.lOffset + k]
+    r.x = x
+    if x then
+      local c = r.cells
+      c[1]:SetText(x.unit and money(x.unit) or ("bid " .. money(x.bid))); paint(c[1], (buy.lOffset + k) == 1 and C.gold or C.text)
+      c[2]:SetText(x.qty or 1)
+      c[3]:SetText(x.ilvl and x.ilvl > 0 and x.ilvl or ""); paint(c[3], C.muted)
+      c[4]:SetText(x.left and ((x.left >= 3600 and math.floor(x.left / 3600) .. " h") or math.max(1, math.floor(x.left / 60)) .. " min")
+        or (x.band and BANDS[x.band]) or ""); paint(c[4], C.muted)
+      c[5]:SetText(x.mine and "Yours" or ""); paint(c[5], C.good)
+      r:Show()
+    else
+      r:Hide()
+    end
+  end
+  buy.lNote:SetText(not buy.lSearched and "Searching..." or (#L == 0 and "None listed." or ""))
+end
+
+-- the shopping list's reagent clicks search here when this window is open (UI.lua)
+function ns.AuctionBuySearch(name)
+  if not (A and A:IsShown() and ahOpen) then return false end
+  page = "buy"
+  buy.box:SetText(name); buy.prev = name
+  buy.cat = nil
+  doSearch(name)
+  return true
+end
+
 -- ------------------------------------------------------------------ the window
-local PAGES = { { "sell", "Sell" }, { "cancel", "Cancel" } }
+local PAGES = { { "buy", "Buy" }, { "sell", "Sell" }, { "cancel", "Cancel" } }
 local tabs = {}
 
 local function build()
@@ -1084,6 +1628,7 @@ local function build()
   line:SetPoint("TOPLEFT", 0, -46); line:SetPoint("TOPRIGHT", 0, -46); line:SetHeight(1)
   buildSell(A)
   buildCancel(A)
+  buildBuy(A)
   -- Space posts on the Sell page (Auctionator's shortcut), unless typing
   A:EnableKeyboard(true)
   A:SetPropagateKeyboardInput(true)
@@ -1104,7 +1649,8 @@ function ns.RefreshAuction()
   for key, b in pairs(tabs) do paint(b.label, key == page and C.gold or C.text) end
   sell.f:SetShown(page == "sell")
   can.f:SetShown(page == "cancel")
-  if page == "sell" then refreshSell() else refreshCancel() end
+  buy.f:SetShown(page == "buy")
+  if page == "sell" then refreshSell() elseif page == "buy" then refreshBuy() else refreshCancel() end
 end
 
 local function place()
@@ -1132,7 +1678,7 @@ end
 function ns.ShowAuctionSafe()
   local ok, err = xpcall(ns.ShowAuction, function(e) return tostring(e) .. "\n" .. (debugstack and debugstack(2, 4, 0) or "") end)
   if not ok then
-    say("the Sell / Cancel window failed to open: " .. tostring(err))
+    say("the Buy / Sell / Cancel window failed to open: " .. tostring(err))
     if A then A:Hide() end
   end
   return ok
@@ -1143,7 +1689,7 @@ local opener
 local function makeOpener()
   if opener or not AuctionHouseFrame then return end
   U = U or ns.UI
-  opener = U.flatButton(AuctionHouseFrame, "ForgeLedger: Sell / Cancel", 170, 20, function()
+  opener = U.flatButton(AuctionHouseFrame, "ForgeLedger: Buy / Sell / Cancel", 200, 20, function()
     o().open = true
     ns.ShowAuctionSafe()
   end, true)
@@ -1156,12 +1702,15 @@ local ev = CreateFrame("Frame")
 for _, e in ipairs({ "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "PLAYER_INTERACTION_MANAGER_FRAME_SHOW",
                      "PLAYER_INTERACTION_MANAGER_FRAME_HIDE", "BAG_UPDATE_DELAYED", "COMMODITY_SEARCH_RESULTS_UPDATED",
                      "ITEM_SEARCH_RESULTS_UPDATED", "AUCTION_HOUSE_AUCTION_CREATED", "OWNED_AUCTIONS_UPDATED",
-                     "AUCTION_CANCELED", "AUCTION_HOUSE_THROTTLED_SYSTEM_READY", "PLAYER_MONEY" }) do
+                     "AUCTION_CANCELED", "AUCTION_HOUSE_THROTTLED_SYSTEM_READY", "PLAYER_MONEY",
+                     "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", "AUCTION_HOUSE_BROWSE_RESULTS_ADDED", "ITEM_KEY_ITEM_INFO_RECEIVED",
+                     "COMMODITY_PRICE_UPDATED", "COMMODITY_PRICE_UNAVAILABLE", "COMMODITY_PURCHASE_SUCCEEDED",
+                     "COMMODITY_PURCHASE_FAILED", "AUCTION_HOUSE_PURCHASE_COMPLETED" }) do
   pcall(ev.RegisterEvent, ev, e)
 end
 local PI = Enum and Enum.PlayerInteractionType or {}
 local pending = false
-ev:SetScript("OnEvent", function(_, event, arg)
+ev:SetScript("OnEvent", function(_, event, arg, arg2)
   if event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW" or event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" then
     if arg ~= PI.Auctioneer then return end
     event = event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW" and "AUCTION_HOUSE_SHOW" or "AUCTION_HOUSE_CLOSED"
@@ -1178,11 +1727,37 @@ ev:SetScript("OnEvent", function(_, event, arg)
   elseif event == "AUCTION_HOUSE_CLOSED" then
     ahOpen = false
     can.queue, can.current, sell.searchFor = nil, nil, nil
+    buy.starting, buy.searching = nil, false
     if A then A:Hide() end
     return
   end
   if not (A and A:IsShown()) then return end
-  if event == "COMMODITY_SEARCH_RESULTS_UPDATED" then
+  if page == "buy" and buy.sel and (event == "COMMODITY_SEARCH_RESULTS_UPDATED" and buy.sel.commodity and arg == buy.sel.id
+      or event == "ITEM_SEARCH_RESULTS_UPDATED" and not buy.sel.commodity and type(arg) == "table" and arg.itemID == buy.sel.id) then
+    buy.listings, buy.lSearched = readBuyListings(buy.sel), true
+  elseif event == "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED" or event == "AUCTION_HOUSE_BROWSE_RESULTS_ADDED" then
+    if buy.term or buy.cat then readBrowse() end
+  elseif event == "ITEM_KEY_ITEM_INFO_RECEIVED" then
+    -- names arrive late for items the client hadn't seen
+  elseif event == "COMMODITY_PRICE_UPDATED" then
+    local st = buy.starting
+    if st then
+      buy.starting = nil
+      local v = appInfo(st.id).value
+      local msg = string.format("Buy %d x %s for %s (%s each)?%s", st.n, st.name, money(arg2), money(arg),
+        v and string.format("\nForgeLedger's price: %s each.", money(v)) or "")
+      if arg2 and arg2 > GetMoney() then say("you don't have " .. money(arg2) .. "."); C_AuctionHouse.CancelCommoditiesPurchase(); return end
+      local d = StaticPopup_Show("FORGELEDGER_CONFIRM_BUY", msg)
+      if d then d.data = { commodity = true, id = st.id, n = st.n } end
+    end
+    return
+  elseif event == "COMMODITY_PRICE_UNAVAILABLE" then
+    if buy.starting then buy.starting = nil; say("that price is gone; the listings changed. Try again.") end
+    return
+  elseif event == "COMMODITY_PURCHASE_SUCCEEDED" or event == "AUCTION_HOUSE_PURCHASE_COMPLETED" or event == "COMMODITY_PURCHASE_FAILED" then
+    if event == "COMMODITY_PURCHASE_FAILED" then say("the purchase failed.") end
+    if buy.sel then C_Timer.After(0.5, function() if buy.sel and ahOpen and page == "buy" then pickResult(buy.sel) end end) end
+  elseif event == "COMMODITY_SEARCH_RESULTS_UPDATED" then
     if can.current and can.current.item == arg then cancelResults(readCommodity(arg)); return end
     local e = sell.searchFor
     if e and e.commodity and e.id == arg then sellResults(readCommodity(arg)) end
@@ -1195,6 +1770,7 @@ ev:SetScript("OnEvent", function(_, event, arg)
     return
   elseif event == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" then
     if sell.pending and sell.searchFor then search(sell.searchFor) end
+    if buy.pending and buy.sel then buy.pending = false; pickResult(buy.sel) end
   elseif event == "AUCTION_HOUSE_AUCTION_CREATED" then
     sell.dirty = true
     local e = sell.sel

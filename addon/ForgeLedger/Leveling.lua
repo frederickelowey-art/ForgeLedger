@@ -439,7 +439,7 @@ if C_AuctionHouse and hooksecurefunc then
   if C_AuctionHouse.PlaceBid then
     hooksecurefunc(C_AuctionHouse, "PlaceBid", function(auctionID, bid)
       pcall(function()
-        local key = AuctionHouseFrame and AuctionHouseFrame.ItemBuyFrame and AuctionHouseFrame.ItemBuyFrame:GetItemKey()
+        local key = ns.BuyKey or (AuctionHouseFrame and AuctionHouseFrame.ItemBuyFrame and AuctionHouseFrame.ItemBuyFrame:GetItemKey())
         if not key then return end
         for i = 1, C_AuctionHouse.GetNumItemSearchResults(key) do
           local info = C_AuctionHouse.GetItemSearchResultInfo(key, i)

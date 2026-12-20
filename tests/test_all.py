@@ -1168,6 +1168,11 @@ class AddonDataTests(unittest.TestCase):
         self.assertEqual(addon.parse_saved(text)["ForgeLedgerCharacters"],
                          ["Hamilcar Valka", 'Mother "M" Milke'])
 
+    def test_names_lua(self):
+        from fl import addon
+        t = addon.parse_saved(addon.names_lua({2840: "Copper Bar", 10620: 'Thorium "Ore"', 5: None}))
+        self.assertEqual(t["ForgeLedgerNames"], {2840: "Copper Bar", 10620: 'Thorium "Ore"'})
+
     def test_refine_lua(self):
         from fl import addon
         rows = [{"item": 2840, "name": "Copper Bar", "qty": 1, "gain": 1200.4, "prof": "Mining",
