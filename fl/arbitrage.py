@@ -22,6 +22,9 @@ import statistics
 from . import engine
 
 HORDE, NEUTRAL = "Horde", "Blackwater"
+# a selling price more than this far above the item's usual daily low is a momentary gap (owner, 1.47.4: Runecloth
+# Bags "at 50g" when one scan caught 3 left of the usual ~100 at 2g): such sales are valued at the usual low
+SPIKE = 1.25
 DIRECTIONS = ((HORDE, NEUTRAL), (NEUTRAL, HORDE))
 
 
@@ -46,11 +49,14 @@ def median_low(daily: list, now: float, days: int = 7):
 
 
 def opportunity(iid, buy_p: dict, sell_p: dict, sell_house: str, vendor_sell, sell_per_day, sale_rate,
-                days: float = 1.0, budget: int | None = None, hours: int = 24) -> dict | None:
-    """One item, one direction. None when nothing can be bought below the net selling price."""
-    sell = engine.sell_price(sell_p)
-    if not sell:
+                days: float = 1.0, budget: int | None = None, hours: int = 24, usual=None) -> dict | None:
+    """One item, one direction. None when nothing can be bought below the net selling price.
+    usual: the selling house's usual daily low (7-day median); a cheapest listing far above it counts at it."""
+    now_price = engine.sell_price(sell_p)
+    if not now_price:
         return None
+    spike = bool(usual) and now_price > usual * SPIKE
+    sell = min(now_price, usual) if spike else now_price
     cut = engine.AH_CUT.get(sell_house, 0.05)
     dep = engine.deposit(vendor_sell or 0, 1, sell_house, hours) if vendor_sell is not None else None
     loss = engine.deposit_loss(dep, sale_rate) if dep is not None else 0
@@ -80,7 +86,7 @@ def opportunity(iid, buy_p: dict, sell_p: dict, sell_house: str, vendor_sell, se
         return None
     profit = net * n - cost
     return {"id": int(iid), "n": n, "cost": cost, "buy_avg": cost / n, "buy_top": top, "buy_min": ladder(buy_p)[0][0],
-            "sell": sell, "net": net, "each": net - cost / n, "profit": profit, "roi": profit / cost if cost else None,
+            "sell": sell, "sell_now": now_price, "spike": spike, "net": net, "each": net - cost / n, "profit": profit, "roi": profit / cost if cost else None,
             "cap": cap, "measured": measured, "per_day": sell_per_day, "deposit": dep,
             "vendor_known": vendor_sell is not None, "sell_qty": sell_p.get("qty"), "buy_qty": buy_p.get("qty")}
 
@@ -100,13 +106,13 @@ def find(horde: dict, neutral: dict, vendor_sell, per_day, sale_rate, daily, now
             if not bp or not sp.get("qty") or not bp.get("qty"):
                 continue
             iid = int(k)
+            med = median_low(daily(sell_house, iid) or [], now)
             o = opportunity(iid, bp, sp, sell_house, vendor_sell(iid), per_day(sell_house, iid),
-                            sale_rate(sell_house, iid), days, budget, hours)
+                            sale_rate(sell_house, iid), days, budget, hours, usual=med)
             if not o:
                 continue
-            med = median_low(daily(sell_house, iid) or [], now)
             o.update(buy=buy_house, sell_house=sell_house, sell_median=med,
-                     stable=(o["sell"] / med) if med else None)
+                     stable=(o["sell_now"] / med) if med else None)
             out.append(o)
     out.sort(key=lambda o: -o["profit"])
     return out

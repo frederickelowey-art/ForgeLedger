@@ -31,7 +31,7 @@ from fl.ui import (BAD, BG, BORDER, DIM, GOLD, GOLD_SOFT, GOOD, MUTED, PANEL, PA
                    TEXT, TITLE)
 
 APP = "ForgeLedger"
-STEADY = 1.25   # Arbitrage: a selling price within 25% of its 7-day median daily low counts as steady
+STEADY = 1.25   # Arbitrage: a selling price within 25% of its 7-day median daily low counts as steady (= arbitrage.SPIKE)
 QUICK_HOURS = 6    # "Quick sale": the next sale at market price comes within this many hours
 QUICK_RATE = 0.6   # ...and at least this share of listings sell (TSM)
 SOURCE_ROWS = 5    # vendors/quests/drops listed per kind under "Where to get it"
@@ -2443,7 +2443,8 @@ class App(tk.Tk):
             f"{ago(n.get('updated'))}. Buy up the cheapest listings on one house while they cost less than the other "
             f"house's cheapest after its cut (15% neutral, 5% yours) and the deposits you'd expect to lose; at most "
             f"what sells there in a day. {meas} \"vs 7-day low\": the selling price against its usual daily low; "
-            f"far above it, the gap may not last (\"Steady price\" keeps those within {(STEADY - 1) * 100:.0f}%, "
+            f"far above it, the gap may not last, so such sales are valued at the usual daily low instead "
+            f"(\"Steady price\" hides them: it keeps prices within {(STEADY - 1) * 100:.0f}%, "
             f"\"Sales measured\" those whose selling house's sales are measured). Travel and posting time aren't "
             f"counted."))
         if getattr(self, "current", None) == "arbitrage":
@@ -2491,7 +2492,9 @@ class App(tk.Tk):
         cut = engine.AH_CUT.get(o["sell_house"], 0.05)
         ui.Section(d, "The trade", self.f).pack(fill="x", padx=14, pady=(8, 4))
         lines = [(f"Buy {o['n']:,} on {buy}", engine.gold(o["buy_avg"]), f"up to {engine.gold_short(o['buy_top'])}", TEXT),
-                 (f"Post on {sell} at", engine.gold(o["sell"]), "its cheapest now", TEXT),
+                 (f"Post on {sell} at", engine.gold(o["sell"]),
+                  f"usual low; cheapest now {engine.gold_short(o['sell_now'])} is a spike" if o.get("spike")
+                  else "its cheapest now", GOLD_SOFT if o.get("spike") else TEXT),
                  (f"After the {cut * 100:.0f}% cut", engine.gold(o["sell"] * (1 - cut)), "", MUTED)]
         if o["deposit"] is not None:
             lines.append((f"Deposit ({self.settings.get('listing_hours', 24)} h, each)", engine.gold(o["deposit"]),

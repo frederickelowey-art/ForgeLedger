@@ -260,7 +260,9 @@ that context.
   deposits (neutral deposit rate 0.25); capped at the selling house's sold/day x 1 day (Horde: _item_per_day;
   neutral: its own sale detection, store.update_neutral now diffs snapshot_neutral.json for every item like ours,
   trusted after 24 h observed), else at what's listed there ("no data"). Stability = selling price / 7-day median
-  daily low. Filters "Sales measured" and "Steady price" (<= STEADY 1.25) are on by default: the first try showed
+  daily low; since 1.47.4 (owner: Runecloth Bag "selling at 50g", one in-game read caught 3 of the usual ~100 at 2g)
+  a selling price above arbitrage.SPIKE (1.25) x that low is valued at the low (`spike`, `sell_now` kept).
+  Filters "Sales measured" and "Steady price" (<= STEADY 1.25) are on by default: the first try showed
   2,740 gaps (22k g), nearly all Horde -> Neutral with unmeasured neutral sales or price spikes; filtered, 14
   (71 g). Vendor sell prices (deposits) now come with Blizzard's item search: item_index.json entries get a fifth
   field (ITEM_INDEX_V 2 re-downloads the index once). 1.46.0 (owner's ask): the in-game window's Arbitrage page

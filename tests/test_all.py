@@ -1176,6 +1176,14 @@ class ArbitrageTests(unittest.TestCase):
         self.assertIn('"7:hn:2:100:100:1000:820:1440::0:1.100",', text)
         self.assertIn("hours = 3.5,", text)
 
+    def test_spike_valued_at_usual_low(self):
+        from fl import arbitrage
+        buy = {"min": 54000, "qty": 11, "ladder": [[52000, 4], [55000, 7]]}
+        sell = {"min": 501675, "qty": 3, "ladder": [[501675, 1], [512295, 1]]}
+        self.assertIsNone(arbitrage.opportunity(14046, buy, sell, arbitrage.HORDE, 3000, 300, None, usual=19999))
+        o = arbitrage.opportunity(14046, {"min": 100, "qty": 5}, sell, arbitrage.HORDE, 0, 3, None, usual=19999)
+        self.assertEqual((o["sell"], o["sell_now"], o["spike"]), (19999, 501675, True))
+
     def test_find_both_ways(self):
         from fl import arbitrage
         horde = {"1": {"min": 100, "qty": 10, "ladder": [[100, 10]]}, "2": {"min": 5000, "qty": 3}}
