@@ -918,6 +918,56 @@ local function refreshSell()
   end
 end
 
+-- ------------------------------------------------------------------ sortable column headers
+-- (owner's ask, 1.40.1) click a header to sort by it, again to reverse; the choice is kept per table
+local function sortHeads(head, cols, x0, inset, stateKey, keys)
+  local heads = {}
+  local x = x0
+  for i, col in ipairs(cols) do
+    local b = CreateFrame("Button", nil, head)
+    b:SetPoint("LEFT", x, 0); b:SetSize(col[2], 22)
+    b.fs = label(b, col[1])
+    b.fs:SetPoint("LEFT", inset, 0); b.fs:SetWidth(col[2] - 2 * inset); b.fs:SetJustifyH(col[3] or "LEFT")
+    b.key, b.title = keys[i], col[1]
+    if b.key then
+      b:SetScript("OnClick", function(self)
+        local st = o()[stateKey]
+        if st and st[1] == self.key then st[2] = not st[2] else o()[stateKey] = { self.key, false } end
+        ns.RefreshAuction()
+      end)
+      b:SetScript("OnEnter", function(self) paint(self.fs, C.text) end)
+      b:SetScript("OnLeave", function() ns.RefreshAuction() end)
+    end
+    heads[i] = b
+    x = x + col[2]
+  end
+  return heads
+end
+
+local function paintHeads(heads, stateKey)
+  local st = o()[stateKey]
+  for _, b in ipairs(heads) do
+    local on = st and b.key and st[1] == b.key
+    b.fs:SetText(b.title .. (on and (st[2] and "  v" or "  ^") or ""))
+    paint(b.fs, on and C.gold or C.muted)
+  end
+end
+
+-- a sorted copy; values from fn(x), nil last
+local function sorted(list, fn, desc)
+  local out, val = {}, {}
+  for i, x in ipairs(list) do out[i] = x; val[x] = fn(x) end
+  table.sort(out, function(a, b)
+    local va, vb = val[a], val[b]
+    if va == nil then return false end
+    if vb == nil then return true end
+    if va == vb then return false end
+    if desc then return va > vb end
+    return va < vb
+  end)
+  return out
+end
+
 -- ------------------------------------------------------------------ Cancel
 local function ownedRows()
   local out = {}
@@ -1049,10 +1099,7 @@ local function buildCancel(p)
   head:SetPoint("TOPLEFT", 1, -1); head:SetPoint("TOPRIGHT", -1, -1); head:SetHeight(22)
   local hb = tex(head, C.panel2); hb:SetAllPoints()
   local x = 8
-  for _, col in ipairs(CAN_COLS) do
-    local fs = label(head, col[1]); fs:SetPoint("LEFT", x, 0); fs:SetWidth(col[2] - 8); fs:SetJustifyH(col[3] or "LEFT")
-    x = x + col[2]
-  end
+  can.heads = sortHeads(head, CAN_COLS, x - 8, 8, "canSort", { "name", "qty", "price", "lowest", "status", "left" })
   can.rowsUI = {}
   for k = 1, CANCEL_ROWS do
     local r = CreateFrame("Button", nil, list)
@@ -1094,6 +1141,18 @@ end
 
 local function refreshCancel()
   local rows = can.rows
+  local cst = o().canSort
+  if cst then
+    local fns = {
+      name = function(a) return (a.name or ""):lower() end, qty = function(a) return a.qty end,
+      price = function(a) return a.price end, lowest = function(a) return (lowestFor(a)) end,
+      status = function(a) return a.sold and 0 or (undercut(a) and 1 or (a.bidder and 2 or 3)) end,
+      left = function(a) return a.left end,
+    }
+    if fns[cst[1]] then rows = sorted(rows, fns[cst[1]], cst[2]) end
+  end
+  can.shown = rows
+  paintHeads(can.heads, "canSort")
   can.offset = math.max(0, math.min(can.offset, #rows - CANCEL_ROWS))
   local nUnder = 0
   for _, r in ipairs(rows) do if undercut(r) then nUnder = nUnder + 1 end end
@@ -1795,10 +1854,7 @@ local function buildBuy(p)
   head:SetPoint("TOPLEFT", 1, -1); head:SetPoint("TOPRIGHT", -1, -1); head:SetHeight(22)
   local hb = tex(head, C.panel2); hb:SetAllPoints()
   local cx = 0
-  for _, col in ipairs(BUY_COLS) do
-    local fs = label(head, col[1]); fs:SetPoint("LEFT", cx + 8, 0); fs:SetWidth(col[2] - 16); fs:SetJustifyH(col[3] or "LEFT")
-    cx = cx + col[2]
-  end
+  buy.heads = sortHeads(head, BUY_COLS, 0, 8, "buySort", { "price", "name", "qty", "fl", "vs" })
   buy.rows = {}
   for k = 1, BUY_ROWS do
     local r = CreateFrame("Button", nil, res)
@@ -2062,6 +2118,21 @@ local function refreshBuy()
 
   -- results
   local res = buy.results
+  local bst = o().buySort
+  if bst then
+    local fns = {
+      price = function(x) return x.price end,
+      name = function(x) return (x.name or keyName(x.key) or ""):lower() end,
+      qty = function(x) return x.qty end,
+      fl = function(x) return appInfo(x.id).value end,
+      vs = function(x)
+        local v = appInfo(x.id).value
+        return v and v > 0 and x.price and (x.price - v) / v or nil
+      end,
+    }
+    if fns[bst[1]] then res = sorted(res, fns[bst[1]], bst[2]) end
+  end
+  paintHeads(buy.heads, "buySort")
   buy.offset = math.max(0, math.min(buy.offset, #res - BUY_ROWS))
   for k, r in ipairs(buy.rows) do
     local x = res[buy.offset + k]
