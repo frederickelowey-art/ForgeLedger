@@ -981,6 +981,9 @@ local function buildCancel(p)
       GameTooltip:Show()
     end)
     r:SetScript("OnLeave", function(self) self.hl:Hide(); GameTooltip:Hide() end)
+    r.icon = r:CreateTexture(nil, "ARTWORK")
+    r.icon:SetSize(16, 16); r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92); r.icon:SetPoint("LEFT", 8, 0)
+    r.cells[1]:ClearAllPoints(); r.cells[1]:SetPoint("LEFT", 30, 0); r.cells[1]:SetWidth(CAN_COLS[1][2] - 30)
     r:SetScript("OnClick", function(self) cancelAuction(self.a) end)
     can.rowsUI[k] = r
   end
@@ -998,6 +1001,7 @@ local function refreshCancel()
     if a then
       local c = ui.cells
       c[1]:SetText(a.name); c[1]:SetTextColor(U.itemColor(a.item))
+      ui.icon:SetTexture(C_Item.GetItemIconByID and C_Item.GetItemIconByID(a.item))
       c[2]:SetText(a.qty)
       c[3]:SetText(a.price and money(a.price) or "bid")
       local low, when = lowestFor(a)
@@ -1370,6 +1374,12 @@ local function buildBuy(p)
       end
     end)
     r:SetScript("OnLeave", function(self) self.hl:Hide(); GameTooltip:Hide() end)
+    -- the item's icon before its name, as Blizzard's list has
+    r.icon = r:CreateTexture(nil, "ARTWORK")
+    r.icon:SetSize(16, 16); r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    r.icon:SetPoint("LEFT", BUY_COLS[1][2] + 8, 0)
+    r.cells[2]:ClearAllPoints()
+    r.cells[2]:SetPoint("LEFT", BUY_COLS[1][2] + 30, 0); r.cells[2]:SetWidth(BUY_COLS[2][2] - 38)
     r:SetScript("OnClick", function(self) if self.r then pickResult(self.r) end end)
     buy.rows[k] = r
   end
@@ -1505,6 +1515,7 @@ local function refreshBuy()
       local c = r.cells
       c[1]:SetText(x.price and money(x.price) or "-"); paint(c[1], C.gold)
       c[2]:SetText(x.name or ("item " .. x.id)); c[2]:SetTextColor(U.itemColor(x.id))
+      r.icon:SetTexture(C_Item.GetItemIconByID and C_Item.GetItemIconByID(x.id))
       c[3]:SetText(x.qty or ""); paint(c[3], C.text)
       local v = appInfo(x.id).value
       c[4]:SetText(v and money(v) or ""); paint(c[4], C.muted)
