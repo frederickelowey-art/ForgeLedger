@@ -279,7 +279,12 @@ that context.
   sets the kind from it. `/forgeledger ahtrace` prints every C_AuctionHouse query (hooksecurefunc, with the calling
   files) and the answer / throttle events, to find hangs in Blizzard's own Buy tab. 1.47.2 (owner: stuck in ForgeLedger's window, Blizzard's fine): a Buy
   search or a result's listings with no answer in 5 s is asked again (twice at most for listings, once for a search),
-  then the window stops waiting and says so in chat. Ledger.lua also
+  then the window stops waiting and says so in chat. 1.47.3 (owner: Sell stuck on "Searching..." for Red Winter
+  Clothes, item 34085, gear on the AH: 133 single auctions; their only gear in the bag list): search answers go to
+  every page waiting on that item (the Cancel page's undercut check used to take them alone) whichever kind they are;
+  a Sell search without an answer in 5 s is asked again with SendSearchQuery (gear first uses SendSellSearchQuery),
+  twice, then falls back to ForgeLedger's price; an undercut check without an answer in 6 s moves on. Not confirmed
+  in game which of these was the cause. Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies

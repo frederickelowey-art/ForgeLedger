@@ -247,8 +247,9 @@ local function suggest()
   if e.value then return e.value, "nothing listed: ForgeLedger's price" end
 end
 
-local function search(e)
+local function search(e, tries)
   sell.results, sell.searched, sell.searchFor = {}, false, e
+  tries = tries or 0
   local loc = findLoc(e)
   if not loc then return end
   local ok, key = pcall(C_AuctionHouse.GetItemKeyFromItem, loc)
@@ -257,11 +258,27 @@ local function search(e)
   if not ready() then sell.pending = true; return end
   sell.pending = false
   local sorts = { { sortOrder = Enum.AuctionHouseSortOrder.Price, reverseSort = false } }
-  if e.commodity then
+  -- gear: the sell search first; asked again, the plain item search (1.47.3: some gear, e.g. Red Winter Clothes,
+  -- sat on "Searching..." for good)
+  if e.commodity or tries > 0 then
     C_AuctionHouse.SendSearchQuery(key, sorts, true)
   else
     C_AuctionHouse.SendSellSearchQuery(key, sorts, true)
   end
+  sell.sid = (sell.sid or 0) + 1
+  local sid = sell.sid
+  C_Timer.After(5, function()
+    if not (ahOpen and sell.sid == sid and sell.searchFor == e and not sell.searched) then return end
+    if tries >= 2 then
+      sell.searched = true
+      if not sell.userPrice then setPrice((suggest())) end
+      say("the auction house didn't answer for " .. (e.name or "that item") .. "; the price is ForgeLedger's. "
+        .. "Pick it again to retry.")
+      ns.RefreshAuction()
+      return
+    end
+    search(e, tries + 1)
+  end)
 end
 
 local function isFav(id) return acct().favs and acct().favs[id] and true or false end
@@ -1066,6 +1083,10 @@ local function checkNext()
   can.current = r
   local sorts = { { sortOrder = Enum.AuctionHouseSortOrder.Price, reverseSort = false } }
   C_AuctionHouse.SendSearchQuery(r.key, sorts, true)
+  -- no answer in 6 s: leave this item unchecked and go on (1.47.3; a stuck check used to hold its item's answers)
+  C_Timer.After(6, function()
+    if can.current == r then can.current = nil; checkNext() end
+  end)
   ns.RefreshAuction()
 end
 
@@ -2551,16 +2572,15 @@ ev:SetScript("OnEvent", function(_, event, arg, arg2)
   elseif event == "COMMODITY_PURCHASE_SUCCEEDED" or event == "AUCTION_HOUSE_PURCHASE_COMPLETED" or event == "COMMODITY_PURCHASE_FAILED" then
     if event == "COMMODITY_PURCHASE_FAILED" then say("the purchase failed.") end
     if buy.sel then C_Timer.After(0.5, function() if buy.sel and ahOpen and page == "buy" then pickResult(buy.sel) end end) end
-  elseif event == "COMMODITY_SEARCH_RESULTS_UPDATED" then
-    if can.current and can.current.item == arg then cancelResults(readCommodity(arg)); return end
+  elseif event == "COMMODITY_SEARCH_RESULTS_UPDATED" or event == "ITEM_SEARCH_RESULTS_UPDATED" then
+    -- every page waiting for this item gets the answer, whichever kind it is (1.47.3: the Cancel page's undercut
+    -- check used to take it alone, and Sell waited only for the kind it guessed)
+    local commodity = event == "COMMODITY_SEARCH_RESULTS_UPDATED"
+    local id = commodity and arg or (type(arg) == "table" and arg.itemID)
+    local function read() if commodity then return readCommodity(arg) end return readItems(arg) end
+    if can.current and can.current.item == id then cancelResults(read()) end
     local e = sell.searchFor
-    if e and e.commodity and e.id == arg then sellResults(readCommodity(arg)) end
-    return
-  elseif event == "ITEM_SEARCH_RESULTS_UPDATED" then
-    local id = type(arg) == "table" and arg.itemID
-    if can.current and can.current.item == id then cancelResults(readItems(arg)); return end
-    local e = sell.searchFor
-    if e and not e.commodity and e.id == id then sellResults(readItems(arg)) end
+    if e and e.id == id and not sell.searched then sellResults(read()) end
     return
   elseif event == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" then
     if sell.pending and sell.searchFor then search(sell.searchFor) end
