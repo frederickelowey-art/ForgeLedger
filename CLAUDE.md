@@ -78,6 +78,11 @@ that context.
   recursive, so a reagent's cost is the lowest of AH price, vendor price or crafting it yourself.
   Sales are detected by diffing hourly snapshots: a listing that vanished counts as sold only
   if it couldn't have expired (judged by time-left bucket) and nothing cheaper is still listed.
+  1.47.6 (owner: Runecloth Bags "sold" 334 a day from a cancel-and-repost): a vanished listing matched by a new
+  listing of the same item and quantity at 80-105% of its price is a repost, when 3+ (REPOST_MIN) of the item
+  match in one gap (one or two are as likely a sale plus someone's new listing). Measured on a 0.68 h gap of house
+  113: 93,922 -> 87,833 units, 227 items changed (Living Essence 80 -> 1, Huge Emerald 82 -> 12, Runecloth
+  Reagent Bag 77 -> 8, Thorium Ore 1,007 -> 864).
 - `fl/zephras.py`: craft (cast) times from zephras.com, which reads the Forever game files
   (Blizzard's API and SeeMeta have none). Two profession pages give trainer recipes; plan
   recipes need one item page each ("Created by" table). Cached per recipe in recipes.json

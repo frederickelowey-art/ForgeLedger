@@ -413,6 +413,14 @@ class SalesTests(unittest.TestCase):
         # a LONG listing (2h+ left) vanishing over a 3h gap might have expired
         self.assertNotIn(12405, engine.detect_sales(prev, cur, 3.0))
 
+    def test_detect_sales_skips_bulk_reposts(self):
+        # owner, 1.47.6: a seller cancels five bags and posts them again a little cheaper; one more sells for real
+        prev = [[i, 14046, 1, 20000, "VERY_LONG", True] for i in range(1, 6)] + [[9, 14046, 1, 19000, "VERY_LONG", True]]
+        cur = [[i, 14046, 1, 19500, "VERY_LONG", True] for i in range(11, 16)]
+        sold = engine.detect_sales(prev, cur, 0.5)
+        self.assertEqual(sold[14046], [(1, 19000)])     # the five reposts aren't sales; the cheaper one did sell
+        self.assertEqual(len(engine.detect_sales(prev, cur, 0.5, reposts=False)[14046]), 6)
+
     def test_demand_summary(self):
         now = 1_000_000
         log = [[now - 3600, 10, 3000], [now - 7200, 30, 2000], [now - 10 * 86400, 99, 1]]

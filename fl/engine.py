@@ -377,7 +377,13 @@ def snapshot(raw: list[dict], tracked: set[int]) -> list[list]:
     return out
 
 
-def detect_sales(prev: list[list], cur: list[list], gap_hours: float) -> dict[int, list[tuple]]:
+# a vanished listing that comes back as a new listing of the same quantity at this share of its price counts as
+# cancelled and reposted, not sold (owner, 1.47.6: cancel-and-repost made Runecloth Bags "sell" 334 a day)
+REPOST_BAND = (0.80, 1.05)
+REPOST_MIN = 3
+
+
+def detect_sales(prev: list[list], cur: list[list], gap_hours: float, reposts: bool = True) -> dict[int, list[tuple]]:
     """{item_id: [(units, unit_price), ...]} sold between two snapshots."""
     if not prev or gap_hours <= 0 or gap_hours > MAX_GAP_HOURS:
         return {}
@@ -385,7 +391,17 @@ def detect_sales(prev: list[list], cur: list[list], gap_hours: float) -> dict[in
     cheapest: dict[int, int] = {}
     for a in cur:
         cheapest[a[1]] = min(cheapest.get(a[1], a[3]), a[3])
+    # new listings (ids the last snapshot didn't have), per item and quantity, to match reposts against
+    fresh: dict[tuple, list[int]] = {}
+    if reposts:
+        old = {a[0] for a in prev}
+        for a in cur:
+            if a[0] not in old:
+                fresh.setdefault((a[1], a[2]), []).append(a[3])
+        for v in fresh.values():
+            v.sort()
     sold: dict[int, list[tuple]] = {}
+    matched: dict[int, list[tuple]] = {}
     for aid, item, qty, unit, left, gear in prev:
         still = now.get(aid)
         if still is not None:
@@ -400,7 +416,20 @@ def detect_sales(prev: list[list], cur: list[list], gap_hours: float) -> dict[in
                 continue
             if not gear and unit > low:
                 continue
+        back = fresh.get((item, qty))
+        if back:
+            lo, hi = unit * REPOST_BAND[0], unit * REPOST_BAND[1]
+            hit = next((i for i, u in enumerate(back) if lo <= u <= hi), None)
+            if hit is not None:
+                back.pop(hit)      # each new listing explains one vanished listing at most
+                matched.setdefault(item, []).append((qty, unit))
+                continue
         sold.setdefault(item, []).append((qty, unit))
+    # one or two matches are as likely a sale plus someone else's new listing: only a bulk repost (REPOST_MIN or
+    # more listings of the item coming back in one gap) is taken as cancelled
+    for item, events in matched.items():
+        if len(events) < REPOST_MIN:
+            sold.setdefault(item, []).extend(events)
     return sold
 
 
