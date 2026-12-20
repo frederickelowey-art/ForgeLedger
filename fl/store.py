@@ -60,10 +60,16 @@ def load_item_index() -> dict:
     return _load(ITEM_INDEX, {"updated": 0, "items": {}})
 
 
+ITEM_INDEX_V = 2   # 2: [name, quality, class, subclass, vendor sell price]
+
+
 def item_index_due(settings: dict) -> bool:
     if not settings.get("client_id"):
         return False
-    return time.time() - (load_item_index().get("updated") or 0) > ITEM_INDEX_DAYS * 86400
+    idx = load_item_index()
+    if (idx.get("v") or 1) < ITEM_INDEX_V:      # an older index lacks fields added since (sell price, 1.45.0)
+        return True
+    return time.time() - (idx.get("updated") or 0) > ITEM_INDEX_DAYS * 86400
 
 
 def update_item_index(settings: dict, progress=print) -> dict:
@@ -72,7 +78,7 @@ def update_item_index(settings: dict, progress=print) -> dict:
     items = bz.item_index(progress)
     if not items:
         raise RuntimeError("Blizzard's item search returned nothing.")
-    data = {"updated": time.time(), "items": items}
+    data = {"updated": time.time(), "v": ITEM_INDEX_V, "items": items}
     _save(ITEM_INDEX, data)
     return data
 
@@ -490,6 +496,7 @@ ADDON_FRESH = 30 * 60  # how long an in-game scan's prices beat Blizzard's hourl
 NEUTRAL = "prices_neutral.json"
 NEUTRAL_EVERY = 45 * 60          # Blizzard publishes hourly
 NEUTRAL_DAYS = 60
+NEUTRAL_SNAPSHOT = "snapshot_neutral.json"
 
 
 def load_neutral() -> dict:
@@ -554,6 +561,27 @@ def update_neutral(settings, bz, ruleset_id, houses, progress=print, force=False
     items = engine.aggregate(engine.normalize(raw))
     if data.get("house_id") not in (None, house["id"]):     # another house chosen: start its record afresh
         data = {"updated": None, "items": {}, "history": {}, "daily": {}}
+    # sales, as for your house (1.45.0, for the Arbitrage tab): listings that vanished between two different
+    # snapshots and couldn't have expired; every item, since any could be traded across
+    snap = engine.snapshot(raw, set(items))
+    digest = hashlib.sha1(json.dumps(snap, sort_keys=True).encode()).hexdigest()
+    prev = _load(NEUTRAL_SNAPSHOT, {})
+    same = prev.get("house_id") == house["id"]
+    sales = data.get("sales", {}) if same else {}
+    observed = data.get("observed", []) if same else []
+    now = time.time()
+    if not (same and prev.get("hash") == digest):
+        gap = (now - prev["t"]) / 3600 if same and prev.get("t") else 0
+        if 0 < gap <= engine.MAX_GAP_HOURS:
+            for iid, events in engine.detect_sales(prev.get("data", []), snap, gap).items():
+                log = sales.setdefault(str(iid), [])
+                for units, unit in events:
+                    log.append([int(now), units, unit])
+            observed.append([int(now), round(gap, 3)])
+        _save(NEUTRAL_SNAPSHOT, {"t": now, "house_id": house["id"], "hash": digest, "data": snap})
+    keep = now - 30 * 86400
+    data["sales"] = {k: v for k, v in ((k, [s for s in v if s[0] >= keep]) for k, v in sales.items()) if v}
+    data["observed"] = [o for o in observed if o[0] >= keep]
     data["house_id"], data["house_name"] = house["id"], f"{house['name']} (#{house['id']}, group {house.get('group')})"
     data["fetched"] = int(time.time())
     fold_neutral(data, items, time.time(), "api", tracked_items())

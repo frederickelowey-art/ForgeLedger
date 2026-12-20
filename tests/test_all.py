@@ -102,7 +102,7 @@ def fake_item_search(url, headers, data):
     ids = [i for i in range(25, 2600, 2) if i >= start][:1000]
     res = [{"data": {"id": i, "name": {"en_US": f"Item{i}", "de_DE": "x"}, "quality": {"type": "COMMON"},
                      "item_class": {"name": {"en_US": "Trade Goods"}},
-                     "item_subclass": {"name": {"en_US": "Metal & Stone"}}}} for i in ids]
+                     "item_subclass": {"name": {"en_US": "Metal & Stone"}}, "sell_price": i * 3}} for i in ids]
     return 200, json.dumps({"page": 1, "pageSize": 1000, "results": res}).encode()
 
 
@@ -1131,6 +1131,37 @@ class GrindTests(unittest.TestCase):
         self.assertEqual(len(grind.spots([self.session(), self.session(t0=9000, t1=12600)])), 1)
 
 
+class ArbitrageTests(unittest.TestCase):
+    def test_opportunity(self):
+        from fl import arbitrage
+        buy = {"min": 100, "qty": 30, "ladder": [[100, 10], [150, 10], [900, 10]]}
+        sell = {"min": 1000, "qty": 5, "ladder": [[1000, 5]]}
+        # neutral: 15% cut; vendor 10 -> deposit 10 x 0.25 x 12 = 30, lost (1-0.5)/0.5 = 1x per sale
+        o = arbitrage.opportunity(1, buy, sell, arbitrage.NEUTRAL, 10, 12, None)
+        self.assertEqual(o["net"], 1000 * 0.85 - 30)                   # 820
+        self.assertEqual((o["n"], o["cost"], o["buy_top"]), (12, 10 * 100 + 2 * 150, 150))   # capped at 12 a day
+        self.assertEqual(o["profit"], 820 * 12 - 1300)
+        self.assertTrue(o["measured"])
+        # no sales measured there: capped at what's listed there (5)
+        o = arbitrage.opportunity(1, buy, sell, arbitrage.NEUTRAL, 10, None, None)
+        self.assertEqual((o["n"], o["measured"]), (5, False))
+        # nothing below the net price: no trade
+        self.assertIsNone(arbitrage.opportunity(1, {"min": 900, "qty": 1}, sell, arbitrage.NEUTRAL, 10, 5, None))
+
+    def test_find_both_ways(self):
+        from fl import arbitrage
+        horde = {"1": {"min": 100, "qty": 10, "ladder": [[100, 10]]}, "2": {"min": 5000, "qty": 3}}
+        neutral = {"1": {"min": 1000, "qty": 4}, "2": {"min": 1000, "qty": 8}}
+        day = 86400 * 20000
+        daily = {(arbitrage.HORDE, 2): [[day - 86400 * k, 4800] for k in range(1, 6)]}
+        got = arbitrage.find(horde, neutral, lambda i: 0, lambda h, i: 2, lambda h, i: None,
+                             lambda h, i: daily.get((h, i), []), day + 100)
+        routes = {(o["id"], o["buy"]) for o in got}
+        self.assertEqual(routes, {(1, arbitrage.HORDE), (2, arbitrage.NEUTRAL)})
+        two = next(o for o in got if o["id"] == 2)
+        self.assertAlmostEqual(two["stable"], 5000 / 4800)
+
+
 class NeutralHouseTests(unittest.TestCase):
     def test_pick_and_record(self):
         houses = [{"id": 113, "faction": "Horde", "group": 1, "name": "Horde Auction House"},
@@ -1147,7 +1178,7 @@ class NeutralHouseTests(unittest.TestCase):
 
             def house_listings(self, ruleset, house):
                 self.calls.append(house)
-                return COMMODITIES + GEAR
+                return [dict(a, time_left="VERY_LONG") for a in COMMODITIES + GEAR]
         fake = Fake()
         got = store.update_neutral({"house_id": 113}, fake, 1, houses, progress=lambda m: None)
         self.assertEqual(fake.calls, [116])
@@ -1155,6 +1186,19 @@ class NeutralHouseTests(unittest.TestCase):
         self.assertTrue(got["daily"])
         store.update_neutral({"house_id": 113}, fake, 1, houses, progress=lambda m: None)
         self.assertEqual(fake.calls, [116])                        # not again within the hour
+
+        # the next snapshot lacks one item's listings: they sold (time left was long enough not to expire)
+        gone = (COMMODITIES + GEAR)[0]["item"]["id"]
+
+        class Fewer(Fake):
+            def house_listings(self, ruleset, house):
+                return [dict(a, time_left="VERY_LONG") for a in COMMODITIES + GEAR if a["item"]["id"] != gone]
+        snap = store._load(store.NEUTRAL_SNAPSHOT, {})
+        snap["t"] -= 3600
+        store._save(store.NEUTRAL_SNAPSHOT, snap)
+        got = store.update_neutral({"house_id": 113}, Fewer(), 1, houses, progress=lambda m: None, force=True)
+        self.assertIn(str(gone), got["sales"])
+        self.assertEqual(len(got["observed"]), 1)
 
 
 class SmartPriceTests(unittest.TestCase):
@@ -1378,5 +1422,5 @@ class ItemIndexTest(unittest.TestCase):
         bz = BlizzardClient("x", "y", opener=fake_item_search)
         idx = bz.item_index()
         self.assertEqual(len(idx), len(range(25, 2600, 2)))       # 1288 items over two pages
-        self.assertEqual(idx["25"], ["Item25", "COMMON", "Trade Goods", "Metal & Stone"])
+        self.assertEqual(idx["25"], ["Item25", "COMMON", "Trade Goods", "Metal & Stone", 75])
         self.assertIn("2599", idx)

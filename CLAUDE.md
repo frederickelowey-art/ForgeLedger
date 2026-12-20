@@ -254,7 +254,16 @@ that context.
   group as yours (#116 for #113; settings neutral_house_id overrides) into prices_neutral.json (items, tracked
   history 14 days, daily lows of every item 60 days); in-game neutral reads fold in there too (same_house against
   it). Not used for anything yet (owner: later, cross-market trades); the Market tab's note says it's recorded.
-  Measured 19 Dec: 4,101 items, neutral cheapest ~1.66x Horde's. Ledger.lua also
+  Measured 19 Dec: 4,101 items, neutral cheapest ~1.66x Horde's. 1.45.0: the Arbitrage tab (prototype, owner's
+  ask; fl/arbitrage.py): per item and direction (Horde -> Neutral, Neutral -> Horde) buy up the other house's ladder
+  while a unit costs less than net = engine.sell_price(selling house) x (1 - cut: 5% / 15% neutral) - expected lost
+  deposits (neutral deposit rate 0.25); capped at the selling house's sold/day x 1 day (Horde: _item_per_day;
+  neutral: its own sale detection, store.update_neutral now diffs snapshot_neutral.json for every item like ours,
+  trusted after 24 h observed), else at what's listed there ("no data"). Stability = selling price / 7-day median
+  daily low. Filters "Sales measured" and "Steady price" (<= STEADY 1.25) are on by default: the first try showed
+  2,740 gaps (22k g), nearly all Horde -> Neutral with unmeasured neutral sales or price spikes; filtered, 14
+  (71 g). Vendor sell prices (deposits) now come with Blizzard's item search: item_index.json entries get a fifth
+  field (ITEM_INDEX_V 2 re-downloads the index once). Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies

@@ -21,6 +21,7 @@ import sys
 
 from fl import addon as addon_mod
 from fl import craftlog, engine, gathering, leveling, shortcut, store, ui, updater, whatstraining
+from fl import arbitrage
 from fl import grind as grind_mod
 from fl import ledger as ledger_mod
 from fl import umbral as umbral_mod
@@ -29,6 +30,7 @@ from fl.ui import (BAD, BG, BORDER, DIM, GOLD, GOLD_SOFT, GOOD, MUTED, PANEL, PA
                    TEXT, TITLE)
 
 APP = "ForgeLedger"
+STEADY = 1.25   # Arbitrage: a selling price within 25% of its 7-day median daily low counts as steady
 QUICK_HOURS = 6    # "Quick sale": the next sale at market price comes within this many hours
 QUICK_RATE = 0.6   # ...and at least this share of listings sell (TSM)
 SOURCE_ROWS = 5    # vendors/quests/drops listed per kind under "Where to get it"
@@ -119,7 +121,7 @@ class App(tk.Tk):
         self.sort = {"crafts": ("profit", True), "recipes": ("req", False), "plan": ("gold", True),
                      "gathering": ("need", False), "ledger": ("revenue", True),
                      "market": ("sold", True), "grind": ("gph_now", True),
-                     "grind_items": ("now", True)}
+                     "grind_items": ("now", True), "arb": ("profit", True)}
         self.selected = None
         self.remote_version = None
         self.current_was, self.level = None, None
@@ -146,6 +148,7 @@ class App(tk.Tk):
         self.pages["leveling"] = self._build_leveling(self.center)
         self.pages["gathering"] = self._build_gathering(self.center)
         self.pages["market"] = self._build_market(self.center)
+        self.pages["arbitrage"] = self._build_arbitrage(self.center)
         self.pages["grind"] = self._build_grind(self.center)
         self.pages["ledger"] = self._build_ledger(self.center)
         self.pages["recipes"] = self._build_recipes(self.center)
@@ -158,6 +161,7 @@ class App(tk.Tk):
             "gathering": ui.NavButton(self.nav, "⛏", "Gathering", self.f,
                                       lambda: self.show("gathering")),
             "market": ui.NavButton(self.nav, "⌕", "Market", self.f, lambda: self.show("market")),
+            "arbitrage": ui.NavButton(self.nav, "⇄", "Arbitrage", self.f, lambda: self.show("arbitrage")),
             "grind": ui.NavButton(self.nav, "⚔", "Grind spots", self.f, lambda: self.show("grind")),
             "ledger": ui.NavButton(self.nav, "⚖", "Ledger", self.f, lambda: self.show("ledger")),
             "recipes": ui.NavButton(self.nav, "☰", "Recipes", self.f, lambda: self.show("recipes")),
@@ -510,7 +514,10 @@ class App(tk.Tk):
         elif name == "grind":
             self.fill_grind()
             self._grind_detail()
-        elif self.current_was in ("leveling", "gathering", "ledger", "market", "grind"):
+        elif name == "arbitrage":
+            self.fill_arbitrage()
+            self._arb_detail(self.abt.sel)
+        elif self.current_was in ("leveling", "gathering", "ledger", "market", "grind", "arbitrage"):
             self.show_detail(self.selected)
         self.current_was = name
 
@@ -2246,6 +2253,247 @@ class App(tk.Tk):
         link.bind("<Button-1>",
                   lambda e: webbrowser.open(f"https://www.wowhead.com/forever/item={r['id']}"))
 
+    # ================================================================== arbitrage page
+    def _build_arbitrage(self, parent):
+        """Prototype (owner's ask, 1.45.0): buy on one house, sell on the other (your faction's and the neutral
+        one), both ways, with fl/arbitrage.py's numbers."""
+        page = tk.Frame(parent, bg=PANEL)
+        head = tk.Frame(page, bg=PANEL)
+        head.pack(fill="x", padx=16, pady=(14, 4))
+        tk.Label(head, text="Arbitrage", bg=PANEL, fg=TITLE, font=self.f.title, anchor="w").pack(fill="x")
+        self.ab_note = tk.Label(head, text="", bg=PANEL, fg=DIM, font=self.f.small, anchor="w",
+                                justify="left", wraplength=900)
+        self.ab_note.pack(fill="x", pady=(2, 0))
+        head.bind("<Configure>", lambda e: self.ab_note.configure(wraplength=max(300, e.width - 10)))
+        chips = ui.Flow(page)
+        chips.pack(fill="x", padx=12, pady=(8, 0))
+        self.ab_dir = self.settings.get("arb_dir") or "both"
+        self.ab_dir_vars = {}
+
+        def pick(d):
+            def fn():
+                self.ab_dir = d
+                for k, v in self.ab_dir_vars.items():
+                    v.set(k == d)
+                self.settings["arb_dir"] = d
+                store.save_settings(self.settings)
+                self.fill_arbitrage()
+            return fn
+        for key, text in (("both", "Both ways"), ("hn", "Horde → Neutral"), ("nh", "Neutral → Horde")):
+            v = tk.BooleanVar(value=key == self.ab_dir)
+            self.ab_dir_vars[key] = v
+            chips.add(ui.Chip(chips, text, GOLD, v, self.f, pick(key)))
+        # on by default: unmeasured sales and price spikes made most of the first try's "trades" (1.45.0)
+        self.ab_measured = tk.BooleanVar(value=self.settings.get("arb_measured", True))
+        self.ab_steady = tk.BooleanVar(value=self.settings.get("arb_steady", True))
+        self.ab_minprofit = tk.BooleanVar(value=self.settings.get("arb_minprofit", True))
+
+        def flags():
+            self.settings.update(arb_measured=self.ab_measured.get(), arb_steady=self.ab_steady.get(),
+                                 arb_minprofit=self.ab_minprofit.get())
+            store.save_settings(self.settings)
+            self.fill_arbitrage()
+        chips.add(ui.Chip(chips, "Sales measured", GOOD, self.ab_measured, self.f, flags))
+        chips.add(ui.Chip(chips, "Steady price", ui.CHIP.get("Mining", GOLD), self.ab_steady, self.f, flags))
+        self.ab_count = tk.Label(chips, text="", bg=PANEL, fg=DIM, font=self.f.small)
+        chips.add(self.ab_count)
+        chips.add(ui.Chip(chips, "1g+ profit", GOLD_SOFT, self.ab_minprofit, self.f, flags))
+        cols = [("item", "Item", 190, "w", True), ("route", "Route", 120, "w", False),
+                ("buy_avg", "Buy at", 84, "e", False), ("sell", "Sell at", 84, "e", False),
+                ("each", "Margin each", 86, "e", False), ("n", "Units", 60, "e", False),
+                ("profit", "Profit", 90, "e", False), ("roi", "Return", 64, "e", False),
+                ("per_day", "Sold/day there", 92, "e", False), ("stable", "vs 7-day low", 84, "e", False)]
+        self.abt = ui.Table(page, cols, self.f, on_select=self._arb_detail,
+                            on_sort=lambda k: self._sort_by("arb", k, self.fill_arbitrage))
+        self.abt.pack(fill="both", expand=True, padx=12, pady=(8, 8))
+        return page
+
+    def _arb_inputs(self):
+        """The numbers fl/arbitrage.py needs, from the app's data (the neutral house's file read again only when
+        it changes)."""
+        f = store.data_dir() / store.NEUTRAL
+        mt = f.stat().st_mtime if f.exists() else None
+        if mt != getattr(self, "_arb_neutral_mt", "?"):
+            self._arb_neutral_mt = mt
+            self.neutral = store.load_neutral() if mt else {}
+        n = self.neutral or {}
+        now = time.time()
+        n_hours = store.observed_hours(n, now)
+        items = self.recipes.get("items", {})
+        own = self.prices.get("history") or {}
+        week = getattr(self, "week", None) or {}
+
+        def vendor_sell(iid):
+            idx = self.item_index.get(str(iid))
+            if idx and len(idx) > 4 and idx[4] is not None:
+                return idx[4]
+            it = items.get(str(iid))
+            return it.get("vendor_sell") if it and it.get("vendor_sell") is not None else None
+
+        def per_day(house, iid):
+            if house == arbitrage.HORDE:
+                return self._item_per_day(iid)
+            if n_hours < 24:
+                return None          # under a day of neutral snapshots: not measured yet
+            return store.demand_for(n, iid, now)["per_day"]
+
+        def sale_rate(house, iid):
+            if house == arbitrage.HORDE:
+                t = self.tsm.get(str(iid)) or {}
+                return t.get("sale_rate")
+            return None
+
+        def daily(house, iid):
+            if house == arbitrage.NEUTRAL:
+                return n.get("daily", {}).get(str(iid)) or []
+            w = week.get(str(iid)) or {}
+            return [[d, mn] for d, mn, _q, _m in addon_mod.daily_lows(own.get(str(iid), []), w.get("daily") or [],
+                                                                     now)]
+        return n, n_hours, vendor_sell, per_day, sale_rate, daily
+
+    def fill_arbitrage(self):
+        if not hasattr(self, "abt") or not hasattr(self, "demand"):
+            return
+        n, n_hours, vendor_sell, per_day, sale_rate, daily = self._arb_inputs()
+        horde = self.prices.get("items") or {}
+        if not n.get("items"):
+            self.abt.set_rows([])
+            self.arb = {}
+            self.ab_note.configure(text=(
+                "No neutral house prices yet. The app records the neutral (Blackwater) house with every price "
+                "update (Refresh, or the collector every 20 minutes); come back after the next one."))
+            return
+        opps = arbitrage.find(horde, n["items"], vendor_sell, per_day, sale_rate, daily, time.time())
+        self.arb = {f"{o['buy'][0]}{o['id']}": o for o in opps}
+        shown = []
+        for o in opps:
+            d = "hn" if o["buy"] == arbitrage.HORDE else "nh"
+            if self.ab_dir != "both" and d != self.ab_dir:
+                continue
+            if self.ab_measured.get() and not o["measured"]:
+                continue
+            if self.ab_steady.get() and not (o["stable"] and o["stable"] <= STEADY):
+                continue
+            if self.ab_minprofit.get() and o["profit"] < 10000:
+                continue
+            shown.append(o)
+        key, desc = self.sort["arb"]
+        keyf = {"item": lambda o: self.item_name(o["id"]).lower(), "route": lambda o: o["buy"]}.get(
+            key, lambda o: o.get(key) if o.get(key) is not None else float("-inf"))
+        shown.sort(key=keyf, reverse=desc)
+        rows = []
+        for i, o in enumerate(shown[:2000]):
+            st = o["stable"]
+            route = f"{arbitrage.label(o['buy'])} → {arbitrage.label(o['sell_house'])}"
+            rows.append({"iid": f"{o['buy'][0]}{o['id']}", "stripe": i % 2 == 1, "cells": [
+                (self.item_name(o["id"]), self.quality_color(o["id"])),
+                (route, GOLD_SOFT if o["buy"] == arbitrage.HORDE else ui.CHIP.get("Fishing", TEXT)),
+                (engine.gold_short(o["buy_avg"]), TEXT),
+                (engine.gold_short(o["sell"]), TEXT),
+                (engine.gold_short(o["each"]), GOOD),
+                (f"{o['n']:,}", TEXT),
+                (engine.gold_short(o["profit"]), GOOD),
+                (f"{o['roi'] * 100:,.0f}%" if o["roi"] is not None else "—", TEXT),
+                ((f"{o['per_day']:.1f}" if o["per_day"] < 10 else f"{o['per_day']:,.0f}") if o["per_day"]
+                 else "no data", TEXT if o["measured"] else DIM),
+                (f"{(st - 1) * 100:+.0f}%" if st else "—",
+                 (GOOD if st <= STEADY else BAD if st > 1.5 else GOLD_SOFT) if st else DIM)]})
+        self.abt.set_sort(key, desc)
+        self.abt.set_rows(rows)
+        total = sum(o["profit"] for o in shown)
+        self.ab_count.configure(text=f"  {len(shown):,} of {len(opps):,} gaps")
+        src = "the in-game read" if self.prices.get("source") == "addon" else "Blizzard's snapshot"
+        meas = (f"Neutral sales measured over {n_hours:,.0f} h." if n_hours >= 24 else
+                f"Neutral sales aren't measured yet ({n_hours:,.0f} h of snapshots; a day is needed), so Horde → "
+                f"Neutral trades are capped at what's listed there now and show \"no data\".")
+        self.ab_note.configure(text=(
+            f"Prototype. {len(shown):,} trades shown, {engine.gold_short(total)} profit if all of them sell. "
+            f"Your house's prices {ago(self.prices.get('updated'))} ({src}); the neutral {n.get('house_name') or 'house'} "
+            f"{ago(n.get('updated'))}. Buy up the cheapest listings on one house while they cost less than the other "
+            f"house's cheapest after its cut (15% neutral, 5% yours) and the deposits you'd expect to lose; at most "
+            f"what sells there in a day. {meas} \"vs 7-day low\": the selling price against its usual daily low; "
+            f"far above it, the gap may not last (\"Steady price\" keeps those within {(STEADY - 1) * 100:.0f}%, "
+            f"\"Sales measured\" those whose selling house's sales are measured). Travel and posting time aren't "
+            f"counted."))
+        if getattr(self, "current", None) == "arbitrage":
+            self._arb_detail(self.abt.sel)
+
+    def _arb_detail(self, key):
+        if getattr(self, "current", None) != "arbitrage":
+            return
+        for w in self.detail.winfo_children():
+            w.destroy()
+        o = (getattr(self, "arb", None) or {}).get(key)
+        if not o:
+            tk.Label(self.detail, text="Click a trade to see both\nhouses' listings",
+                     bg=PANEL, fg=MUTED, font=self.f.body, justify="center").pack(expand=True)
+            return
+        d = self._scrolling(self.detail)
+        buy, sell = arbitrage.label(o["buy"]), arbitrage.label(o["sell_house"])
+        top = tk.Frame(d, bg=PANEL)
+        top.pack(fill="x", padx=14, pady=(14, 4))
+        tk.Label(top, text=self.item_name(o["id"]), bg=PANEL, fg=self.quality_color(o["id"]), font=self.f.title,
+                 anchor="w", wraplength=DETAIL_WRAP, justify="left").pack(fill="x")
+        tk.Label(top, text=f"Buy on {buy}, sell on {sell} · item {o['id']}", bg=PANEL, fg=MUTED, font=self.f.body,
+                 anchor="w").pack(fill="x")
+        grid = tk.Frame(d, bg=PANEL)
+        grid.pack(fill="x", padx=14, pady=8)
+        tiles = [("Profit", engine.gold(o["profit"]), GOOD), ("Units", f"{o['n']:,}", TEXT),
+                 ("Spend", engine.gold(o["cost"]), TEXT),
+                 ("Return", f"{o['roi'] * 100:,.0f}%" if o["roi"] is not None else "—", TEXT)]
+        for i, (label, value, color) in enumerate(tiles):
+            t = ui.Tile(grid, label, self.f)
+            t.set(value, color)
+            t.grid(row=i // 2, column=i % 2, sticky="ew", padx=(0 if i % 2 == 0 else 6, 0), pady=3)
+            grid.columnconfigure(i % 2, weight=1)
+
+        def box(lines):
+            b = tk.Frame(d, bg=PANEL)
+            b.pack(fill="x", padx=14)
+            for a, v, c, color in lines:
+                row = tk.Frame(b, bg=PANEL_2)
+                row.pack(fill="x", pady=1)
+                tk.Label(row, text=a, bg=PANEL_2, fg=color, font=self.f.body, anchor="w").pack(side="left", padx=6)
+                tk.Label(row, text=c, bg=PANEL_2, fg=DIM, font=self.f.small).pack(side="right", padx=6)
+                tk.Label(row, text=v, bg=PANEL_2, fg=TEXT, font=self.f.body).pack(side="right", padx=4)
+
+        cut = engine.AH_CUT.get(o["sell_house"], 0.05)
+        ui.Section(d, "The trade", self.f).pack(fill="x", padx=14, pady=(8, 4))
+        lines = [(f"Buy {o['n']:,} on {buy}", engine.gold(o["buy_avg"]), f"up to {engine.gold_short(o['buy_top'])}", TEXT),
+                 (f"Post on {sell} at", engine.gold(o["sell"]), "its cheapest now", TEXT),
+                 (f"After the {cut * 100:.0f}% cut", engine.gold(o["sell"] * (1 - cut)), "", MUTED)]
+        if o["deposit"] is not None:
+            lines.append(("Deposit (24 h, each)", engine.gold(o["deposit"]), "back when it sells", MUTED))
+            lines.append(("Expected lost deposits", engine.gold(o["sell"] * (1 - cut) - o["net"]), "per sale", MUTED))
+        else:
+            lines.append(("Deposit", "unknown", "no vendor price for it", BAD))
+        lines.append(("Net each", engine.gold(o["net"]), f"margin {engine.gold_short(o['each'])}", GOOD))
+        lines.append((f"Sold a day on {sell}", f"{o['per_day']:.1f}" if o["per_day"] else "not measured",
+                      "" if o["measured"] else f"capped at the {o['cap']:,} listed", TEXT if o["measured"] else DIM))
+        if o["sell_median"]:
+            lines.append(("Its usual daily low", engine.gold(o["sell_median"]), "7-day median", MUTED))
+        box(lines)
+        horde = (self.prices.get("items") or {}).get(str(o["id"])) or {}
+        neutral = ((getattr(self, "neutral", None) or {}).get("items") or {}).get(str(o["id"])) or {}
+        for house, p in ((o["buy"], horde if o["buy"] == arbitrage.HORDE else neutral),
+                         (o["sell_house"], neutral if o["sell_house"] == arbitrage.NEUTRAL else horde)):
+            lad = arbitrage.ladder(p)
+            if not lad:
+                continue
+            ui.Section(d, f"{arbitrage.label(house)} listings", self.f,
+                       f"{p.get('qty') or 0:,} units").pack(fill="x", padx=14, pady=(10, 4))
+            cum, lines = 0, []
+            for unit, q in lad:
+                cum += q
+                take = house == o["buy"] and unit <= (o["buy_top"] or 0)
+                lines.append((engine.gold(unit), f"{q:,}", f"{cum:,} so far" + ("  · buy" if take else ""),
+                              GOOD if take else TEXT))
+            box(lines)
+        link = tk.Label(d, text="Open on Wowhead  ↗", bg=PANEL, fg=GOLD_SOFT, font=self.f.body, cursor="hand2",
+                        anchor="w")
+        link.pack(fill="x", padx=16, pady=(12, 14))
+        link.bind("<Button-1>", lambda e: webbrowser.open(f"https://www.wowhead.com/forever/item={o['id']}"))
+
     # ================================================================== grind spots page
     def _build_grind(self, parent):
         """Farming sessions from the addon (Farm.lua), filed by spot and kind (fl/grind.py): what dropped, how
@@ -3560,6 +3808,8 @@ class App(tk.Tk):
         self.fill_gathering()
         self.fill_market()
         self.fill_grind()
+        if getattr(self, "current", None) == "arbitrage":
+            self.fill_arbitrage()
         self.fill_recipes()
         if getattr(self, "current", None) == "leveling":
             self._level_detail(None)

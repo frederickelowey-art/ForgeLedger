@@ -224,7 +224,8 @@ class BlizzardClient:
                     continue
                 out[str(d["id"])] = [_en(d.get("name")), (d.get("quality") or {}).get("type"),
                                      _en((d.get("item_class") or {}).get("name")),
-                                     _en((d.get("item_subclass") or {}).get("name"))]
+                                     _en((d.get("item_subclass") or {}).get("name")),
+                                     d.get("sell_price")]    # vendor sell price (deposits; 1.45.0)
             if progress:
                 progress(f"Item names: {len(out):,}")
             if len(res) < 1000:

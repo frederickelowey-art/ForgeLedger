@@ -1,0 +1,112 @@
+"""The Arbitrage tab (owner's ask, 1.45.0; a prototype): buying on one auction house and selling on the other,
+your faction's house and the neutral (Blackwater) one, both ways. Any character can use the neutral house, so a
+trade is: buy here, walk to Booty Bay / Gadgetzan / Everlook (or back), post there.
+
+Per item and direction:
+- sell price on the selling house = its "smart" price (engine.sell_price: the cheapest listing, stray units
+  skipped), what you'd undercut;
+- net each = sell price after that house's cut (5%, 15% neutral) less the deposits expected to be lost per sale
+  (deposit x (1 - p) / p; the neutral deposit is 5x yours; p = the item's sale rate when known, else 50%);
+- buy up the other house's listings, cheapest first, while a unit costs less than net each; at most what the
+  selling house sells in `days` (its measured sales a day), or, with no sales measured there yet, the units it has
+  listed now (flagged "no sales data");
+- profit = sum over those units of (net each - unit price).
+Stability: the selling price against its median daily low over the last 7 days. Above it, the gap may be a blip.
+"""
+
+from __future__ import annotations
+
+import math
+import statistics
+
+from . import engine
+
+HORDE, NEUTRAL = "Horde", "Blackwater"
+DIRECTIONS = ((HORDE, NEUTRAL), (NEUTRAL, HORDE))
+
+
+def label(house: str) -> str:
+    return "Neutral" if house == NEUTRAL else house
+
+
+def ladder(p: dict) -> list[list[int]]:
+    lad = p.get("ladder") or []
+    if lad:
+        return [list(x) for x in lad]
+    if p.get("min"):
+        return [[p["min"], p.get("qty") or 1]]
+    return []
+
+
+def median_low(daily: list, now: float, days: int = 7):
+    """Median of the daily lows ([day, min, ...] rows) over the last `days` days, before today."""
+    today = int(now) // 86400 * 86400
+    lows = [r[1] for r in daily if today - days * 86400 <= r[0] < today and r[1]]
+    return statistics.median(lows) if lows else None
+
+
+def opportunity(iid, buy_p: dict, sell_p: dict, sell_house: str, vendor_sell, sell_per_day, sale_rate,
+                days: float = 1.0, budget: int | None = None) -> dict | None:
+    """One item, one direction. None when nothing can be bought below the net selling price."""
+    sell = engine.sell_price(sell_p)
+    if not sell:
+        return None
+    cut = engine.AH_CUT.get(sell_house, 0.05)
+    dep = engine.deposit(vendor_sell or 0, 1, sell_house, 24) if vendor_sell is not None else None
+    loss = engine.deposit_loss(dep, sale_rate) if dep is not None else 0
+    net = sell * (1 - cut) - loss
+    if sell_per_day:
+        cap = max(1, math.ceil(sell_per_day * days))
+        measured = True
+    else:
+        cap = max(1, int(sell_p.get("qty") or 1))
+        measured = False
+    n = cost = 0
+    top = None
+    for unit, qty in ladder(buy_p):
+        if unit >= net:
+            break
+        take = min(qty, cap - n)
+        if budget is not None:
+            take = min(take, max(0, (budget - cost) // unit))
+        if take <= 0:
+            break
+        n += take
+        cost += take * unit
+        top = unit
+        if n >= cap:
+            break
+    if not n:
+        return None
+    profit = net * n - cost
+    return {"id": int(iid), "n": n, "cost": cost, "buy_avg": cost / n, "buy_top": top, "buy_min": ladder(buy_p)[0][0],
+            "sell": sell, "net": net, "each": net - cost / n, "profit": profit, "roi": profit / cost if cost else None,
+            "cap": cap, "measured": measured, "per_day": sell_per_day, "deposit": dep,
+            "vendor_known": vendor_sell is not None, "sell_qty": sell_p.get("qty"), "buy_qty": buy_p.get("qty")}
+
+
+def find(horde: dict, neutral: dict, vendor_sell, per_day, sale_rate, daily, now: float,
+         days: float = 1.0, budget: int | None = None) -> list[dict]:
+    """Every opportunity, both ways.
+    horde / neutral: {item id str: aggregated price dict}; vendor_sell(id) -> copper or None;
+    per_day(house, id) -> units sold a day or None; sale_rate(house, id) -> share of listings that sell or None;
+    daily(house, id) -> [[day, min, ...], ...] for the stability check."""
+    out = []
+    for buy_house, sell_house in DIRECTIONS:
+        buy_items = horde if buy_house == HORDE else neutral
+        sell_items = neutral if sell_house == NEUTRAL else horde
+        for k, sp in sell_items.items():
+            bp = buy_items.get(k)
+            if not bp or not sp.get("qty") or not bp.get("qty"):
+                continue
+            iid = int(k)
+            o = opportunity(iid, bp, sp, sell_house, vendor_sell(iid), per_day(sell_house, iid),
+                            sale_rate(sell_house, iid), days, budget)
+            if not o:
+                continue
+            med = median_low(daily(sell_house, iid) or [], now)
+            o.update(buy=buy_house, sell_house=sell_house, sell_median=med,
+                     stable=(o["sell"] / med) if med else None)
+            out.append(o)
+    out.sort(key=lambda o: -o["profit"])
+    return out
