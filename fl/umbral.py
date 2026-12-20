@@ -83,11 +83,14 @@ class UmbralClient:
 
 
 def summarise_days(days: list[int], rows: list, n_days: int = 7) -> dict | None:
-    """7-day figures from one item's daily rows."""
-    pts = [(d, r) for d, r in zip(days, rows) if r][-n_days:]
+    """7-day figures from one item's daily rows, plus the last 21 days' lowest price ("daily": [[day, min,
+    market, qty]], for the in-game Sell page's price history)."""
+    all_pts = [(d, r) for d, r in zip(days, rows) if r]
+    pts = all_pts[-n_days:]
     if not pts:
         return None
     mkt = [r[1] for _, r in pts]
     qty = [r[3] for _, r in pts]
     return {"days": len(pts), "avg": round(sum(mkt) / len(mkt)), "low": min(mkt), "high": max(mkt),
-            "avg_qty": round(sum(qty) / len(qty)), "series": [[d, r[1], r[3]] for d, r in pts]}
+            "avg_qty": round(sum(qty) / len(qty)), "series": [[d, r[1], r[3]] for d, r in pts],
+            "daily": [[d, r[0], r[1], r[3]] for d, r in all_pts[-21:]]}

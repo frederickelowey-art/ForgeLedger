@@ -264,6 +264,14 @@ local function search(e)
   end
 end
 
+local function isFav(id) return acct().favs and acct().favs[id] and true or false end
+local function setFav(e, on)
+  local a = acct()
+  a.favs = a.favs or {}
+  a.favs[e.id] = on or nil
+  ns.RefreshAuction()
+end
+
 local function choose(e)
   sell.sel = e
   sell.userPrice = false
@@ -299,6 +307,20 @@ local function logPost(e, qty, p)
   acct().posts[e.id] = list
 end
 
+-- Skip (Shift+Space) and Previous (Backspace), as Auctionator's selling shortcuts
+local function selectRel(d)
+  local list = sell.list or {}
+  if #list == 0 then return end
+  local at = 0
+  for i, e in ipairs(list) do if sell.sel and e.key == sell.sel.key then at = i end end
+  local i = at + d
+  if at == 0 then i = d > 0 and 1 or #list end
+  if i < 1 or i > #list then return end
+  choose(list[i])
+  if i <= sell.offset then sell.offset = i - 1 elseif i > sell.offset + BAG_ROWS - 1 then sell.offset = i - BAG_ROWS + 1 end
+  ns.RefreshAuction()
+end
+
 local function post(confirmed)
   local e = selected()
   if not (e and ahOpen) then return end
@@ -330,6 +352,15 @@ local function post(confirmed)
   logPost(e, qty, p)
   say(string.format("posted %d x %s at %s each (%s).", qty, e.link or e.name, money(p), (durLabel(dur))))
   sell.posted = e.key
+  -- the item to move on to afterwards (owner's ask, 1.39.0: Auctionator's auto-select next)
+  sell.nextKey = nil
+  local list = sell.list or {}
+  for i, x in ipairs(list) do
+    if x.key == e.key then
+      local nx = list[i + 1] or list[i - 1]
+      sell.nextKey = nx and nx.key
+    end
+  end
 end
 
 StaticPopupDialogs["FORGELEDGER_CONFIRM_POST"] = {
@@ -389,7 +420,8 @@ end
 local BANDS = { [0] = "< 30 min", [1] = "30 min - 2 h", [2] = "2 - 12 h", [3] = "12 - 48 h" }
 
 -- the lower part's three views
-local VIEWS = { { "prices", "Current prices" }, { "info", "Price info" }, { "history", "Your history" } }
+local VIEWS = { { "prices", "Current prices" }, { "past", "Price history" }, { "info", "Price info" },
+                { "history", "Your history" } }
 local RES_COLS = { { "Price each", 130, "RIGHT" }, { "Bid", 110, "RIGHT" }, { "Available", 80, "RIGHT" },
                    { "Item level", 76, "RIGHT" }, { "Time left", 100, "RIGHT" }, { "", 60, "RIGHT" } }
 
@@ -416,6 +448,37 @@ local function infoLines(e)
   end
   if held > 0 then add("All characters hold", held .. " (bags, bank, mail)") end
   if isLocked(e.id) then add("Locked from sale", "right-click it in the list to unlock", C.goldSoft) end
+  return out
+end
+
+-- the lowest price each day (Data.lua's ForgeLedgerHistory: the app's own scans, else Umbral's daily lowest),
+-- newest first, with today's in-game read and the listings right now on top
+local function pastLines(e)
+  local out = {}
+  local lowest = sell.results[1]
+  if lowest and lowest.unit then
+    out[#out + 1] = { "Right now", money(lowest.unit) .. "  x" .. (lowest.qty or 1), C.gold }
+  end
+  if ns.LiveMin then
+    local live, n, t = ns.LiveMin(e.id)
+    if live then out[#out + 1] = { "Last in-game scan, " .. ago(t), money(live) .. (n and ("  x" .. n) or ""), C.text } end
+  end
+  local s = ForgeLedgerHistory and ForgeLedgerHistory[e.id]
+  local lo, hi, sum, n = nil, nil, 0, 0
+  for day, unit, qty, src in (s or ""):gmatch("(%d+):(%d+):(%d+):(%a)") do
+    unit = tonumber(unit)
+    lo = (not lo or unit < lo) and unit or lo
+    hi = (not hi or unit > hi) and unit or hi
+    sum, n = sum + unit, n + 1
+    out[#out + 1] = { date("%a %d %b", tonumber(day) + 43200), money(unit) .. "  x" .. qty ..
+      (src == "o" and "  |cff5c5c63scans|r" or "  |cff5c5c63Umbral|r"), C.muted }
+  end
+  if n > 0 then
+    sell.pastNote = string.format("lowest each day: %d days, low %s, average %s, high %s", n, money(lo), money(sum / n), money(hi))
+  else
+    sell.pastNote = "no history yet for this item"
+    if #out == 0 then out[1] = { "No price history yet (the app sends 21 days for items you hold, sold or craft).", "", C.muted } end
+  end
   return out
 end
 
@@ -469,6 +532,9 @@ local function buildSell(p)
     r.lock = r:CreateTexture(nil, "OVERLAY")
     r.lock:SetSize(12, 14); r.lock:SetPoint("BOTTOMRIGHT", r.icon, "BOTTOMRIGHT", 3, -2)
     r.lock:SetTexture("Interface\\PetBattles\\PetBattle-LockIcon")
+    r.star = r:CreateTexture(nil, "OVERLAY")
+    r.star:SetSize(12, 12); r.star:SetPoint("TOPLEFT", r.icon, "TOPLEFT", -4, 4)
+    r.star:SetTexture("Interface\\COMMON\\ReputationStar"); r.star:SetTexCoord(0, 0.5, 0, 0.5)
     r.name = text(r, "GameFontHighlightSmall", C.text)
     r.name:SetPoint("LEFT", 28, 0); r.name:SetWidth(LIST_W - 110)
     r.value = text(r, "GameFontHighlightSmall", C.goldSoft)
@@ -481,13 +547,17 @@ local function buildSell(p)
         GameTooltip:AddLine(" ")
         GameTooltip:AddLine(isLocked(self.e.id) and "Locked from sale. Right-click to unlock." or "Right-click to lock it from sale.",
           0.91, 0.71, 0.3)
+        GameTooltip:AddLine(isFav(self.e.id) and "A favourite. Ctrl-click to unpin it." or "Ctrl-click to pin it to the top as a favourite.",
+          0.91, 0.71, 0.3)
         GameTooltip:Show()
       end
     end)
     r:SetScript("OnLeave", function(self) self.hl:Hide(); GameTooltip:Hide() end)
     r:SetScript("OnClick", function(self, button)
       if not self.e then return end
-      if button == "RightButton" then setLocked(self.e, not isLocked(self.e.id)) else choose(self.e) end
+      if button == "RightButton" then setLocked(self.e, not isLocked(self.e.id))
+      elseif IsControlKeyDown() then setFav(self.e, not isFav(self.e.id))
+      else choose(self.e) end
     end)
     sell.rows[k] = r
   end
@@ -515,6 +585,11 @@ local function buildSell(p)
     if e then setLocked(e, not isLocked(e.id)) end
   end)
   sell.lockBtn:SetPoint("TOPRIGHT", 0, -2)
+  sell.favBtn = actionButton(right, "Favourite", 100, 24, function()
+    local e = selected()
+    if e then setFav(e, not isFav(e.id)) end
+  end)
+  sell.favBtn:SetPoint("TOPRIGHT", sell.lockBtn, "BOTTOMRIGHT", 0, -4)
   sell.pick = label(right, "Pick an item on the left. Right-click one to lock it from sale.", C.muted, 13)
   sell.pick:SetPoint("TOPLEFT", 0, -14)
 
@@ -589,7 +664,19 @@ local function buildSell(p)
 
   y = y - 28
   sell.post = actionButton(right, "Post", 10, 32, function() post(false) end, true)
-  sell.post:SetPoint("TOPLEFT", 0, y); sell.post:SetPoint("RIGHT", 0, 0)
+  sell.post:SetPoint("TOPLEFT", 0, y); sell.post:SetPoint("RIGHT", -150, 0)
+  sell.autoNext = flatButton(right, "", 142, 32, function()
+    o().autoNext = not (o().autoNext ~= false)
+    ns.RefreshAuction()
+  end)
+  sell.autoNext:SetPoint("TOPRIGHT", 0, y)
+  sell.autoNext:SetScript("OnEnter", function(self)
+    self:SetBackdropColor(hex(C.hover))
+    GameTooltip:SetOwner(self, "ANCHOR_TOP"); GameTooltip:SetText("After posting")
+    GameTooltip:AddLine("On: the next item in the list is picked after each post. Shift+Space skips an item, Backspace goes back.", 1, 1, 1, true)
+    GameTooltip:Show()
+  end)
+  sell.autoNext:SetScript("OnLeave", function(self) self:SetBackdropColor(hex(self.on and C.sel or C.panel2)); GameTooltip:Hide() end)
   sell.post.label:SetFont(sell.post.label:GetFont(), 13, "")
 
   -- the lower part: Current prices / Price info / Your history
@@ -668,6 +755,11 @@ local function refreshSell()
     if isLocked(e.id) then nLocked = nLocked + 1 end
     if showLocked or not isLocked(e.id) then list[#list + 1] = e end
   end
+  -- favourites first (ctrl-click), keeping the value order within each part
+  local favs, rest = {}, {}
+  for _, e in ipairs(list) do if isFav(e.id) then favs[#favs + 1] = e else rest[#rest + 1] = e end end
+  for _, e in ipairs(rest) do favs[#favs + 1] = e end
+  list = favs
   sell.list = list
   -- keep the chosen item (by key)
   if sell.sel then
@@ -685,6 +777,7 @@ local function refreshSell()
       r.icon:SetTexture(e.icon)
       r.icon:SetDesaturated(locked)
       r.lock:SetShown(locked)
+      r.star:SetShown(isFav(e.id))
       r.name:SetText(e.name .. (e.count > 1 and ("  |cff8b8b93x" .. e.count .. "|r") or ""))
       r.name:SetTextColor(U.itemColor(e.id))
       r.name:SetAlpha(locked and 0.5 or 1)
@@ -702,7 +795,7 @@ local function refreshSell()
   paint(sell.showLocked.label, nLocked == 0 and C.dim or C.text)
 
   local e = sell.sel
-  for _, w in ipairs({ sell.icon, sell.name, sell.sub, sell.lockBtn }) do w:SetShown(e ~= nil) end
+  for _, w in ipairs({ sell.icon, sell.name, sell.sub, sell.lockBtn, sell.favBtn }) do w:SetShown(e ~= nil) end
   sell.pick:SetShown(e == nil)
   for _, b in ipairs(sell.durs) do
     local on = b.i == o().dur
@@ -710,6 +803,11 @@ local function refreshSell()
     b:SetBackdropColor(hex(on and C.sel or C.panel2)); b:SetBackdropBorderColor(hex(on and C.gold or C.border))
     paint(b.label, on and C.gold or C.text)
   end
+  local an = o().autoNext ~= false
+  sell.autoNext.label:SetText(an and "Then next item: on" or "Then next item: off")
+  sell.autoNext.on = an
+  sell.autoNext:SetBackdropColor(hex(an and C.sel or C.panel2)); sell.autoNext:SetBackdropBorderColor(hex(an and C.gold or C.border))
+  paint(sell.autoNext.label, an and C.gold or C.muted)
   local view = o().view or "prices"
   for _, vb in ipairs(sell.views) do
     local on = vb.key == view
@@ -736,6 +834,7 @@ local function refreshSell()
   if locked then bits[#bits + 1] = "|cffe8b64clocked from sale|r" end
   sell.sub:SetText(table.concat(bits, "   "))
   sell.lockBtn.label:SetText(locked and "Unlock" or "Lock")
+  sell.favBtn.label:SetText(isFav(e.id) and "Unfavourite" or "Favourite")
   sell.of:SetText("of " .. limit)
 
   local p, qty = price(), quantity() or 0
@@ -774,6 +873,8 @@ local function refreshSell()
   local rows, isTable
   if view == "prices" then
     rows, isTable = sell.results, true
+  elseif view == "past" then
+    rows = pastLines(e)
   elseif view == "info" then
     rows = infoLines(e)
   else
@@ -813,7 +914,7 @@ local function refreshSell()
   else
     sell.resNote:SetText("")
     sell.viewNote:SetText(view == "history" and "posts from this window, sales and purchases from your mail" or
-      "ForgeLedger's numbers for this item")
+      (view == "past" and (sell.pastNote or "") or "ForgeLedger's numbers for this item"))
   end
 end
 
@@ -1806,9 +1907,21 @@ local function build()
   A:SetPropagateKeyboardInput(true)
   A:SetScript("OnKeyDown", function(self, key)
     if InCombatLockdown() then return end
-    if key == "SPACE" and page == "sell" and not GetCurrentKeyBoardFocus() and sell.post.enabled then
+    local typing = GetCurrentKeyBoardFocus()
+    if page == "sell" and not typing and key == "SPACE" and IsShiftKeyDown() then
+      pcall(self.SetPropagateKeyboardInput, self, false)
+      selectRel(1)                                    -- skip
+    elseif page == "sell" and not typing and key == "BACKSPACE" then
+      pcall(self.SetPropagateKeyboardInput, self, false)
+      selectRel(-1)                                   -- previous
+    elseif key == "SPACE" and page == "sell" and not typing and sell.post.enabled then
       pcall(self.SetPropagateKeyboardInput, self, false)
       post(false)
+    elseif key == "SPACE" and page == "cancel" and not typing and ahOpen then
+      pcall(self.SetPropagateKeyboardInput, self, false)
+      for _, r in ipairs(can.rows) do
+        if undercut(r) then cancelAuction(r); break end   -- asks first
+      end
     else
       pcall(self.SetPropagateKeyboardInput, self, true)
     end
@@ -1987,8 +2100,24 @@ ev:SetScript("OnEvent", function(_, event, arg, arg2)
     if buy.pending and buy.sel then buy.pending = false; pickResult(buy.sel) end
   elseif event == "AUCTION_HOUSE_AUCTION_CREATED" then
     sell.dirty = true
-    local e = sell.sel
-    if e then C_Timer.After(0.5, function() if sell.sel and sell.sel.key == e.key then search(sell.sel) end end) end
+    local e, nextKey = sell.sel, sell.nextKey
+    sell.nextKey = nil
+    C_Timer.After(0.5, function()
+      if not (A and A:IsShown()) then return end
+      if o().autoNext ~= false and nextKey then
+        sell.all = bagItems(); sell.dirty = false
+        ns.RefreshAuction()                         -- rebuilds sell.list
+        for i, x in ipairs(sell.list or {}) do
+          if x.key == nextKey then
+            choose(x)
+            if i <= sell.offset or i > sell.offset + BAG_ROWS - 1 then sell.offset = math.max(0, i - 3) end
+            ns.RefreshAuction()
+            return
+          end
+        end
+      end
+      if e and sell.sel and sell.sel.key == e.key then search(sell.sel) end
+    end)
   elseif event == "OWNED_AUCTIONS_UPDATED" then
     can.rows = ownedRows()
   elseif event == "AUCTION_CANCELED" then

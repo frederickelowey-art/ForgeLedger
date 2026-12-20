@@ -686,6 +686,40 @@ def refine_lua(rows: list[dict]) -> str:
     return "\n".join(out) + "\n"
 
 
+def daily_lows(own: list, daily: list, now: float, days: int = 21) -> list[tuple[int, int, int, bool]]:
+    """One item's lowest price per day, newest first: [(day start, lowest unit, units listed, own scans?)].
+    own: the app's scans [[t, min, market, qty], ...]; daily: Umbral's [[day, min, market, qty], ...].
+    A day with own scans uses their lowest; other days Umbral's daily lowest."""
+    out: dict[int, tuple[int, int, bool]] = {}
+    for d, mn, _mkt, qty in daily or []:
+        if mn:
+            out[int(d) // 86400 * 86400] = (int(mn), int(qty or 0), False)
+    mine: dict[int, tuple[int, int]] = {}
+    for t, mn, _mkt, qty in own or []:
+        if not mn:
+            continue
+        day = int(t) // 86400 * 86400
+        if day not in mine or mn < mine[day][0]:
+            mine[day] = (int(mn), int(qty or 0))
+    for day, (mn, qty) in mine.items():
+        out[day] = (mn, qty, True)
+    since = (int(now) // 86400 - days + 1) * 86400
+    return [(d, *out[d]) for d in sorted(out, reverse=True) if d >= since]
+
+
+def history_lua(items: dict) -> str:
+    """ForgeLedgerHistory: item id -> "day:lowest:units:o|u,..." newest first (day = unix day start; o = the
+    app's own scans, u = Umbral's daily lowest), for the in-game Sell page's Price history."""
+    out = ["ForgeLedgerHistory = {"]
+    for iid in sorted(items, key=int):
+        rows = items[iid]
+        if rows:
+            cells = ",".join(f"{d}:{mn}:{q}:{'o' if own else 'u'}" for d, mn, q, own in rows)
+            out.append(f"[{int(iid)}] = \"{cells}\",")
+    out.append("}")
+    return "\n".join(out) + "\n"
+
+
 def names_lua(names: dict) -> str:
     """ForgeLedgerNames: item id -> name for every priced item the app has a name for, for the in-game Buy
     page's search box (it completes names as you type)."""

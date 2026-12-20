@@ -239,6 +239,7 @@ class App(tk.Tk):
                                          self.prices.get("updated"),
                                          self.settings.get("price_field", "smart"), bool(self.tsm))
             text += addon_mod.refine_lua(self._addon_refine_rows())
+            text += addon_mod.history_lua(self._addon_history())
             text += addon_mod.names_lua({iid: (items.get(str(iid)) or {}).get("name")
                                          for iid in (self.priced or {})})
             text += addon_mod.characters_lua(self.settings.get("characters") or [])
@@ -246,6 +247,38 @@ class App(tk.Tk):
             self._addon_export_key = key
         except Exception:
             store.log_error("Writing the addon's leveling data", traceback.format_exc())
+
+    def _addon_history(self):
+        """21 days of lowest prices for the items you'd sell in game: what your characters hold (bags, bank,
+        mail, auctions), what you sold in the last 90 days, and what they can craft (known recipes; every
+        recipe would double Data.lua)."""
+        import ast
+        ids = set()
+        lg = ledger_mod.load() or {}
+        for c in (lg.get("chars") or {}).values():
+            for where in ("bags", "bank", "mail", "ah"):
+                v = c.get(where)
+                if isinstance(v, str):
+                    try:
+                        v = ast.literal_eval(v)
+                    except (ValueError, SyntaxError):
+                        v = {}
+                for k in (v or {}):
+                    ids.add(int(k))
+        cut = time.time() - 90 * 86400
+        for t in ledger_mod.trades(lg.get("sales") or []):
+            if t["t"] >= cut:
+                ids.add(t["id"])
+        ids.update(int(i) for i in self.settings.get("known", []))     # what your characters can craft
+        own = self.prices.get("history") or {}
+        now = time.time()
+        out = {}
+        for iid in ids:
+            w = self.week.get(str(iid)) if getattr(self, "week", None) else None
+            rows = addon_mod.daily_lows(own.get(str(iid), []), (w or {}).get("daily") or [], now)
+            if rows:
+                out[iid] = rows
+        return out
 
     def _addon_prices(self):
         """Every priced item for the addon's tooltips: the price basis, the cheapest listing,

@@ -202,7 +202,12 @@ that context.
   ask): the scan status, Scan and Send sit in this window's header (ForgeLedger.lua setStatus -> ns.OnScanStatus;
   the auto scan 3 s after opening, then every 15 min, was already there), and Blizzard's AuctionHouseFrame moves
   off-screen while it's open (SetPoint hook, as Mail.lua; hiding it would close the AH), back on × / "WoW UI"
-  (this visit) / closing. Ledger.lua also
+  (this visit) / closing. 1.39.0: Sell page "Price history" view (Data.lua `ForgeLedgerHistory` =
+  `addon.history_lua(App._addon_history())`: per item, 21 days of the lowest price per day, own scans first,
+  else Umbral's daily minp, kept as umbral.json week[id]["daily"]; only items the characters hold (ledger.json
+  chars), sold in 90 days or can craft (settings known): every recipe would double Data.lua); selling shortcuts:
+  next item after posting (`autoNext`, default on), Shift+Space skip, Backspace previous, Ctrl-click favourites
+  (ForgeLedgerAccount `favs`, pinned first), Space on Cancel = cancel next undercut (asks first). Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies

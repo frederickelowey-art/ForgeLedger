@@ -1168,6 +1168,18 @@ class AddonDataTests(unittest.TestCase):
         self.assertEqual(addon.parse_saved(text)["ForgeLedgerCharacters"],
                          ["Hamilcar Valka", 'Mother "M" Milke'])
 
+    def test_daily_lows_prefers_own_scans(self):
+        from fl import addon
+        day = 86400
+        now = 30 * day + 500
+        own = [[29 * day + 10, 900, 950, 5], [29 * day + 4000, 800, 850, 7], [30 * day + 1, 1000, 1000, 3]]
+        umbral = [[28 * day, 700, 750, 20], [29 * day, 600, 650, 9], [5 * day, 1, 1, 1]]
+        rows = addon.daily_lows(own, umbral, now)
+        # newest first; own scans win their day (lowest of them), Umbral fills the rest, 21 days at most
+        self.assertEqual(rows, [(30 * day, 1000, 3, True), (29 * day, 800, 7, True), (28 * day, 700, 20, False)])
+        t = addon.parse_saved(addon.history_lua({5: rows}))["ForgeLedgerHistory"]
+        self.assertEqual(t[5], f"{30 * day}:1000:3:o,{29 * day}:800:7:o,{28 * day}:700:20:u")
+
     def test_names_lua(self):
         from fl import addon
         t = addon.parse_saved(addon.names_lua({2840: "Copper Bar", 10620: 'Thorium "Ore"', 5: None}))
