@@ -23,7 +23,7 @@ import statistics
 import time
 from pathlib import Path
 
-from . import engine, ledger, store, whatstraining
+from . import engine, grind, ledger, store, whatstraining
 from .updater import APP_DIR
 
 NAME = "ForgeLedger"
@@ -346,7 +346,7 @@ def collect(settings, progress=print) -> dict:
     """Take every scan the addon saved into the app's data, then delete the saved files.
     -> {"scans": taken, "skipped": [reasons], "auctions": n, "files": n}"""
     result = {"scans": 0, "skipped": [], "auctions": 0, "files": 0, "latest": None, "crafts": 0,
-              "ledger": False}
+              "ledger": False, "sessions": 0, "neutral": 0}
     files = pending(settings)
     if not files:
         return result
@@ -378,6 +378,12 @@ def collect(settings, progress=print) -> dict:
                     crafts.append(c)
                     newest = max(newest, c["t"])
                     result["crafts"] += 1
+            # ended farming sessions (Farm.lua), for the Grind spots tab
+            fresh = [s for s in grind.taken_rows((found.get("ForgeLedgerDB") or {}).get("farm"))
+                     if s["t1"] > state.get("collected", 0)]
+            if fresh:
+                result["sessions"] += grind.add(fresh)
+                newest = max(newest, max(s["t1"] for s in fresh))
             scans = (found.get("ForgeLedgerDB") or {}).get("scans") or []
             if isinstance(scans, dict):
                 scans = list(scans.values())
@@ -386,6 +392,14 @@ def collect(settings, progress=print) -> dict:
                 if t <= state.get("collected", 0):
                     continue  # taken before; the game wrote it again from memory
                 newest = max(newest, t)
+                if scan.get("faction") == "Neutral":
+                    # a neutral (Blackwater) house: recorded on its own (owner's ask, 1.44.0), never your prices
+                    why = _take_neutral(scan, tracked, state)
+                    if why:
+                        result["skipped"].append(why)
+                    else:
+                        result["neutral"] += 1
+                    continue
                 why = _take(scan, prices, tracked, faction, state, progress)
                 if why:
                     result["skipped"].append(why)
@@ -428,6 +442,32 @@ def collect(settings, progress=print) -> dict:
         if result["scans"]:
             store._save("prices.json", prices)
     return result
+
+
+def _take_neutral(scan, tracked, state) -> str | None:
+    """Fold a neutral house's read into prices_neutral.json. -> why it was skipped, or None."""
+    t = int(scan["t"])
+    when = time.strftime("%d %b %H:%M", time.localtime(t))
+    note = {"t": t, "realm": scan.get("realm"), "faction": "Neutral", "auctions": scan.get("read"),
+            "taken": int(time.time())}
+    try:
+        items = engine.aggregate(scan_listings(scan))
+    except ValueError as e:
+        items, note["skipped"] = {}, f"unreadable ({e})"
+    if items and not note.get("skipped"):
+        data = store.load_neutral()
+        ok, how = same_house(items, data.get("items", {}))
+        note["check"] = how
+        if ok:
+            store.fold_neutral(data, items, t, "addon", tracked)
+            store.save_neutral(data)
+            note["neutral"] = len(items)
+        else:
+            note["skipped"] = f"neutral house: {how}"
+    elif not note.get("skipped"):
+        note["skipped"] = "no buyout auctions"
+    state.setdefault("scans", []).append(note)
+    return f"neutral scan of {when}: {note['skipped']}" if note.get("skipped") else None
 
 
 def _take(scan, prices, tracked, faction, state, progress) -> str | None:

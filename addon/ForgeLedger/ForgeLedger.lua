@@ -427,6 +427,12 @@ frame:SetScript("OnEvent", function(_, event, arg)
       if (tonumber(tostring(c):match("^(%d+)")) or 0) > taken then crafts[#crafts + 1] = c end
     end
     db().crafts = crafts
+    -- ended farming sessions (Farm.lua) the app has taken: the same, by their end time
+    local farm = {}
+    for _, f in ipairs(type(db().farm) == "table" and db().farm or {}) do
+      if type(f) == "table" and (tonumber(f.t1) or 0) > taken then farm[#farm + 1] = f end
+    end
+    db().farm = farm
     opts()
   elseif event == "AUCTION_HOUSE_SHOW" then
     open = true

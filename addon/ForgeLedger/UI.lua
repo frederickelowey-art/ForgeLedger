@@ -1760,9 +1760,9 @@ local function buildFarm(parent)
     ns.RefreshFarmPage()
   end)
   fm.meter:SetPoint("TOPRIGHT", -16, -44)
-  fm.finish = flatButton(p, "Finish", 64, 24, function()
+  fm.finish = flatButton(p, "End", 64, 24, function()
     StaticPopupDialogs.FORGELEDGER_FARM_FINISH = StaticPopupDialogs.FORGELEDGER_FARM_FINISH or {
-      text = "Finish this farming session and start a new one?\n(Today's, the zones' and the total stats keep it.)",
+      text = "End this farming session?\nIt's saved for the app's Grind spots tab.",
       button1 = YES, button2 = NO, timeout = 0, whileDead = true, hideOnEscape = true,
       OnAccept = function() ns.Farm.Finish() end,
     }
@@ -1920,9 +1920,8 @@ function ns.RefreshFarmPage()
   fm.meter.label:SetText(f and f.meter and "Hide meter" or "Meter")
   fm.meter:SetWidth(f and f.meter and 84 or 64)
   for _, c in ipairs(fm.chips) do c:SetOn(c.key == fm.period) end
-  fm.note:SetText(st.paused and "Paused" or (not st.on and "Starts by itself at your next loot, gold or kill")
-    or (st.idle and "Idle: the clock stops after 5 minutes without loot, gold, kills or XP") or
-    ("Counting in " .. (ns.Farm.Zone() ~= "" and ns.Farm.Zone() or "this zone")))
+  fm.note:SetText(st.paused and "Paused" or (not st.on and "Press Start to count a session; End saves it for the app's Grind spots tab")
+    or ("Counting in " .. (ns.Farm.Zone() ~= "" and ns.Farm.Zone() or "this zone")))
   local r = ns.Farm.Period(fm.period)
   local earned, ph = ns.Farm.Earned(r)
   fm.tiles[1]:Set(smoney(earned), C.gold, "Earned, " .. ns.Farm.hms(r.dur or 0):gsub(":%d%d$", "") .. " farming")

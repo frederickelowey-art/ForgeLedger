@@ -482,6 +482,86 @@ class _Lock:
 ADDON_FRESH = 30 * 60  # how long an in-game scan's prices beat Blizzard's hourly snapshot
 
 
+# ------------------------------------------------------------------ the neutral (Blackwater) house
+# Recorded on its own, never used for prices (owner's ask, 1.44.0: for spotting cross-market trades later).
+# Blizzard's API has a Blackwater house per group, as for each faction (#116 for group 1, ...): the one in the
+# same group as your house, unless settings["neutral_house_id"] says otherwise. In-game reads at a neutral house
+# come in too (fl/addon.py). Same shape as prices.json, plus daily lows of every item for 60 days.
+NEUTRAL = "prices_neutral.json"
+NEUTRAL_EVERY = 45 * 60          # Blizzard publishes hourly
+NEUTRAL_DAYS = 60
+
+
+def load_neutral() -> dict:
+    return _load(NEUTRAL, {"updated": None, "house_id": None, "items": {}, "history": {}, "daily": {}})
+
+
+def save_neutral(data: dict) -> None:
+    _save(NEUTRAL, data)
+
+
+def neutral_house(settings, houses: list[dict]) -> dict | None:
+    want = settings.get("neutral_house_id")
+    if want:
+        return next((h for h in houses if h["id"] == int(want)), None)
+    mine = next((h for h in houses if h["id"] == int(settings.get("house_id") or 0)), None)
+    if not mine:
+        return None
+    return next((h for h in houses if h["faction"] == "Blackwater" and h.get("group") == mine.get("group")), None)
+
+
+def fold_neutral(data: dict, items: dict, t: float, source: str, tracked) -> None:
+    """Add one reading of the neutral house (aggregated items) to data, in place."""
+    t = int(t)
+    if t > (data.get("updated") or 0):
+        data["items"] = {str(k): v for k, v in items.items()}
+        data["updated"], data["source"] = t, source
+    history = data.setdefault("history", {})
+    cutoff = t - 14 * 86400
+    for iid in tracked:
+        p = items.get(iid)
+        if p:
+            h = [x for x in history.get(str(iid), []) if x[0] >= cutoff and x[0] != t]
+            h.append([t, p["min"], p["market"], p["qty"]])
+            history[str(iid)] = sorted(h, key=lambda x: x[0])
+    daily = data.setdefault("daily", {})
+    day = t // 86400 * 86400
+    oldest = day - (NEUTRAL_DAYS - 1) * 86400
+    for iid, p in items.items():
+        rows = [x for x in daily.get(str(iid), []) if x[0] >= oldest]
+        cur = next((x for x in rows if x[0] == day), None)
+        if cur:
+            cur[1] = min(cur[1], p["min"])
+            cur[2], cur[3] = p["market"], p["qty"]
+        else:
+            rows.append([day, p["min"], p["market"], p["qty"]])
+        daily[str(iid)] = sorted(rows, key=lambda x: x[0])
+    for k in [k for k, v in daily.items() if not v or v[-1][0] < oldest]:
+        del daily[k]
+
+
+def update_neutral(settings, bz, ruleset_id, houses, progress=print, force=False) -> dict | None:
+    house = neutral_house(settings, houses)
+    if not house:
+        return None
+    data = load_neutral()
+    if (not force and data.get("house_id") == house["id"] and data.get("fetched")
+            and time.time() - data["fetched"] < NEUTRAL_EVERY):
+        return data
+    raw = bz.house_listings(ruleset_id, house["id"])
+    if not raw:
+        return None
+    items = engine.aggregate(engine.normalize(raw))
+    if data.get("house_id") not in (None, house["id"]):     # another house chosen: start its record afresh
+        data = {"updated": None, "items": {}, "history": {}, "daily": {}}
+    data["house_id"], data["house_name"] = house["id"], f"{house['name']} (#{house['id']}, group {house.get('group')})"
+    data["fetched"] = int(time.time())
+    fold_neutral(data, items, time.time(), "api", tracked_items())
+    save_neutral(data)
+    progress(f"Neutral house {house['id']}: {len(items)} items recorded (kept apart)")
+    return data
+
+
 def update_prices(settings, progress=print, bz=None) -> dict:
     with _Lock():
         return _update_prices(settings, progress, bz)
@@ -551,6 +631,10 @@ def _update_prices(settings, progress=print, bz=None) -> dict:
     _save("prices.json", data)
     progress(f"Prices saved: {len(items)} items, {len(raw)} listings, "
              f"{new_sales} units sold since the last scan")
+    try:
+        update_neutral(settings, bz, ruleset_id, houses, progress)
+    except Exception as e:  # a record for later; never fail the price update over it
+        progress(f"Neutral house skipped: {e}")
     if settings.get("use_umbral", True):
         try:
             update_umbral(settings, tracked, progress)

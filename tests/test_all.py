@@ -892,15 +892,36 @@ class AddonTests(unittest.TestCase):
         self.assertEqual((got["scans"], got["files"]), (0, 1))
         self.assertFalse(self.sv.exists())
 
-    def test_neutral_scans_are_skipped(self):
-        # a read at a neutral auction house (the addon labels it "Neutral" since 1.43.0) never becomes your prices,
-        # even when its prices look like your house's
+    def test_neutral_scans_are_recorded_apart(self):
+        # a read at a neutral auction house (labelled "Neutral" since 1.43.0) never becomes your prices; since
+        # 1.44.0 it goes to prices_neutral.json instead
         now = int(time.time()) - 60
-        self.write([self.scan(now, "Neutral")])
+        self.write([self.scan(now, "Neutral", scale=1.6)])
         got = self.addon.collect({"faction": "Horde"}, progress=lambda m: None)
-        self.assertEqual(got["scans"], 0)
-        self.assertTrue(any("Neutral" in s for s in got["skipped"]))
+        self.assertEqual((got["scans"], got["neutral"]), (0, 1))
         self.assertNotEqual(store.load_prices().get("source"), "addon")
+        n = store.load_neutral()
+        self.assertEqual(n["updated"], now)
+        self.assertEqual(n["items"]["1000"]["min"], 160)
+        self.assertEqual(n["daily"]["1000"], [[now // 86400 * 86400, 160, 160, 5]])
+
+    def test_collect_takes_farm_sessions(self):
+        from fl import grind
+        now = int(time.time()) - 60
+        text = self.lua([]).replace('["scans"] = {\n},', '["scans"] = {\n},\n["farm"] = {\n{\n'
+            f'["t0"] = {now - 3600},\n["t1"] = {now},\n["dur"] = 3600,\n["char"] = "Orc Strange",\n'
+            '["cash"] = 5000,\n["mobs"] = 40,\n["n"] = 12,\n["loot"] = {\n[12345] = "10:20000:50:15:0:1",\n},\n'
+            '["names"] = {\n[12345] = "Winterfall E\'ko",\n},\n["kills"] = {\n["Winterfall Shaman"] = 20,\n'
+            '["Winterfall Ursa"] = 20,\n},\n["subs"] = {\n["Winterfall Village"] = 50,\n},\n'
+            '["zones"] = {\n["Winterspring"] = 52,\n},\n},\n},')
+        self.sv.write_text(text, "utf-8")
+        old = time.time() - 30
+        os.utime(self.sv, (old, old))
+        got = self.addon.collect({"faction": "Horde"}, progress=lambda m: None)
+        self.assertEqual(got["sessions"], 1)
+        s = grind.load()["sessions"][0]
+        self.assertEqual(s["loot"]["12345"]["name"], "Winterfall E'ko")
+        self.assertEqual(grind.classify(s)["spot"], "Winterfall Village")
 
     def test_collect_takes_recorded_crafts(self):
         now = int(time.time()) - 60
@@ -1062,6 +1083,78 @@ class LedgerTests(unittest.TestCase):
         w = ledger.worth(data["chars"])
         self.assertEqual((w["bags"], w["bank"], w["bagsT"], w["bankT"]), (15000, 50000, 120, 90))
         self.assertEqual(set(w["chars"]), {"Hamilcar Valka", "Orc Strange"})
+
+
+class GrindTests(unittest.TestCase):
+    def session(self, **kw):
+        from fl import grind
+        raw = {"t0": 1000, "t1": 4600, "dur": 3600, "char": "Orc Strange", "cash": 30000, "quests": 0, "mobs": 120,
+               "n": 140, "loot": {5001: "60:120000:100:15:0:1", 5002: "40:40000:500:0:0:1", 2589: "40:4000:13:7:5:1",
+                                  4999: "5:500:100:2:0:0"},
+               "names": {5001: "Winterfall E'ko", 5002: "Winterfall Firewater", 2589: "Linen Cloth", 4999: "Gray"},
+               "kills": {"Winterfall Shaman": 50, "Winterfall Ursa": 40, "Winterfall Den Watcher": 30},
+               "subs": {"Winterfall Village": 200, "Frostfire Hot Springs": 20}, "zones": {"Winterspring": 220}}
+        raw.update(kw)
+        return grind.normalize(raw)
+
+    def test_mob_grind(self):
+        from fl import grind
+        s = self.session()
+        c = grind.classify(s)
+        self.assertEqual((c["kind"], c["spot"], c["zone"], c["target"]),
+                         ("Mob grinding", "Winterfall Village", "Winterspring", "Winterfall"))
+        prices = {5001: 3000, 5002: 800, 2589: 50, 4999: 99999}
+        st = grind.stats([s], prices.get)
+        self.assertEqual(st["then"], 120000 + 40000 + 4000 + 500 + 30000)
+        rows = {r["id"]: r for r in st["items"]}
+        self.assertEqual(rows[5001]["now"], 60 * 3000)
+        self.assertEqual(rows[5002]["each_now"], 800)               # max(vendor 500, AH 800)
+        self.assertEqual(rows[4999]["each_now"], 100)               # gray: vendor
+        self.assertEqual(rows[0]["now"], 30000)                     # gold looted
+        self.assertAlmostEqual(sum(r["share"] for r in st["items"]), 1.0)
+        self.assertEqual(st["gph_now"], st["now"])                  # one hour
+        self.assertEqual(rows[5001]["per_hour"], 60)
+
+    def test_kinds(self):
+        from fl import grind
+        g = self.session(mobs=2, kills={}, casts={"Mining": 30})
+        self.assertEqual(grind.classify(g)["kind"], "Gathering")
+        self.assertEqual(grind.classify(g)["target"], "Mining")
+        f = self.session(mobs=0, kills={}, casts={"Fishing": 80})
+        self.assertEqual(grind.classify(f)["kind"], "Fishing")
+        d = self.session(inst={"Dire Maul": 60})
+        self.assertEqual((grind.classify(d)["kind"], grind.classify(d)["spot"]), ("Dungeon", "Dire Maul"))
+        # herbs making the value with few kills, no gathering casts recorded
+        h = self.session(mobs=1, kills={}, loot={765: "100:50000:5:7:9:1"})
+        self.assertEqual(grind.classify(h)["kind"], "Gathering")
+        # the same spot twice: one group
+        self.assertEqual(len(grind.spots([self.session(), self.session(t0=9000, t1=12600)])), 1)
+
+
+class NeutralHouseTests(unittest.TestCase):
+    def test_pick_and_record(self):
+        houses = [{"id": 113, "faction": "Horde", "group": 1, "name": "Horde Auction House"},
+                  {"id": 114, "faction": "Horde", "group": 2, "name": "Horde Auction House"},
+                  {"id": 116, "faction": "Blackwater", "group": 1, "name": "Blackwater Auction House"},
+                  {"id": 117, "faction": "Blackwater", "group": 2, "name": "Blackwater Auction House"}]
+        self.assertEqual(store.neutral_house({"house_id": 113}, houses)["id"], 116)
+        self.assertEqual(store.neutral_house({"house_id": 114}, houses)["id"], 117)
+        self.assertEqual(store.neutral_house({"house_id": 113, "neutral_house_id": 117}, houses)["id"], 117)
+        store._save(store.NEUTRAL, {})
+
+        class Fake:
+            calls = []
+
+            def house_listings(self, ruleset, house):
+                self.calls.append(house)
+                return COMMODITIES + GEAR
+        fake = Fake()
+        got = store.update_neutral({"house_id": 113}, fake, 1, houses, progress=lambda m: None)
+        self.assertEqual(fake.calls, [116])
+        self.assertTrue(got["items"])
+        self.assertTrue(got["daily"])
+        store.update_neutral({"house_id": 113}, fake, 1, houses, progress=lambda m: None)
+        self.assertEqual(fake.calls, [116])                        # not again within the hour
 
 
 class SmartPriceTests(unittest.TestCase):

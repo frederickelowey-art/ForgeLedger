@@ -10,13 +10,13 @@
 -- The session is per character, in ForgeLedgerOptions.farm: { s = record, on, paused, last, act, zone, ... }.
 -- Kiwi Farm's own history is copied in once while it is loaded (acct().farmKiwi = when).
 --
--- Counting: the session starts by itself at the first loot, gold or kill (unless paused). Time counts while
--- something happens: after 5 minutes without loot, gold, a kill or XP the clock stops ("idle") until the next
--- one, so gold an hour isn't diluted by time in town. Pause stops it all until Start; Finish starts afresh.
+-- Counting (owner's ask, 1.44.0): only between Start and End, both by hand; the clock runs all that time (Pause
+-- stops it). End saves the session in ForgeLedgerDB.farm with what the app needs to file it under a grind spot
+-- (fl/grind.py): drops with their value then, vendor price and item class, mobs killed by name, sub-zones,
+-- gathering / fishing casts and instances. The app takes them like the scans (collect), then they go here.
 
 local _, ns = ...
 
-local IDLE = 300                  -- seconds without loot / gold / kills before the clock stops
 local DAYS = 30
 local HOUR_MAX, DAY_MAX = 5, 30   -- Forever's instance limits per character
 local issecret = issecretvalue or function() return false end
@@ -102,13 +102,12 @@ local function recs()
 end
 
 -- ------------------------------------------------------------------ the clock
--- time counted so far comes into every record; `last` = up to when it was counted, `act` = last activity
+-- time counted so far comes into every record; `last` = up to when it was counted
 local function credit()
   local f = o()
   local now = time()
   if f.on and f.last then
-    local upto = math.min(now, (f.act or now) + IDLE)
-    local el = upto - f.last
+    local el = now - f.last
     if el > 0 and el < 3600 then
       for _, r in ipairs(recs()) do r.dur = (r.dur or 0) + el end
     end
@@ -116,23 +115,21 @@ local function credit()
   f.last = now
 end
 
-local function idle()
-  local f = o()
-  return f.on and (time() - (f.act or 0)) > IDLE
-end
-
+-- counting only while a session is on (started by hand)
 local function activity()
   local f = o()
-  if f.paused then return false end
-  if not f.on then
-    f.on, f.last, f.act = true, time(), time()
-    f.s.start = f.s.start or time()
-    return true
-  end
-  if idle() then f.last = time() end            -- back from idle: the gap isn't counted
+  if not f.on then return false end
   credit()
-  f.act = time()
   return true
+end
+
+-- where it happened (sub-zone and zone counts, for the app to name the spot)
+local function where()
+  local s = o().s
+  s.subs, s.zones = s.subs or {}, s.zones or {}
+  local sub = GetSubZoneText and GetSubZoneText() or ""
+  if sub ~= "" then s.subs[sub] = (s.subs[sub] or 0) + 1 end
+  if zoneName ~= "" then s.zones[zoneName] = (s.zones[zoneName] or 0) + 1 end
 end
 
 local function refresh()
@@ -154,6 +151,7 @@ local function add(field, amount, id, n, value)
     end
   end
   o().s.zone = o().s.zone or (zoneName ~= "" and zoneName or nil)
+  where()
   refresh()
 end
 
@@ -163,7 +161,7 @@ ns.Farm = {}
 function ns.Farm.Start()
   local f = o()
   f.paused = false
-  if not f.on then f.on, f.last, f.act = true, time(), time(); f.s.start = f.s.start or time() end
+  if not f.on then f.on, f.last = true, time(); f.s.start = f.s.start or time() end
   refresh()
 end
 
@@ -174,17 +172,42 @@ function ns.Farm.Pause()
   refresh()
 end
 
+-- the ended session, for the app's Grind spots tab: ForgeLedgerDB.farm (taken by the app like the scans)
+local function saveSession(s)
+  if not ns.db or ((s.dur or 0) < 60 and (s.n or 0) == 0 and (s.mobs or 0) == 0) then return false end
+  local loot = {}
+  for id, e in pairs(s.loot or {}) do
+    local m = (s.meta or {})[id] or ""
+    loot[id] = e[1] .. ":" .. math.floor(e[2] + 0.5) .. ":" .. m
+  end
+  local d = ns.db()
+  d.farm = type(d.farm) == "table" and d.farm or {}
+  d.farm[#d.farm + 1] = {
+    t0 = s.start or (time() - (s.dur or 0)), t1 = time(), dur = s.dur or 0,
+    char = ns.FullName and ns.FullName() or UnitName("player"), faction = UnitFactionGroup("player"),
+    level = UnitLevel("player"), cash = s.cash or 0, quests = s.quests or 0, items = s.items or 0,
+    vendor = s.vendor or 0, mobs = s.mobs or 0, n = s.n or 0, xp = s.xp or 0, zone = s.zone,
+    loot = loot, names = s.names or {}, kills = s.kills or {}, subs = s.subs or {}, zones = s.zones or {},
+    casts = s.casts or {}, inst = s.inst or {},
+  }
+  while #d.farm > 100 do table.remove(d.farm, 1) end
+  return true
+end
+
 function ns.Farm.Finish()
   local f = o()
   credit()
+  if saveSession(f.s) and ns.say then
+    ns.say("farming session saved: the app files it under Grind spots after your next /reload or logout.")
+  end
   f.s = newRec()
-  f.on, f.paused, f.last, f.act = false, false, nil, nil
+  f.on, f.paused, f.last = false, false, nil
   refresh()
 end
 
 function ns.Farm.State()
   local f = o()
-  return { on = f.on, paused = f.paused, idle = idle(), zone = f.s.zone }
+  return { on = f.on, paused = f.paused, zone = f.s.zone }
 end
 
 function ns.Farm.Session() credit(); return o().s end
@@ -355,6 +378,8 @@ end
 local busy = {}
 local function isBusy() return next(busy) ~= nil end
 local enemies, xpWas = {}, nil
+local CASTS = { ["Mining"] = true, ["Herb Gathering"] = true, ["Herbalism"] = true, ["Skinning"] = true,
+                ["Fishing"] = true, ["Disenchant"] = true, ["Opening"] = true, ["Pick Lock"] = true }
 
 local function onLoot(msg)
   if issecret(msg) or not canaccess(msg) then return end
@@ -366,7 +391,14 @@ local function onLoot(msg)
       local id = tonumber(link:match("item:(%d+)"))
       if not id then return end
       local each, vendor = ns.ItemValue(id)
+      if not o().on then return end
       add("items", each * n, id, n, vendor * n)
+      -- for the app: vendor price, item class / subclass and quality, and the name from the link
+      local s = o().s
+      s.meta, s.names = s.meta or {}, s.names or {}
+      local _, _, _, _, _, cls, sub = (C_Item and C_Item.GetItemInfoInstant or GetItemInfoInstant)(id)
+      s.meta[id] = vendor .. ":" .. (cls or "") .. ":" .. (sub or "") .. ":" .. (select(3, GetInfo(id)) or "")
+      s.names[id] = link:match("%[(.-)%]") or s.names[id]
       local min = o().notify
       if min and min >= 0 and each * n >= min then
         local q = select(3, GetInfo(id))
@@ -397,7 +429,8 @@ local ev = CreateFrame("Frame")
 for _, e in ipairs({ "PLAYER_LOGIN", "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "CHAT_MSG_LOOT", "CHAT_MSG_MONEY",
                      "QUEST_TURNED_IN", "CHAT_MSG_SYSTEM", "PLAYER_REGEN_ENABLED", "PLAYER_XP_UPDATE", "PLAYER_LEVEL_UP",
                      "PLAYER_LOGOUT", "UNIT_DIED", "UNIT_COMBAT", "MERCHANT_SHOW", "MERCHANT_CLOSED", "TRADE_SHOW",
-                     "TRADE_CLOSED", "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" }) do
+                     "TRADE_CLOSED", "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE",
+                     "UNIT_SPELLCAST_SUCCEEDED" }) do
   pcall(ev.RegisterEvent, ev, e)
 end
 local logout = false
@@ -430,8 +463,29 @@ ev:SetScript("OnEvent", function(_, event, a1, a2, a3)
         useInstance()
         if inInstance or (not secret and enemies[guid]) then
           if not secret then enemies[guid] = nil end
+          if o().on then
+            local s = o().s
+            local name = not secret and UnitNameFromGUID and UnitNameFromGUID(guid) or nil
+            if name and canaccess(name) and not issecret(name) then
+              s.kills = s.kills or {}
+              s.kills[name] = (s.kills[name] or 0) + 1
+            end
+            if inInstance and isDungeon() then
+              s.inst = s.inst or {}
+              s.inst[zoneName] = (s.inst[zoneName] or 0) + 1
+            end
+          end
           add("mobs", 1)
         end
+      end
+    elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
+      -- gathering and fishing casts tell the app what kind of farm it was
+      if a1 ~= "player" or not o().on or issecret(a3) then return end
+      local name = C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(a3) or (GetSpellInfo and GetSpellInfo(a3))
+      if name and CASTS[name] then
+        local s = o().s
+        s.casts = s.casts or {}
+        s.casts[name] = (s.casts[name] or 0) + 1
       end
     elseif event == "PLAYER_REGEN_ENABLED" then
       wipe(enemies)
@@ -440,7 +494,7 @@ ev:SetScript("OnEvent", function(_, event, a1, a2, a3)
       local xp = UnitXP("player")
       if xpWas then
         local gain = xp >= xpWas and (xp - xpWas) or (xp + math.max(0, (o().xpMax or 0) - xpWas))
-        if gain > 0 and o().on then for _, r in ipairs(recs()) do r.xp = (r.xp or 0) + gain end; activity() end
+        if gain > 0 and activity() then for _, r in ipairs(recs()) do r.xp = (r.xp or 0) + gain end end
       end
       xpWas, o().xpMax = xp, UnitXPMax("player")
       refresh()
@@ -458,7 +512,7 @@ ev:SetScript("OnEvent", function(_, event, a1, a2, a3)
       xpWas, o().xpMax = UnitXP("player"), UnitXPMax("player")
       local f = o()
       -- offline time isn't counted
-      if f.on then f.last = time(); f.act = math.max(f.act or 0, time() - IDLE + 60) end
+      if f.on then f.last = time() end
       C_Timer.After(6, function() pcall(importKiwi) end)
       C_Timer.NewTicker(1, function() pcall(credit); if ns.RefreshMeter then pcall(ns.RefreshMeter) end end)
       if ns.ShowMeter then C_Timer.After(1, function() pcall(ns.ShowMeter) end) end
@@ -519,14 +573,14 @@ local function buildMeter()
   M.close:SetPoint("TOPRIGHT", -5, -5)
   M.more = small("…", 18, function() if ns.Toggle then ns.Toggle("farm") end end, "Farming details in the ForgeLedger window")
   M.more:SetPoint("RIGHT", M.close, "LEFT", -3, 0)
-  M.finish = small("Finish", 42, function()
+  M.finish = small("End", 42, function()
     StaticPopupDialogs.FORGELEDGER_FARM_FINISH = StaticPopupDialogs.FORGELEDGER_FARM_FINISH or {
-      text = "Finish this farming session and start a new one?\n(Today's, the zones' and the total stats keep it.)",
+      text = "End this farming session?\nIt's saved for the app's Grind spots tab.",
       button1 = YES, button2 = NO, timeout = 0, whileDead = true, hideOnEscape = true,
       OnAccept = function() ns.Farm.Finish() end,
     }
     StaticPopup_Show("FORGELEDGER_FARM_FINISH")
-  end, "Finish the session")
+  end, "End the session and save it for the app's Grind spots tab")
   M.finish:SetPoint("RIGHT", M.more, "LEFT", -3, 0)
   M.toggle = small("Pause", 42, function()
     if o().on then ns.Farm.Pause() else ns.Farm.Start() end
@@ -551,7 +605,7 @@ local function buildMeter()
     GameTooltip:SetOwner(self, "ANCHOR_LEFT")
     GameTooltip:AddLine("ForgeLedger farming")
     GameTooltip:AddLine("Shift-click: reset instances. Right-click: details. Drag to move.", 0.8, 0.8, 0.8, true)
-    GameTooltip:AddLine("The clock stops after 5 minutes without loot, gold, kills or XP.", 0.6, 0.6, 0.6, true)
+    GameTooltip:AddLine("Counts only between Start and End.", 0.6, 0.6, 0.6, true)
     GameTooltip:Show()
   end)
   M:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -565,7 +619,7 @@ function ns.RefreshMeter()
   local s = f.s
   local earned, perHour = ns.Farm.Earned(s)
   local hour, day, wait = ns.Farm.Instances()
-  local state = f.paused and "  |cff8b8b93paused|r" or (not f.on and "  |cff8b8b93not started|r") or (idle() and "  |cff8b8b93idle|r") or ""
+  local state = f.paused and "  |cff8b8b93paused|r" or (not f.on and "  |cff8b8b93press Start|r") or ""
   M.zone:SetText(s.zone or zoneName or "")
   M.toggle.label:SetText(f.on and "Pause" or "Start")
   local xpLine = "-"
@@ -609,13 +663,13 @@ function ns.FarmCommand(rest)
   elseif rest == "hide" then ns.ShowMeter(false)
   elseif rest == "start" then ns.Farm.Start()
   elseif rest == "pause" then ns.Farm.Pause()
-  elseif rest == "finish" then ns.Farm.Finish()
+  elseif rest == "finish" or rest == "end" then ns.Farm.Finish()
   elseif rest == "notify off" then o().notify = -1; ns.say("loot isn't announced in chat.")
   elseif rest:match("^notify") then
     local g = tonumber(rest:match("notify%s+([%d%.]+)")) or 0
     o().notify = math.floor(g * 10000)
     ns.say("loot worth " .. (g > 0 and ns.Money(o().notify) or "anything") .. " or more is announced in chat.")
   else
-    ns.say("/forgeledger farm show | hide | start | pause | finish | notify <gold> | notify off")
+    ns.say("/forgeledger farm show | hide | start | pause | end | notify <gold> | notify off")
   end
 end

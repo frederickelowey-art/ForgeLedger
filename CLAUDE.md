@@ -242,7 +242,19 @@ that context.
   ForgeLedgerOptions.farm; a meter window (Kiwi's) and the window's Farm page; Kiwi Farm's history copied once
   while it's loaded (`farmKiwi`); /forgeledger farm. Bags / bank worth (owner's ask): ns.WorthOf at each bag /
   bank scan -> chars[key].worth {bags, bagsT, bank, bankT}, shown in the window header, the Farm page and the app's
-  Ledger tab (ledger.worth). Ledger.lua now also takes the interaction events. Ledger.lua also
+  Ledger tab (ledger.worth). Ledger.lua now also takes the interaction events. 1.44.0 (owner's ask): farm
+  sessions start and end only by hand (Start / End; no auto start, no idle clock); End saves the session in
+  ForgeLedgerDB.farm (t0, t1, dur, char, cash, quests, items, mobs, xp, loot {id = "n:value then:vendor:class:sub:
+  quality"}, names, kills by mob name, subs / zones event counts, casts of gathering / fishing spells, inst), taken
+  by collect() like crafts (by t1 > collected) into grind.json; the app's Grind spots tab (fl/grind.py) files each
+  under kind (Dungeon / Fishing / Gathering / Mob grinding / Other) and spot (sub-zone with >= 40% of events, else
+  zone; mobs = the first word most kills share), with drops, per hour, worth now (max(vendor, the app's price);
+  "v" = not listed now) and then, gold/hr now and then, and each item's share. Neutral house recorded apart:
+  store.update_neutral after each price update (at most every 45 min) downloads the Blackwater house of the same
+  group as yours (#116 for #113; settings neutral_house_id overrides) into prices_neutral.json (items, tracked
+  history 14 days, daily lows of every item 60 days); in-game neutral reads fold in there too (same_house against
+  it). Not used for anything yet (owner: later, cross-market trades); the Market tab's note says it's recorded.
+  Measured 19 Dec: 4,101 items, neutral cheapest ~1.66x Horde's. Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies
