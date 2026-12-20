@@ -1372,6 +1372,7 @@ local function doSearch(term)
   local exact = o().exact
   if term:match('^".*"$') then exact, term = true, term:sub(2, -2) end
   if term == "" and not buy.cat then say("type a name or pick a category."); return end
+  if ns.Browsing and ns.Browsing() then say("a browse scan is running; press Browse to stop it first."); return end
   if not ready() then say("the auction house is busy; try again in a moment."); return end
   remember(term ~= "" and term or nil)
   buy.term, buy.exactNow = term, exact
@@ -2374,8 +2375,20 @@ local function build()
     GameTooltip:Show()
   end)
   scanB:SetScript("OnLeave", function(self) self:SetBackdropColor(hex(C.sel)); GameTooltip:Hide() end)
+  -- the browse scan (owner's ask, 1.48.0): no 15-minute limit, cheapest and units of every item
+  local browseB = flatButton(head, "Browse", 64, 28, function() if ns.BrowseScan then ns.BrowseScan() end end)
+  browseB:SetPoint("RIGHT", scanB, "LEFT", -6, 0)
+  browseB:SetScript("OnEnter", function(self)
+    self:SetBackdropColor(hex(C.hover))
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM"); GameTooltip:SetText("Browse scan: the latest prices now")
+    GameTooltip:AddLine("Pages through every item on this auction house, as Auctionator's scan does. No 15-minute limit, "
+      .. "but it only gets each item's cheapest price and how many are listed; the app keeps the price levels above "
+      .. "from the last whole-house read. Takes a few minutes; press again to stop. Then Send, so the app gets it.", 1, 1, 1, true)
+    GameTooltip:Show()
+  end)
+  browseB:SetScript("OnLeave", function(self) self:SetBackdropColor(hex(C.panel2)); GameTooltip:Hide() end)
   A.scanStatus = text(head, "GameFontHighlightSmall", C.muted)
-  A.scanStatus:SetPoint("RIGHT", scanB, "LEFT", -8, 0)
+  A.scanStatus:SetPoint("RIGHT", browseB, "LEFT", -8, 0)
   A.scanStatus:SetWidth(200)
   A.scanStatus:SetJustifyH("RIGHT")
   A.scanStatus:SetWordWrap(true)
@@ -2550,6 +2563,7 @@ ev:SetScript("OnEvent", function(_, event, arg, arg2)
     buy.sel.commodity = event == "COMMODITY_SEARCH_RESULTS_UPDATED"
     buy.listings, buy.lSearched = readBuyListings(buy.sel), true
   elseif event == "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED" or event == "AUCTION_HOUSE_BROWSE_RESULTS_ADDED" then
+    if ns.Browsing and ns.Browsing() then return end      -- the browse scan's pages, not a search here
     if buy.run then runCollect()
     elseif buy.term or buy.cat then readBrowse() end
   elseif event == "ITEM_KEY_ITEM_INFO_RECEIVED" then

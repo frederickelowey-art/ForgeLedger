@@ -296,7 +296,14 @@ that context.
   longer held were skipped. ns.IdByName falls back to GetItemInfo's link, then ForgeLedgerNames, ForgeLedgerData
   items and ForgeLedgerAccount.names (whole-house reads); an unnamed sale isn't marked seen, so it's retried.
   Identical invoices (item|count|bid|hour) now count apart: the nth such mail in the inbox gets "#n" on its seen
-  key (they counted once). Ledger.lua also
+  key (they counted once). 1.48.0 (owner's ask: a manual scan for the latest prices, e.g. an alt at the neutral
+  house for Arbitrage): Browse buttons (Auction.lua header, ForgeLedger.lua's panel) run ns.BrowseScan, Auctionator's
+  non-replicate scan: SendBrowseQuery("") then RequestMoreBrowseResults until HasFullBrowseResults (no 15-min
+  limit; stops on a second press, the AH closing or 20 s without a page). Per item only minPrice + totalQuantity
+  (item keys of one item merged); saved as a scan with kind "browse", items "min:units:1" (neutral kept apart as
+  usual, keepDaily only). The app (addon.browse_listings) puts it over the last full reading's ladder: levels above
+  the new cheapest kept while units last, the rest at the cheapest; items it didn't see aren't listed. Auction.lua's
+  Buy page ignores browse pages and refuses searches while it runs; whole-house reads wait. Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies

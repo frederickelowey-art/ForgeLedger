@@ -18,6 +18,7 @@ local STEP = 2500         -- auctions read per frame, so the game never stalls
 local KEEP = 4            -- scans kept until the app collects them (each is about 1-2 MB of text)
 local MIN_APART = 120     -- two answers closer than this are the same read seen twice
 
+local browsing, browseFinish   -- the browse scan in hand, and its end (defined with it, further down; 1.48.0)
 local reading             -- the read in hand: { t, n, at, read, items = { [item id] = { [unit] = { units, auctions } } } }
 local lastRead = 0
 local open, turn = false, 0
@@ -338,6 +339,10 @@ local function ask(clicked)
     return
   end
   if reading then return end
+  if browsing then
+    if clicked then say("a browse scan is running; press Browse to stop it first.") end
+    return
+  end
   local wait = GAP - (time() - (db().askedAt or 0))
   if wait > 0 then
     if clicked then say(string.format("the game allows one read every 15 minutes. Wait %d min.", math.ceil(wait / 60))) end
@@ -390,8 +395,10 @@ local function makePanel()
   sendB:SetScript("OnLeave", function() GameTooltip:Hide() end)
   local scanB = button(panel, "Scan", 52, function() ask(true) end)
   scanB:SetPoint("RIGHT", sendB, "LEFT", -4, 0)
+  local browseB = button(panel, "Browse", 60, function() ns.BrowseScan() end)
+  browseB:SetPoint("RIGHT", scanB, "LEFT", -4, 0)
   local label = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-  label:SetPoint("RIGHT", scanB, "LEFT", -6, 0)
+  label:SetPoint("RIGHT", browseB, "LEFT", -6, 0)
   label:SetText("|cffd4a017ForgeLedger|r")
   panel.status = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   panel.status:SetPoint("RIGHT", label, "LEFT", -6, 0)
@@ -446,6 +453,7 @@ frame:SetScript("OnEvent", function(_, event, arg)
     C_Timer.After(3, auto)                      -- let the window settle first
   elseif event == "AUCTION_HOUSE_CLOSED" then
     open = false
+    if browsing then browseFinish(true) end
     houseFaction = nil
     turn = turn + 1
     if reading then
@@ -576,6 +584,104 @@ function ns.LiveMin(id)
   if not unit then return nil end
   return tonumber(unit), tonumber(units), tonumber(t), c.t
 end
+-- ------------------------------------------------------------------ browse scan (owner's ask, 1.48.0)
+-- A manual scan with no 15-minute limit, as Auctionator does without its replicate option: an empty search that
+-- pages through every item on the house. Per item it only gives the cheapest price and how many are listed (no
+-- price levels above the cheapest); the app puts those over the last whole-house read's ladder. Saved as a scan
+-- with kind "browse", items "cheapest:units:1"; a neutral house is kept apart as for whole-house reads.
+-- browsing = { t, house, pages, n, keys, items = { [id] = { min, units } } } (declared at the top)
+
+local function browseRead()
+  local b = browsing
+  if not b then return end
+  for _, r in ipairs(C_AuctionHouse.GetBrowseResults() or {}) do
+    local id, p, q = r.itemKey and r.itemKey.itemID, r.minPrice, r.totalQuantity
+    if id and p and p > 0 and q and q > 0 then
+      local e = b.items[id]
+      -- one result per item key (gear of several item levels has several): cheapest of them, units added up
+      local k = id .. ":" .. (r.itemKey.itemLevel or 0) .. ":" .. (r.itemKey.itemSuffix or 0)
+      if not b.keys[k] then
+        b.keys[k] = true
+        if e then e[1] = math.min(e[1], p); e[2] = e[2] + q else b.items[id] = { p, q }; b.n = b.n + 1 end
+      end
+    end
+  end
+end
+
+browseFinish = function(stopped)
+  local b = browsing
+  browsing = nil
+  if not b then return end
+  if b.n == 0 then
+    say(stopped and "browse scan stopped." or "the browse scan found nothing.")
+    idleStatus()
+    return
+  end
+  local items, units = {}, 0
+  for id, e in pairs(b.items) do
+    items[id] = e[1] .. ":" .. e[2] .. ":1"
+    units = units + e[2]
+  end
+  local d = db()
+  d.scans[#d.scans + 1] = { t = b.t, kind = "browse", realm = GetRealmName(), faction = b.house,
+                            player = UnitFactionGroup("player"), n = b.n, read = units, items = items,
+                            partial = stopped or nil }
+  while #d.scans > KEEP do table.remove(d.scans, 1) end
+  if b.house ~= "Neutral" then keepDaily(b.t, items) end
+  say(string.format("browse scan%s: %s items, %s units listed (cheapest of each)%s.%s",
+    stopped and " (stopped part way)" or "", num(b.n), num(units),
+    b.house == "Neutral" and ", at a neutral auction house: kept apart" or "", waiting()))
+  idleStatus()
+  if ns.OnScan then pcall(ns.OnScan) end
+end
+
+local function browseMore()
+  local b = browsing
+  if not b then return end
+  if not open then browseFinish(true); return end
+  if C_AuctionHouse.HasFullBrowseResults and C_AuctionHouse.HasFullBrowseResults() then browseFinish(false); return end
+  if not (C_AuctionHouse.IsThrottledMessageSystemReady and C_AuctionHouse.IsThrottledMessageSystemReady()) then
+    C_Timer.After(0.2, browseMore); return
+  end
+  b.asked = GetTime()
+  C_AuctionHouse.RequestMoreBrowseResults()
+end
+
+function ns.BrowseScan()
+  if browsing then browseFinish(true); return end           -- a second press stops it
+  if not open then say("open the auction house first."); return end
+  if reading then say("wait for the whole-house read to finish first."); return end
+  if not (C_AuctionHouse.IsThrottledMessageSystemReady and C_AuctionHouse.IsThrottledMessageSystemReady()) then
+    say("the auction house is busy; press Browse again in a moment."); return
+  end
+  browsing = { t = time(), house = ns.HouseFaction(), items = {}, keys = {}, n = 0, pages = 0, asked = GetTime() }
+  setStatus("Browse scan: asking...")
+  C_AuctionHouse.SendBrowseQuery({ searchString = "", filters = {}, itemClassFilters = {},
+    sorts = { { sortOrder = Enum.AuctionHouseSortOrder.Price, reverseSort = false } } })
+  -- no answer for 20 s: keep what came and stop
+  local function watch()
+    local b = browsing
+    if not b then return end
+    if GetTime() - b.asked > 20 then browseFinish(true); return end
+    C_Timer.After(2, watch)
+  end
+  C_Timer.After(2, watch)
+end
+function ns.Browsing() return browsing ~= nil end
+
+local browseEv = CreateFrame("Frame")
+browseEv:RegisterEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+pcall(browseEv.RegisterEvent, browseEv, "AUCTION_HOUSE_BROWSE_RESULTS_ADDED")
+browseEv:SetScript("OnEvent", function()
+  local b = browsing
+  if not b then return end
+  b.pages = b.pages + 1
+  b.asked = GetTime()
+  browseRead()
+  setStatus(string.format("Browse scan: %s items so far... (press Browse to stop)", num(b.n)))
+  C_Timer.After(0.05, browseMore)
+end)
+
 ns.Scan = function() ask(true) end
 ns.ScanIdle = function() idleStatus() end
 ns.Send = send

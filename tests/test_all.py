@@ -1139,6 +1139,19 @@ class GrindTests(unittest.TestCase):
         self.assertEqual(len(grind.spots([self.session(), self.session(t0=9000, t1=12600)])), 1)
 
 
+class BrowseScanTests(unittest.TestCase):
+    def test_browse_over_last_ladder(self):
+        from fl import addon
+        base = {"5": {"ladder": [[90, 10], [100, 20], [120, 30]]}, "6": {"ladder": [[50, 5]]}}
+        scan = {"kind": "browse", "items": {"5": "95:25:1", "7": "300:4:1"}}
+        got = sorted(addon.browse_listings(scan, base))
+        # item 5: new cheapest 95 (the 90s sold); 20 at 100 kept, the rest (4) above 100 capped by the units
+        self.assertEqual(got, [(5, 95, 1), (5, 100, 20), (5, 120, 4), (7, 300, 4)])
+        p = engine.aggregate(got)
+        self.assertEqual((p[5]["min"], p[5]["qty"]), (95, 25))
+        self.assertNotIn(6, p)            # not seen by the browse scan: not listed now
+
+
 class FlipsTests(unittest.TestCase):
     def test_pairs_oldest_purchase_first(self):
         from fl import flips

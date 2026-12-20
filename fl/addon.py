@@ -258,6 +258,34 @@ def scan_listings(scan: dict) -> list[tuple[int, int, int]]:
     return out
 
 
+def browse_listings(scan: dict, base: dict) -> list[tuple[int, int, int]]:
+    """A browse scan (1.48.0: each item's cheapest price and units listed, no levels above) as listings, put over
+    the last full reading's ladder (`base`: {item id str: aggregated price}): its levels above the new cheapest are
+    kept while the units add up, the rest of the units sit at the cheapest. An item the full reading lacked has
+    all its units at the cheapest. Items the browse scan didn't see aren't listed now (it covers the whole house)."""
+    out = []
+    for iid, text in (scan.get("items") or {}).items():
+        if not isinstance(text, str) or not text:
+            continue
+        bits = text.split(":")
+        try:
+            low, units = int(bits[0]), int(bits[1])
+        except (ValueError, IndexError):
+            raise ValueError(f"bad browse entry {text!r}")
+        if low <= 0 or units <= 0:
+            continue
+        above, left = [], units
+        for unit, qty in (base.get(str(iid)) or {}).get("ladder") or []:
+            if unit <= low or left <= 1:
+                continue
+            take = min(qty, left - 1)          # at least one unit stays at the cheapest
+            above.append((int(iid), int(unit), int(take)))
+            left -= take
+        out.append((int(iid), low, left))
+        out += above
+    return out
+
+
 def load_state() -> dict:
     return store._load("addon.json", {"collected": 0, "scans": []})
 
@@ -450,12 +478,15 @@ def _take_neutral(scan, tracked, state) -> str | None:
     when = time.strftime("%d %b %H:%M", time.localtime(t))
     note = {"t": t, "realm": scan.get("realm"), "faction": "Neutral", "auctions": scan.get("read"),
             "taken": int(time.time())}
+    data = store.load_neutral()
+    if scan.get("kind") == "browse":
+        note["kind"] = "browse"
     try:
-        items = engine.aggregate(scan_listings(scan))
+        items = engine.aggregate(browse_listings(scan, data.get("items") or {}) if scan.get("kind") == "browse"
+                                 else scan_listings(scan))
     except ValueError as e:
         items, note["skipped"] = {}, f"unreadable ({e})"
     if items and not note.get("skipped"):
-        data = store.load_neutral()
         ok, how = same_house(items, data.get("items", {}))
         note["check"] = how
         if ok:
@@ -480,8 +511,11 @@ def _take(scan, prices, tracked, faction, state, progress) -> str | None:
         note["skipped"] = f"{scan['faction']} auction house; yours is {faction}"
         state.setdefault("scans", []).append(note)
         return f"scan of {when}: {note['skipped']}"
+    if scan.get("kind") == "browse":
+        note["kind"] = "browse"
     try:
-        listings = scan_listings(scan)
+        listings = (browse_listings(scan, prices.get("items") or {}) if scan.get("kind") == "browse"
+                    else scan_listings(scan))
     except ValueError as e:
         note["skipped"] = f"unreadable ({e})"
         state.setdefault("scans", []).append(note)
@@ -514,7 +548,8 @@ def _take(scan, prices, tracked, faction, state, progress) -> str | None:
         prices["source"] = "addon"
     note["items"] = len(items)
     state.setdefault("scans", []).append(note)
-    progress(f"In-game scan of {when}: {scan.get('read', 0):,} auctions, {len(items):,} items")
+    progress(f"In-game {'browse scan' if scan.get('kind') == 'browse' else 'scan'} of {when}: "
+             f"{scan.get('read', 0):,} {'units' if scan.get('kind') == 'browse' else 'auctions'}, {len(items):,} items")
     return None
 
 
