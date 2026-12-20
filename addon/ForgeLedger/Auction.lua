@@ -1118,6 +1118,37 @@ local function keyName(key)
   return C_Item.GetItemNameByID and C_Item.GetItemNameByID(key.itemID), nil, nil
 end
 
+-- Search options (owner's ask, 1.37.0, Auctionator's Extended Search Options): required level and item level
+-- ranges, buyout price range, rarity, and how many to buy. Level goes to the game's query; the rest filters the
+-- results here (the browse results carry the item level, quality and lowest price).
+local RARITIES = { { nil, "Any" }, { 0, "Poor" }, { 1, "Common" }, { 2, "Uncommon" }, { 3, "Rare" }, { 4, "Epic" } }
+
+local function bo()
+  local a = o()
+  a.buyOpts = a.buyOpts or {}
+  return a.buyOpts
+end
+
+local function optsSet()
+  local n = 0
+  for k, v in pairs(bo()) do if v ~= nil and v ~= "" then n = n + 1 end end
+  return n
+end
+
+local function passes(x)
+  local f = bo()
+  local il = x.key and x.key.itemLevel
+  if f.minIlvl and (not il or il < f.minIlvl) then return false end
+  if f.maxIlvl and il and il > f.maxIlvl then return false end
+  if f.minPrice and (x.price or 0) < f.minPrice then return false end
+  if f.maxPrice and (x.price or 0) > f.maxPrice then return false end
+  if f.rarity ~= nil then
+    local q = x.quality or (C_Item.GetItemQualityByID and C_Item.GetItemQualityByID(x.id))
+    if q ~= f.rarity then return false end
+  end
+  return true
+end
+
 local function doSearch(term)
   if not ahOpen then say("open the auction house first."); return end
   term = term or buy.box:GetText()
@@ -1132,6 +1163,8 @@ local function doSearch(term)
   local q = { searchString = term, sorts = { { sortOrder = Enum.AuctionHouseSortOrder.Price, reverseSort = false } },
               filters = {} }
   if buy.cat and buy.cat.filters then q.itemClassFilters = buy.cat.filters end
+  if bo().minLvl then q.minLevel = bo().minLvl end
+  if bo().maxLvl then q.maxLevel = bo().maxLvl end
   C_AuctionHouse.SendBrowseQuery(q)
   buy.box:ClearFocus()
   if buy.drop then buy.drop:Hide() end
@@ -1144,8 +1177,9 @@ local function readBrowse()
   for _, r in ipairs(C_AuctionHouse.GetBrowseResults() or {}) do
     local name, quality, commodity = keyName(r.itemKey)
     if not (buy.exactNow and term and term ~= "" and name and name:lower() ~= term) then
-      out[#out + 1] = { key = r.itemKey, id = r.itemKey.itemID, price = r.minPrice, qty = r.totalQuantity,
-                        mine = r.containsOwnerItem, name = name, quality = quality, commodity = commodity }
+      local x = { key = r.itemKey, id = r.itemKey.itemID, price = r.minPrice, qty = r.totalQuantity,
+                  mine = r.containsOwnerItem, name = name, quality = quality, commodity = commodity }
+      if passes(x) then out[#out + 1] = x end
     end
   end
   buy.results, buy.searching = out, false
@@ -1161,7 +1195,7 @@ local function pickResult(r)
     commodity = (stack or 1) > 1
   end
   r.commodity = commodity
-  buy.qty:SetText(r.commodity and "1" or "")
+  buy.qty:SetText(r.commodity and tostring(bo().qty or 1) or "")
   if ready() then
     C_AuctionHouse.SendSearchQuery(r.key, { { sortOrder = Enum.AuctionHouseSortOrder.Price, reverseSort = false } }, true)
   else
@@ -1274,7 +1308,12 @@ local function buildBuy(p)
   buy.clear = actionButton(f, "Clear", 70, 26, function()
     buy.box:SetText(""); buy.prev = ""; buy.cat = nil; buy.results = {}; buy.sel = nil; ns.RefreshAuction()
   end)
-  buy.clear:SetPoint("LEFT", buy.exact, "RIGHT", 8, 0)
+  buy.optBtn = flatButton(f, "Options", 100, 26, function()
+    buy.optPanel:SetShown(not buy.optPanel:IsShown())
+    ns.RefreshAuction()
+  end)
+  buy.optBtn:SetPoint("LEFT", buy.exact, "RIGHT", 8, 0)
+  buy.clear:SetPoint("LEFT", buy.optBtn, "RIGHT", 8, 0)
   buy.catNote = label(f, "", C.muted)
   buy.catNote:SetPoint("LEFT", buy.clear, "RIGHT", 12, 0); buy.catNote:SetPoint("RIGHT", -PAD, 0)
 
@@ -1460,6 +1499,76 @@ local function buildBuy(p)
     buy.lrows[k] = r
   end
   buy.lNote = label(lst, "", C.muted); buy.lNote:SetPoint("CENTER", 0, -10)
+
+  -- the options panel, dropping down under the search bar
+  local op = CreateFrame("Frame", nil, f, "BackdropTemplate")
+  op:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+  op:SetBackdropColor(hex(C.bg)); op:SetBackdropBorderColor(hex(C.gold))
+  op:SetPoint("TOPLEFT", buy.box, "BOTTOMLEFT", 0, -4)
+  op:SetSize(560, 214)
+  op:SetFrameLevel(f:GetFrameLevel() + 30)
+  op:EnableMouse(true)
+  op:Hide()
+  buy.optPanel = op
+  local sec = U.section(op, "Search options", "applied to every search")
+  sec:SetPoint("TOPLEFT", 12, -10); sec:SetPoint("RIGHT", -12, 0)
+  local fields = {}
+  local function range(title, x, y, minKey, maxKey, isMoney)
+    local t = label(op, title, C.text, 12); t:SetPoint("TOPLEFT", x, y)
+    local a = editBox(op, 100, "Min"); a:SetPoint("TOPLEFT", x, y - 18)
+    local d = label(op, "-", C.muted); d:SetPoint("LEFT", a, "RIGHT", 6, 0)
+    local b = editBox(op, 100, "Max"); b:SetPoint("LEFT", a, "RIGHT", 18, 0)
+    for _, pair in ipairs({ { a, minKey }, { b, maxKey } }) do
+      local box, key = pair[1], pair[2]
+      if not isMoney then box:SetNumeric(true) end
+      box:SetJustifyH("LEFT"); box.hint:ClearAllPoints(); box.hint:SetPoint("LEFT", 9, 0)
+      box.onChange = function(self2, user)
+        if not user then return end
+        local txt = self2:GetText()
+        bo()[key] = (txt ~= "" and (isMoney and parseMoney(txt) or tonumber(txt))) or nil
+        ns.RefreshAuction()
+      end
+      fields[#fields + 1] = { box = box, key = key, money = isMoney }
+    end
+  end
+  range("Required level", 12, -40, "minLvl", "maxLvl")
+  range("Item level", 290, -40, "minIlvl", "maxIlvl")
+  range("Buyout price (e.g. 1g 50s)", 12, -90, "minPrice", "maxPrice", true)
+  local ql = label(op, "Quantity to buy", C.text, 12); ql:SetPoint("TOPLEFT", 290, -90)
+  local qb = editBox(op, 100, "1"); qb:SetPoint("TOPLEFT", 290, -108); qb:SetNumeric(true)
+  qb:SetJustifyH("LEFT"); qb.hint:ClearAllPoints(); qb.hint:SetPoint("LEFT", 9, 0)
+  qb.onChange = function(self2, user) if user then bo().qty = tonumber(self2:GetText()); ns.RefreshAuction() end end
+  fields[#fields + 1] = { box = qb, key = "qty" }
+  local rl = label(op, "Rarity", C.text, 12); rl:SetPoint("TOPLEFT", 12, -142)
+  buy.rarity = {}
+  local prev
+  for k, r in ipairs(RARITIES) do
+    local b = flatButton(op, r[2], 78, 24, function() bo().rarity = r[1]; ns.RefreshAuction() end)
+    if prev then b:SetPoint("LEFT", prev, "RIGHT", 4, 0) else b:SetPoint("TOPLEFT", 12, -160) end
+    b.q = r[1]
+    if r[1] then
+      local c = ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[r[1]]
+      if c then b.label:SetTextColor(c.r, c.g, c.b); b.qc = c end
+    end
+    buy.rarity[k] = b
+    prev = b
+  end
+  local reset = actionButton(op, "Reset all", 100, 24, function()
+    local a = o(); a.buyOpts = {}
+    for _, fd in ipairs(fields) do fd.box:SetText("") end
+    ns.RefreshAuction()
+  end)
+  reset:SetPoint("BOTTOMLEFT", 12, 10)
+  local go = actionButton(op, "Search", 100, 24, function() op:Hide(); doSearch() end, true)
+  go:SetPoint("BOTTOMRIGHT", -12, 10)
+  local close = actionButton(op, "Close", 80, 24, function() op:Hide(); ns.RefreshAuction() end)
+  close:SetPoint("RIGHT", go, "LEFT", -8, 0)
+  op:SetScript("OnShow", function()
+    for _, fd in ipairs(fields) do
+      local v = bo()[fd.key]
+      fd.box:SetText(v and (fd.money and moneyText(v) or tostring(v)) or "")
+    end
+  end)
 end
 
 local function refreshBuy()
@@ -1497,6 +1606,18 @@ local function refreshBuy()
     else
       r:Hide()
     end
+  end
+  local nOpt = optsSet()
+  buy.optBtn.label:SetText(nOpt > 0 and ("Options (" .. nOpt .. ")") or "Options")
+  local optOn = nOpt > 0 or buy.optPanel:IsShown()
+  paint(buy.optBtn.label, optOn and C.gold or C.text)
+  buy.optBtn:SetBackdropBorderColor(hex(optOn and C.gold or C.border))
+  buy.optBtn.on = optOn
+  for _, b in ipairs(buy.rarity) do
+    local on = b.q == bo().rarity
+    b.on = on
+    b:SetBackdropColor(hex(on and C.sel or C.panel2)); b:SetBackdropBorderColor(hex(on and C.gold or C.border))
+    if not b.qc then paint(b.label, on and C.gold or C.text) end
   end
   paint(buy.exact.label, o().exact and C.gold or C.text)
   buy.exact:SetBackdropBorderColor(hex(o().exact and C.gold or C.border))

@@ -4,7 +4,7 @@
 ## IconTexture: Interface\Icons\Trade_BlackSmithing
 ## AddonCompartmentFunc: ForgeLedger_OnAddonCompartmentClick
 ## Author: ForgeLedger
-## Version: 1.20.2
+## Version: 1.21.0
 ## SavedVariables: ForgeLedgerDB, ForgeLedgerAccount
 ## SavedVariablesPerCharacter: ForgeLedgerOptions
 

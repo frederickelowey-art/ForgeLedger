@@ -196,7 +196,9 @@ that context.
   quotes; results show ForgeLedger's price and % vs it; a result -> SendSearchQuery listings. Buying asks first:
   commodities StartCommoditiesPurchase -> COMMODITY_PRICE_UPDATED -> StaticPopup -> ConfirmCommoditiesPurchase;
   items PlaceBid at the buyout (ns.BuyKey lets Leveling.lua's PlaceBid hook record it). Shopping-list reagent
-  clicks search here when the window is open (ns.AuctionBuySearch). Ledger.lua also
+  clicks search here when the window is open (ns.AuctionBuySearch). Options (1.37.0, Auctionator's Extended Search
+  Options in a drop-down panel; `ForgeLedgerOptions.auction.buyOpts`): required level min/max (query minLevel /
+  maxLevel), item level, buyout price and rarity (filtering the browse results here), quantity to buy. Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies
