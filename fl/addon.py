@@ -816,7 +816,7 @@ def arb_lua(opps: list[dict], horde_at, neutral_at, neutral_hours: float, steady
            f"neutral = {int(neutral_at or 0)},", f"hours = {neutral_hours or 0:.1f},", f"steady = {steady:g},",
            "rows = {"]
     for o in opps:
-        route = "hn" if o["buy"] != "Blackwater" else "nh"
+        route = o.get("route") or ("hn" if o["buy"] != "Blackwater" else "nh")
         out.append(_lua_str(":".join([
             str(int(o["id"])), route, str(int(o["n"])), num(o["buy_avg"]), num(o["buy_top"]), num(o["sell"]),
             num(o["net"]), num(o["profit"]), num(o.get("per_day"), "{:.2f}"), "1" if o.get("measured") else "0",

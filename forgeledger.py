@@ -2294,7 +2294,8 @@ class App(tk.Tk):
                 store.save_settings(self.settings)
                 self.fill_arbitrage()
             return fn
-        for key, text in (("both", "Both ways"), ("hn", "Horde → Neutral"), ("nh", "Neutral → Horde")):
+        for key, text in (("both", "Every route"), ("hn", "Horde → Neutral"), ("nh", "Neutral → Horde"),
+                          ("same", "Same house")):
             v = tk.BooleanVar(value=key == self.ab_dir)
             self.ab_dir_vars[key] = v
             chips.add(ui.Chip(chips, text, GOLD, v, self.f, pick(key)))
@@ -2399,11 +2400,13 @@ class App(tk.Tk):
                 "update (Refresh, or the collector every 20 minutes); come back after the next one."))
             return
         # the listing length from Settings, as on the Crafts tab (deposits)
-        self.arb = {f"{o['buy'][0]}{o['id']}": o for o in opps}
+        self.arb = {f"{o['route']}{o['id']}": o for o in opps}
         shown = []
         for o in opps:
-            d = "hn" if o["buy"] == arbitrage.HORDE else "nh"
-            if self.ab_dir != "both" and d != self.ab_dir:
+            d = o["route"]
+            if self.ab_dir == "same" and d not in ("hh", "nn"):
+                continue
+            if self.ab_dir not in ("both", "same") and d != self.ab_dir:
                 continue
             if self.ab_measured.get() and not o["measured"]:
                 continue
@@ -2424,11 +2427,12 @@ class App(tk.Tk):
             route = f"{arbitrage.label(o['buy'])} → {arbitrage.label(o['sell_house'])}"
             dl = o.get("deal") or 0
             dip, spread = o.get("dip"), o.get("spread")
-            rows.append({"iid": f"{o['buy'][0]}{o['id']}", "stripe": i % 2 == 1,
+            rows.append({"iid": f"{o['route']}{o['id']}", "stripe": i % 2 == 1,
                          "bg": DEAL_COLORS[dl][0] if dl else None, "mark": DEAL_COLORS[dl][1] if dl else None,
                          "cells": [
                 (self.item_name(o["id"]), self.quality_color(o["id"])),
-                (route, GOLD_SOFT if o["buy"] == arbitrage.HORDE else ui.CHIP.get("Fishing", TEXT)),
+                (route, TITLE if o.get("same") else
+                 GOLD_SOFT if o["buy"] == arbitrage.HORDE else ui.CHIP.get("Fishing", TEXT)),
                 (engine.gold_short(o["buy_avg"]), TEXT),
                 (engine.gold_short(o["sell"]), TEXT),
                 (engine.gold_short(o["each"]), GOOD),
@@ -2463,7 +2467,9 @@ class App(tk.Tk):
             f"are always used, however low. Highlighted: deals (green, {arbitrage.DEAL_ROI * 100:.0f}%+ return and "
             f"1g+ profit) and big deals (yellow: {arbitrage.BIG_ROI * 100:.0f}%+ return, or a deal bought from a "
             f"listing at least {(1 - arbitrage.DIP) * 100:.0f}% under that house's usual daily low, \"Buy vs usual\"). "
-            f"Spread = selling price ÷ buying price. Travel and posting time aren't counted."))
+            f"Spread = selling price ÷ buying price. Same house: buy listings under an item's usual daily low and "
+            f"relist them there, at the next price up once you've bought (never above the usual low); items without "
+            f"a usual low aren't tried. Travel and posting time aren't counted."))
         if getattr(self, "current", None) == "arbitrage":
             self._arb_detail(self.abt.sel)
 
@@ -2518,6 +2524,7 @@ class App(tk.Tk):
         ui.Section(d, "The trade", self.f).pack(fill="x", padx=14, pady=(8, 4))
         lines = [(f"Buy {o['n']:,} on {buy}", engine.gold(o["buy_avg"]), f"up to {engine.gold_short(o['buy_top'])}", TEXT),
                  (f"Post on {sell} at", engine.gold(o["sell"]),
+                  "the next price up once you've bought, at most its usual low" if o.get("same") else
                   f"usual low; cheapest now {engine.gold_short(o['sell_now'])} is a spike" if o.get("spike")
                   else "its cheapest now", GOLD_SOFT if o.get("spike") else TEXT),
                  (f"After the {cut * 100:.0f}% cut", engine.gold(o["sell"] * (1 - cut)), "", MUTED)]
@@ -2539,8 +2546,9 @@ class App(tk.Tk):
         box(lines)
         horde = (self.prices.get("items") or {}).get(str(o["id"])) or {}
         neutral = ((getattr(self, "neutral", None) or {}).get("items") or {}).get(str(o["id"])) or {}
-        for house, p in ((o["buy"], horde if o["buy"] == arbitrage.HORDE else neutral),
-                         (o["sell_house"], neutral if o["sell_house"] == arbitrage.NEUTRAL else horde)):
+        sides = ((o["buy"], horde if o["buy"] == arbitrage.HORDE else neutral),
+                 (o["sell_house"], neutral if o["sell_house"] == arbitrage.NEUTRAL else horde))
+        for house, p in sides[:1] if o.get("same") else sides:
             lad = arbitrage.ladder(p)
             if not lad:
                 continue
@@ -2649,8 +2657,9 @@ class App(tk.Tk):
         """An open flip's price now where it would sell: the Arbitrage route's selling house, else your own.
         -> (house, unit price or None, cut)"""
         own = self.settings.get("faction", "Horde")
-        sell_house = "Neutral" if f["route"] == "hn" else (own if f["route"] == "nh" else
-                                                           (f["house"] if f["house"] == "Neutral" else own))
+        r = f["route"] or ""
+        sell_house = ("Neutral" if r[1] == "n" else own) if len(r) == 2 else \
+            (f["house"] if f["house"] == "Neutral" else own)
         if sell_house == "Neutral":
             self._arb_inputs()
             items = (self.neutral or {}).get("items") or {}
@@ -2717,7 +2726,7 @@ class App(tk.Tk):
                  GOOD if (g or 0) >= 0 else BAD),
                 (f"{f['roi'] * 100:+.0f}%" if f["roi"] is not None else "—", GOOD if (g or 0) >= 0 else BAD),
                 (self._held(f["held"]), MUTED),
-                ("Arbitrage " + {"hn": "H→N", "nh": "N→H"}.get(f["route"], "") if f["why"] == "arbitrage"
+                ("Arbitrage " + {"hn": "H→N", "nh": "N→H", "hh": "H→H", "nn": "N→N"}.get(f["route"], "") if f["why"] == "arbitrage"
                  else "posted again", GOOD if f["why"] == "arbitrage" else MUTED),
                 (time.strftime("%d %b %H:%M", time.localtime(f["t"])), MUTED)]})
         self.fpo.set_sort(key, desc)
@@ -2903,7 +2912,8 @@ class App(tk.Tk):
         else:
             line("Not listed there now", "—", "", DIM)
         why = ("bought just after clicking it on the Arbitrage page"
-               + {"hn": " (Horde → Neutral)", "nh": " (Neutral → Horde)"}.get(f["route"], "")
+               + {"hn": " (Horde → Neutral)", "nh": " (Neutral → Horde)",
+                  "hh": " (Horde, same house)", "nn": " (Neutral, same house)"}.get(f["route"], "")
                if f["why"] == "arbitrage" else "you posted this item again after buying it")
         tk.Label(d, text=f"A flip because {why}.", bg=PANEL, fg=MUTED, font=self.f.small, anchor="w",
                  wraplength=DETAIL_WRAP, justify="left").pack(fill="x", padx=14, pady=(10, 4))

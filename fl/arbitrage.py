@@ -12,6 +12,11 @@ Per item and direction:
   listed now (flagged "no sales data");
 - profit = sum over those units of (net each - unit price).
 Stability: the selling price against its median daily low over the last 7 days. Above it, the gap may be a blip.
+
+Same-house trades (owner's ask, 1.51.0; `same_house`): buy listings far under an item's usual price and relist them
+on the same house. The selling price is what's left once you've bought: the next price level up (you undercut it),
+at most the house's usual daily low (7-day median before today); items with no usual low are skipped (no way to
+tell an odd listing from the going rate). How deep to buy is the depth with the most profit.
 """
 
 from __future__ import annotations
@@ -26,6 +31,12 @@ HORDE, NEUTRAL = "Horde", "Blackwater"
 # Bags "at 50g" when one scan caught 3 left of the usual ~100 at 2g): such sales are valued at the usual low
 SPIKE = 1.25
 DIRECTIONS = ((HORDE, NEUTRAL), (NEUTRAL, HORDE))
+SAME = (HORDE, NEUTRAL)          # same-house trades on each house (1.51.0)
+
+
+def route_code(buy: str, sell: str) -> str:
+    """"hn" / "nh" across houses, "hh" / "nn" on one house (the in-game page and flip tags use these)."""
+    return ("n" if buy == NEUTRAL else "h") + ("n" if sell == NEUTRAL else "h")
 
 
 def label(house: str) -> str:
@@ -113,6 +124,51 @@ def opportunity(iid, buy_p: dict, sell_p: dict, sell_house: str, vendor_sell, se
             "vendor_known": vendor_sell is not None, "sell_qty": sell_p.get("qty"), "buy_qty": buy_p.get("qty")}
 
 
+def same_house(iid, p: dict, house: str, vendor_sell, per_day, sale_rate, usual, days: float = 1.0,
+               budget: int | None = None, hours: int = 24, recent=None) -> dict | None:
+    """Buy under the usual price and relist on the same house. None without a usual daily low or a profit."""
+    lad = ladder(p)
+    if usual and recent:
+        usual = min(usual, recent)       # a falling market: the last few days, not the week, say what it sells for
+    if not usual or not lad or lad[0][0] >= usual:
+        return None
+    cut = engine.AH_CUT.get(house, 0.05)
+    dep = engine.deposit(vendor_sell or 0, 1, house, hours) if vendor_sell is not None else None
+    loss = engine.deposit_loss(dep, sale_rate) if dep is not None else 0
+    cap = max(1, math.ceil(per_day * days)) if per_day else None
+    best = None
+    n = cost = 0
+    for k, (unit, qty) in enumerate(lad):
+        if unit >= usual:
+            break
+        take = qty if cap is None else min(qty, cap - n)
+        if budget is not None:
+            take = min(take, max(0, (budget - cost) // unit))
+        if take <= 0:
+            break
+        n += take
+        cost += take * unit
+        # what's left to undercut: the rest of this level if any stays, else the next level; past the levels the scan
+        # kept (the cheapest half of the units) the price is unknown, so no higher than the last one; never above usual
+        # (first try: Flask of Supreme Power "4,000g profit" from units assumed at last week's price after a crash)
+        nxt = unit if take < qty or k + 1 >= len(lad) else lad[k + 1][0]
+        sell = min(nxt, usual)
+        net = sell * (1 - cut) - loss
+        profit = net * n - cost
+        if profit > 0 and (best is None or profit > best["profit"]):
+            best = {"n": n, "cost": cost, "top": unit, "sell": sell, "net": net, "profit": profit}
+        if cap is not None and n >= cap:
+            break
+    if not best:
+        return None
+    b = best
+    return {"id": int(iid), "n": b["n"], "cost": b["cost"], "buy_avg": b["cost"] / b["n"], "buy_top": b["top"],
+            "buy_min": lad[0][0], "sell": b["sell"], "sell_now": b["sell"], "spike": False, "net": b["net"],
+            "each": b["net"] - b["cost"] / b["n"], "profit": b["profit"], "roi": b["profit"] / b["cost"],
+            "cap": cap or b["n"], "measured": bool(per_day), "per_day": per_day, "deposit": dep,
+            "vendor_known": vendor_sell is not None, "sell_qty": p.get("qty"), "buy_qty": p.get("qty"), "same": True}
+
+
 def find(horde: dict, neutral: dict, vendor_sell, per_day, sale_rate, daily, now: float,
          days: float = 1.0, budget: int | None = None, hours: int = 24) -> list[dict]:
     """Every opportunity, both ways.
@@ -140,5 +196,23 @@ def find(horde: dict, neutral: dict, vendor_sell, per_day, sale_rate, daily, now
                      spread=o["sell"] / o["buy_avg"] if o["buy_avg"] else None)
             o["deal"] = deal(o)
             out.append(o)
+    for house in SAME:
+        items = horde if house == HORDE else neutral
+        for k, p in items.items():
+            if not p.get("qty"):
+                continue
+            iid = int(k)
+            lows = daily(house, iid) or []
+            med = median_low(lows, now)
+            o = same_house(iid, p, house, vendor_sell(iid), per_day(house, iid), sale_rate(house, iid), med,
+                           days, budget, hours, recent=median_low(lows, now, days=3))
+            if not o:
+                continue
+            o.update(buy=house, sell_house=house, sell_median=med, stable=o["sell"] / med, buy_median=med,
+                     dip=o["buy_min"] / med, spread=o["sell"] / o["buy_avg"])
+            o["deal"] = deal(o)
+            out.append(o)
+    for o in out:
+        o["route"] = route_code(o["buy"], o["sell_house"])
     out.sort(key=lambda o: -o["profit"])
     return out

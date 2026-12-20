@@ -1190,8 +1190,12 @@ local function arbTrades()
                   perDay = tonumber(f[9]), measured = f[10] == "1", stable = tonumber(f[11]),
                   deal = tonumber(f[12]) or 0, dip = tonumber(f[13]), spread = tonumber(f[14]) }
       x.each = (x.net and x.buy) and (x.net - x.buy) or nil
-      x.buyHouse = x.route == "hn" and (UnitFactionGroup("player") or "Horde") or "Neutral"
-      x.sellHouse = x.route == "hn" and "Neutral" or (UnitFactionGroup("player") or "Horde")
+      -- route: first letter where to buy, second where to sell (h = your faction's house, n = neutral); "hh" / "nn"
+      -- are same-house trades (1.51.0)
+      local mine = UnitFactionGroup("player") or "Horde"
+      x.buyHouse = x.route:sub(1, 1) == "n" and "Neutral" or mine
+      x.sellHouse = x.route:sub(2, 2) == "n" and "Neutral" or mine
+      x.same = x.buyHouse == x.sellHouse
       x.name = (ForgeLedgerNames and ForgeLedgerNames[id]) or ns.ItemName(id) or ("Item " .. id)
       out[#out + 1] = x
     end
@@ -1233,15 +1237,15 @@ local function buildArb(parent)
   end
   ab.chips = {}
   local prev
-  for _, c in ipairs({ { "all", "Both ways", C.gold }, { "hn", "Sell on Neutral", C.goldSoft },
-                       { "nh", "Sell on Horde", C.good } }) do
+  for _, c in ipairs({ { "all", "All", C.gold }, { "hn", "To Neutral", C.goldSoft },
+                       { "nh", "To Horde", C.good }, { "same", "Same house", C.title } }) do
     local b = chip(p, c[2], c[3], route(c[1]))
     b.key = c[1]
     if prev then b:SetPoint("LEFT", prev, "RIGHT", 6, 0) else b:SetPoint("TOPLEFT", 16, -70) end
     ab.chips[#ab.chips + 1] = b
     prev = b
   end
-  ab.chips[3]:SetLabel("Sell on " .. (UnitFactionGroup("player") or "Horde"))
+  ab.chips[3]:SetLabel("To " .. (UnitFactionGroup("player") or "Horde"))
   local function flag(key)
     return function() ab[key] = not ab[key]; ab.offset = 0; ab.list = nil; ns.RefreshArb() end
   end
@@ -1381,7 +1385,7 @@ local function renderArbDetail()
   if x.top then row("Buy up to", smoney(x.top), C.goldSoft) end
   if x.buy then row("Spend", smoney(math.floor(x.buy * x.n + 0.5))) end
   head("Sell on " .. x.sellHouse)
-  if x.sell then row("Post at (its cheapest)", smoney(x.sell), C.goldSoft) end
+  if x.sell then row(x.same and "Post at (next price up)" or "Post at (its cheapest)", smoney(x.sell), C.goldSoft) end
   if x.sell then row(string.format("After the %d%% cut", cut * 100), smoney(math.floor(x.sell * (1 - cut) + 0.5))) end
   if x.net then row("Net each (lost deposits off)", smoney(math.floor(x.net + 0.5))) end
   row("Sells a day there", x.perDay and string.format(x.perDay < 10 and "%.1f" or "%.0f", x.perDay) or "not measured",
@@ -1409,10 +1413,16 @@ local function renderArbDetail()
   end
   if ahOpen() then
     local neutral = ns.AtNeutral and ns.AtNeutral()
-    local buyHere = (x.route == "nh") == (neutral and true or false)
+    local buyHere = (x.buyHouse == "Neutral") == (neutral and true or false)
+    if x.same then
+      d.here:SetText(buyHere and ("Buy here up to " .. (x.top and smoney(x.top) or "-") .. ", then post here at " ..
+        (x.sell and smoney(x.sell) or "-") .. ".") or ("This trade is on the " .. (x.buyHouse == "Neutral" and
+        "neutral" or "faction") .. " house, not this one."))
+    else
     d.here:SetText(buyHere and ("You're at the " .. (neutral and "neutral" or "faction") .. " house: buy here, up to " ..
       (x.top and smoney(x.top) or "-") .. ".") or ("You're at the " .. (neutral and "neutral" or "faction") ..
       " house: post here at " .. (x.sell and smoney(x.sell) or "-") .. " (check the current cheapest)."))
+    end
     d.here:Show()
   end
 end
@@ -1426,7 +1436,7 @@ function ns.RefreshArb()
   if not ab.list then
     local list = {}
     for _, x in ipairs(all) do
-      local ok = ab.route == "all" or x.route == ab.route
+      local ok = ab.route == "all" or x.route == ab.route or (ab.route == "same" and x.same)
       if ok and ab.measured and not x.measured then ok = false end
       if ok and ab.steady and not (x.stable and x.stable <= steady) then ok = false end
       if ok and ab.min1g and x.profit < 10000 then ok = false end
@@ -1468,7 +1478,8 @@ function ns.RefreshArb()
       r.icon:SetTexture(C_Item.GetItemIconByID and C_Item.GetItemIconByID(x.id) or 134400)
       local c = r.cells
       c[1]:SetText(x.name); c[1]:SetTextColor(itemColor(x.id))
-      c[2]:SetText(x.sellHouse); paint(c[2], x.route == "hn" and C.goldSoft or C.good)
+      c[2]:SetText(x.same and (x.sellHouse .. " (same)") or x.sellHouse)
+      paint(c[2], x.same and C.title or (x.route == "hn" and C.goldSoft or C.good))
       c[3]:SetText(x.buy and smoney(math.floor(x.buy + 0.5)) or "-"); paint(c[3], C.text)
       c[4]:SetText(x.sell and smoney(x.sell) or "-"); paint(c[4], C.text)
       c[5]:SetText(x.each and smoney(math.floor(x.each + 0.5)) or "-"); paint(c[5], C.good)

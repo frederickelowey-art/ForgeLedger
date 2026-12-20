@@ -323,7 +323,12 @@ that context.
   needs sell_median (no usual selling price = no deal: unmeasured thin markets gave x500 "returns"). On real data:
   2,704 trades, 5 deals, 11 big. Tab: Spread and "Buy vs usual" columns, "Deals only" chip, rows tinted (ui.Table
   row "bg" / "mark"); ForgeLedgerArb rows gain deal:dip:spread; the in-game page tints rows and has the chip too.
-  Ledger.lua also
+  1.51.0 (owner's ask): same-house trades (arbitrage.same_house, routes "hh" / "nn"; every trade has o["route"]):
+  buy levels under the item's usual low and relist at the next level up once bought, capped at min(7-day median,
+  3-day median) low; past the scan's ladder (the cheapest half of the units) the price is taken as the last level
+  (the first try assumed the usual low there and showed Flask of Supreme Power at 4,000g profit in a 35g -> 16g
+  crash). Depth = the most profitable one. Real data: 30 Horde same-house trades, 11 with 1g+. "Same house" chip
+  (app and in game); flip tags and open flips take hh / nn. Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies

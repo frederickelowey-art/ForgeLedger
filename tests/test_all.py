@@ -1150,6 +1150,22 @@ class ArbitrageDealTests(unittest.TestCase):
         self.assertEqual(arbitrage.deal({**u, "roi": 1.5, "profit": 50000}), 2)
         self.assertEqual(arbitrage.deal({"roi": 1.5, "profit": 50000}), 0)           # no usual selling price known
 
+    def test_same_house(self):
+        from fl import arbitrage
+        # 3 units at 100 under a usual low of 1000: buy them, relist under the next level (900)
+        p = {"min": 100, "qty": 40, "ladder": [[100, 3], [900, 5], [1000, 32]]}
+        o = arbitrage.same_house(1, p, "Horde", None, 10, 0.5, 1000)
+        self.assertEqual((o["n"], o["sell"], o["buy_top"]), (8, 1000, 900))      # the 900s too: 50 each after the cut
+        self.assertAlmostEqual(o["profit"], 8 * 950 - 300 - 4500)
+        # the price fell in the last days: sell at most at the recent low
+        o = arbitrage.same_house(1, p, "Horde", None, 10, 0.5, 1000, recent=900)
+        self.assertEqual((o["n"], o["sell"]), (3, 900))
+        # the scan's ladder ends: the units past it are no dearer than its last level
+        o = arbitrage.same_house(1, {"qty": 200, "ladder": [[100, 3], [500, 97]]}, "Horde", None, None, 0.5, 1000)
+        self.assertEqual((o["n"], o["sell"]), (3, 500))
+        self.assertIsNone(arbitrage.same_house(1, p, "Horde", None, 10, 0.5, None))     # no usual low: skipped
+        self.assertIsNone(arbitrage.same_house(1, {"qty": 5, "ladder": [[1000, 5]]}, "Horde", None, 10, 0.5, 1000))
+
     def test_low_buy_listing_is_used(self):
         from fl import arbitrage
         # one listing far below the rest on the buying house: bought, never filtered out
