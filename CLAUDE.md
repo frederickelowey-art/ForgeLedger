@@ -273,7 +273,11 @@ that context.
   character, bought <= 30 days before); gain = sale x (1 - that house's cut) - cost; deposits lost on expired
   listings aren't counted. Ledger.lua (addon 1.30.0) tags auction rows with the house: buys "Auction@" + Neutral
   (ns.AtNeutral) or the faction; sales by the invoice's consignment (cut / bid >= 0.1 = Neutral, from 1s up), else
-  the sender's name. Older "Auction" rows count as your own house, shown with "?". Ledger.lua also
+  the sender's name. Older "Auction" rows count as your own house, shown with "?". 1.47.1 (owner: Horde AH searches stuck on
+  some items): Auction.lua's Buy page took a result's listings only from the event matching its commodity guess
+  (stack size when the key isn't cached), so a wrong guess left "Searching..." up; it now takes either event and
+  sets the kind from it. `/forgeledger ahtrace` prints every C_AuctionHouse query (hooksecurefunc, with the calling
+  files) and the answer / throttle events, to find hangs in Blizzard's own Buy tab. Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies

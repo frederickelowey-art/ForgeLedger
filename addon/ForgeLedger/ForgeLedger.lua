@@ -481,16 +481,74 @@ SlashCmdList.FORGELEDGER = function(msg)
     if ns.RefreshHelper then pcall(ns.RefreshHelper) end
   elseif msg == "farm" or msg:match("^farm ") then
     if ns.FarmCommand then ns.FarmCommand(strtrim(msg:sub(5))) end
+  elseif msg == "ahtrace" then
+    ns.TraceAH(not ns.ahTrace)
   elseif msg == "tooltip" then
     opts().tooltip = opts().tooltip == false
     say("item tooltips are " .. (opts().tooltip and "on" or "off") .. ".")
   else
-    say("/forgeledger (window) | scan | send | auto on | auto off | tooltip | helper | overtime | sell | farm." .. waiting())
+    say("/forgeledger (window) | scan | send | auto on | auto off | tooltip | helper | overtime | sell | farm | ahtrace." .. waiting())
   end
 end
 
 -- for the window (UI.lua)
 ns.say, ns.num, ns.opts, ns.waiting, ns.db = say, num, opts, waiting, db
+
+-- /forgeledger ahtrace (1.47.0, to find why some auction house searches hang): prints every auction house query,
+-- with the addon or Blizzard file that sent it, and the answers and throttle events that follow. Off by default and
+-- after a /reload.
+local AH_CALLS = { "SendBrowseQuery", "SendSearchQuery", "SendSellSearchQuery", "ReplicateItems", "QueryOwnedAuctions",
+                   "RequestMoreBrowseResults", "RequestMoreCommoditySearchResults", "RequestMoreItemSearchResults" }
+local AH_EVENTS = { "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", "AUCTION_HOUSE_BROWSE_RESULTS_ADDED",
+                    "COMMODITY_SEARCH_RESULTS_UPDATED", "ITEM_SEARCH_RESULTS_UPDATED", "REPLICATE_ITEM_LIST_UPDATE",
+                    "AUCTION_HOUSE_THROTTLED_MESSAGE_SENT", "AUCTION_HOUSE_THROTTLED_MESSAGE_QUEUED",
+                    "AUCTION_HOUSE_THROTTLED_MESSAGE_RESPONSE_RECEIVED", "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED",
+                    "AUCTION_HOUSE_THROTTLED_SYSTEM_READY", "AUCTION_HOUSE_SHOW_ERROR", "AUCTION_HOUSE_SHOW_NOTIFICATION",
+                    "OWNED_AUCTIONS_UPDATED" }
+local traceFrame, hooked
+local function tsay(m)
+  DEFAULT_CHAT_FRAME:AddMessage(string.format("|cff5c5c63%.1f|r |cffe8b64cAH|r %s", GetTime() % 1000, m))
+end
+local function caller()
+  -- the Lua files on the stack, e.g. "Blizzard_AuctionHouseUI/...", "ForgeLedger/Auction.lua:261" (lines 5xx of
+  -- ForgeLedger.lua are this trace's own hook and are left out)
+  local out = {}
+  for line in (debugstack and debugstack(2, 4, 0) or ""):gmatch("[^\n]+") do
+    local f = line:match("AddOns[/\\]([^%]\"]-%.lua:%d+)") or line:match("([%w_]+%.lua:%d+)")
+    if f and not f:find("ForgeLedger.lua:" .. "5", 1, true) then out[#out + 1] = f:gsub("\\", "/") end
+  end
+  return #out > 0 and table.concat(out, " < ") or "?"
+end
+local function keyText(a)
+  if type(a) == "table" then
+    if a.itemID then return "item " .. a.itemID .. (C_Item.GetItemNameByID and (" " .. (C_Item.GetItemNameByID(a.itemID) or "")) or "") end
+    if a.searchString then return '"' .. a.searchString .. '"' end
+  end
+  return a ~= nil and tostring(a) or ""
+end
+function ns.TraceAH(on)
+  ns.ahTrace = on
+  if on and not hooked and C_AuctionHouse then
+    hooked = true
+    for _, fn in ipairs(AH_CALLS) do
+      if C_AuctionHouse[fn] then
+        hooksecurefunc(C_AuctionHouse, fn, function(a)
+          if ns.ahTrace then
+            local ready = C_AuctionHouse.IsThrottledMessageSystemReady and C_AuctionHouse.IsThrottledMessageSystemReady()
+            tsay(fn .. " " .. keyText(a) .. "  |cff8b8b93from " .. caller() .. (ready and "" or ", throttled") .. "|r")
+          end
+        end)
+      end
+    end
+    traceFrame = CreateFrame("Frame")
+    for _, e in ipairs(AH_EVENTS) do pcall(traceFrame.RegisterEvent, traceFrame, e) end
+    traceFrame:SetScript("OnEvent", function(_, e, a)
+      if ns.ahTrace then tsay("|cff8b8b93" .. e:gsub("AUCTION_HOUSE_", "") .. "|r " .. keyText(a)) end
+    end)
+  end
+  say("auction house trace is " .. (on and "on: search as usual, and the queries and answers show in chat. "
+    .. "/forgeledger ahtrace again to stop." or "off."))
+end
 
 -- Forever opens and closes the mailbox, bank and vendors with PLAYER_INTERACTION_MANAGER_FRAME_SHOW / HIDE
 -- (as retail does; TSM listens to those on Forever); MAIL_CLOSED and the like may never come. Each event

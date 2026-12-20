@@ -2491,8 +2491,12 @@ ev:SetScript("OnEvent", function(_, event, arg, arg2)
     return
   end
   if not (A and A:IsShown()) then return end
-  if page == "buy" and buy.sel and (event == "COMMODITY_SEARCH_RESULTS_UPDATED" and buy.sel.commodity and arg == buy.sel.id
-      or event == "ITEM_SEARCH_RESULTS_UPDATED" and not buy.sel.commodity and type(arg) == "table" and arg.itemID == buy.sel.id) then
+  -- the chosen result's listings: whichever kind the game answers with (1.47.0). Whether an item is a commodity is
+  -- guessed from its stack size when the game hasn't cached its key yet; a wrong guess used to ignore the answer
+  -- and leave "Searching..." up for good on those items.
+  if page == "buy" and buy.sel and (event == "COMMODITY_SEARCH_RESULTS_UPDATED" and arg == buy.sel.id
+      or event == "ITEM_SEARCH_RESULTS_UPDATED" and type(arg) == "table" and arg.itemID == buy.sel.id) then
+    buy.sel.commodity = event == "COMMODITY_SEARCH_RESULTS_UPDATED"
     buy.listings, buy.lSearched = readBuyListings(buy.sel), true
   elseif event == "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED" or event == "AUCTION_HOUSE_BROWSE_RESULTS_ADDED" then
     if buy.run then runCollect()
