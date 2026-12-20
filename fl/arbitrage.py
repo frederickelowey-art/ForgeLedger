@@ -46,13 +46,13 @@ def median_low(daily: list, now: float, days: int = 7):
 
 
 def opportunity(iid, buy_p: dict, sell_p: dict, sell_house: str, vendor_sell, sell_per_day, sale_rate,
-                days: float = 1.0, budget: int | None = None) -> dict | None:
+                days: float = 1.0, budget: int | None = None, hours: int = 24) -> dict | None:
     """One item, one direction. None when nothing can be bought below the net selling price."""
     sell = engine.sell_price(sell_p)
     if not sell:
         return None
     cut = engine.AH_CUT.get(sell_house, 0.05)
-    dep = engine.deposit(vendor_sell or 0, 1, sell_house, 24) if vendor_sell is not None else None
+    dep = engine.deposit(vendor_sell or 0, 1, sell_house, hours) if vendor_sell is not None else None
     loss = engine.deposit_loss(dep, sale_rate) if dep is not None else 0
     net = sell * (1 - cut) - loss
     if sell_per_day:
@@ -86,7 +86,7 @@ def opportunity(iid, buy_p: dict, sell_p: dict, sell_house: str, vendor_sell, se
 
 
 def find(horde: dict, neutral: dict, vendor_sell, per_day, sale_rate, daily, now: float,
-         days: float = 1.0, budget: int | None = None) -> list[dict]:
+         days: float = 1.0, budget: int | None = None, hours: int = 24) -> list[dict]:
     """Every opportunity, both ways.
     horde / neutral: {item id str: aggregated price dict}; vendor_sell(id) -> copper or None;
     per_day(house, id) -> units sold a day or None; sale_rate(house, id) -> share of listings that sell or None;
@@ -101,7 +101,7 @@ def find(horde: dict, neutral: dict, vendor_sell, per_day, sale_rate, daily, now
                 continue
             iid = int(k)
             o = opportunity(iid, bp, sp, sell_house, vendor_sell(iid), per_day(sell_house, iid),
-                            sale_rate(sell_house, iid), days, budget)
+                            sale_rate(sell_house, iid), days, budget, hours)
             if not o:
                 continue
             med = median_low(daily(sell_house, iid) or [], now)

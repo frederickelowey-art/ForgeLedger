@@ -2363,7 +2363,9 @@ class App(tk.Tk):
                 "No neutral house prices yet. The app records the neutral (Blackwater) house with every price "
                 "update (Refresh, or the collector every 20 minutes); come back after the next one."))
             return
-        opps = arbitrage.find(horde, n["items"], vendor_sell, per_day, sale_rate, daily, time.time())
+        # the listing length from Settings, as on the Crafts tab (deposits)
+        opps = arbitrage.find(horde, n["items"], vendor_sell, per_day, sale_rate, daily, time.time(),
+                              hours=int(self.settings.get("listing_hours", 24)))
         self.arb = {f"{o['buy'][0]}{o['id']}": o for o in opps}
         shown = []
         for o in opps:
@@ -2463,7 +2465,8 @@ class App(tk.Tk):
                  (f"Post on {sell} at", engine.gold(o["sell"]), "its cheapest now", TEXT),
                  (f"After the {cut * 100:.0f}% cut", engine.gold(o["sell"] * (1 - cut)), "", MUTED)]
         if o["deposit"] is not None:
-            lines.append(("Deposit (24 h, each)", engine.gold(o["deposit"]), "back when it sells", MUTED))
+            lines.append((f"Deposit ({self.settings.get('listing_hours', 24)} h, each)", engine.gold(o["deposit"]),
+                          "back when it sells", MUTED))
             lines.append(("Expected lost deposits", engine.gold(o["sell"] * (1 - cut) - o["net"]), "per sale", MUTED))
         else:
             lines.append(("Deposit", "unknown", "no vendor price for it", BAD))
