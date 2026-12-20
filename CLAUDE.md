@@ -213,7 +213,11 @@ that context.
   Import / Export "List name^item^item" a line (and the old "**List" format); Search all runs the list's
   browse queries one by one and merges the results. "From crafting" turns the Forever Crafting window's current
   shopping list (UI.lua ns.craftShopping, still to buy, not vendor / craft) into a list; "To crafting" sends a
-  list there (ns.SetCraftingList -> ForgeLedgerAccount `craftList`, shown with have / need until Clear). Ledger.lua also
+  list there (ns.SetCraftingList -> ForgeLedgerAccount `craftList`, shown with have / need until Clear). 1.41.0
+  (owner's ask, "our own price records like Auctionator"): ForgeLedgerAccount `daily` = {id = "day:unit:units,..."},
+  the lowest price per UTC day for 21 days, from every whole-house read (keepDaily) and the auction window's Buy /
+  Sell searches (ns.RecordPrice); another in-game exception like `cheapest` (ledger.normalize ignores it). Price
+  history shows per day the lowest of the in-game record, the app's scans and Umbral's. Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies

@@ -397,6 +397,12 @@ end
 
 local function sellResults(list)
   sell.results, sell.searched = list, true
+  local e = sell.searchFor
+  if e and list[1] and list[1].unit and ns.RecordPrice then
+    local n = 0
+    for _, x in ipairs(list) do if x.unit == list[1].unit then n = n + (x.qty or 1) end end
+    ns.RecordPrice(e.id, list[1].unit, n)
+  end
   if not sell.userPrice then setPrice((suggest())) end
   ns.RefreshAuction()
 end
@@ -463,21 +469,38 @@ local function pastLines(e)
     local live, n, t = ns.LiveMin(e.id)
     if live then out[#out + 1] = { "Last in-game scan, " .. ago(t), money(live) .. (n and ("  x" .. n) or ""), C.text } end
   end
+  -- per day the lowest of: the in-game record (ns.Daily, every read and search), the app's scans, Umbral's
+  local days = {}
+  local function put(day, unit, qty, src)
+    day, unit = tonumber(day), tonumber(unit)
+    local cur = days[day]
+    if not cur or unit < cur.unit or (unit == cur.unit and src == "in game") then
+      days[day] = { unit = unit, qty = tonumber(qty) or 0, src = src }
+    end
+  end
+  for day, unit, qty in ((ns.Daily and ns.Daily(e.id)) or ""):gmatch("(%d+):(%d+):(%d+)") do put(day, unit, qty, "in game") end
   local s = ForgeLedgerHistory and ForgeLedgerHistory[e.id]
-  local lo, hi, sum, n = nil, nil, 0, 0
   for day, unit, qty, src in (s or ""):gmatch("(%d+):(%d+):(%d+):(%a)") do
-    unit = tonumber(unit)
-    lo = (not lo or unit < lo) and unit or lo
-    hi = (not hi or unit > hi) and unit or hi
-    sum, n = sum + unit, n + 1
-    out[#out + 1] = { date("%a %d %b", tonumber(day) + 43200), money(unit) .. "  x" .. qty ..
-      (src == "o" and "  |cff5c5c63scans|r" or "  |cff5c5c63Umbral|r"), C.muted }
+    put(day, unit, qty, src == "o" and "app scans" or "Umbral")
+  end
+  local order = {}
+  for day in pairs(days) do order[#order + 1] = day end
+  table.sort(order, function(a, b) return a > b end)
+  local lo, hi, sum, n = nil, nil, 0, 0
+  for _, day in ipairs(order) do
+    if n >= 21 then break end
+    local x = days[day]
+    lo = (not lo or x.unit < lo) and x.unit or lo
+    hi = (not hi or x.unit > hi) and x.unit or hi
+    sum, n = sum + x.unit, n + 1
+    out[#out + 1] = { date("%a %d %b", day + 43200), money(x.unit) .. (x.qty > 0 and ("  x" .. x.qty) or "") ..
+      "  |cff5c5c63" .. x.src .. "|r", C.muted }
   end
   if n > 0 then
     sell.pastNote = string.format("lowest each day: %d days, low %s, average %s, high %s", n, money(lo), money(sum / n), money(hi))
   else
     sell.pastNote = "no history yet for this item"
-    if #out == 0 then out[1] = { "No price history yet (the app sends 21 days for items you hold, sold or craft).", "", C.muted } end
+    if #out == 0 then out[1] = { "No price history yet: it builds up with every scan and search.", "", C.muted } end
   end
   return out
 end
@@ -1350,6 +1373,9 @@ local function readBrowse()
       local x = { key = r.itemKey, id = r.itemKey.itemID, price = r.minPrice, qty = r.totalQuantity,
                   mine = r.containsOwnerItem, name = name, quality = quality, commodity = commodity }
       if passes(x) then out[#out + 1] = x end
+    end
+    if ns.RecordPrice and r.minPrice and (not r.itemKey.itemLevel or r.itemKey.itemLevel == 0 or commodity) then
+      ns.RecordPrice(r.itemKey.itemID, r.minPrice)
     end
   end
   buy.results, buy.searching = out, false

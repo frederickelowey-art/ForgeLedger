@@ -105,6 +105,64 @@ local function keepCheapest(t, items)
   end
 end
 
+-- the lowest price of every item per day, kept in game like Auctionator's price database (owner's ask,
+-- 1.41.0; another exception to "scans only in the app folder", like `cheapest`): ForgeLedgerAccount.daily =
+-- { [id] = "day:unit:units,..." } newest first, day = unix day start (UTC, as the app's), 21 days. Filled by
+-- every whole-house read and by the auction window's searches (ns.RecordPrice).
+local DAYS_KEPT = 21
+local function dailyTable()
+  local a = ns.acct and ns.acct() or nil
+  if not a then return nil end
+  a.daily = a.daily or {}
+  return a.daily
+end
+
+local function recordDay(d, id, unit, units, today)
+  local s = d[id]
+  if not s then d[id] = today .. ":" .. unit .. ":" .. (units or 0); return end
+  local first, rest = s:match("^([^,]*),?(.*)$")
+  local fd, fu = first:match("^(%d+):(%d+)")
+  if tonumber(fd) == today then
+    if unit < tonumber(fu) then d[id] = today .. ":" .. unit .. ":" .. (units or 0) .. (rest ~= "" and ("," .. rest) or "") end
+    return
+  end
+  -- a new day: put it first, drop days past the window
+  local keep, n, oldest = { today .. ":" .. unit .. ":" .. (units or 0) }, 1, today - (DAYS_KEPT - 1) * 86400
+  for e in s:gmatch("[^,]+") do
+    local ed = tonumber(e:match("^(%d+)"))
+    if ed and ed >= oldest and n < DAYS_KEPT then keep[#keep + 1] = e; n = n + 1 end
+  end
+  d[id] = table.concat(keep, ",")
+end
+
+function ns.RecordPrice(id, unit, units)
+  if not (id and unit and unit > 0) then return end
+  local d = dailyTable()
+  if not d then return end
+  recordDay(d, id, math.floor(unit), units, math.floor(time() / 86400) * 86400)
+end
+
+local function keepDaily(t, items)
+  local d = dailyTable()
+  if not d then return end
+  local today = math.floor(t / 86400) * 86400
+  for id, ladder in pairs(items) do
+    local unit, units = ladder:match("^(%d+):(%d+)")
+    if unit then recordDay(d, id, tonumber(unit), tonumber(units), today) end
+  end
+  -- items not seen for the whole window go
+  local oldest = today - (DAYS_KEPT - 1) * 86400
+  for id, s in pairs(d) do
+    local fd = tonumber(s:match("^(%d+)"))
+    if not fd or fd < oldest then d[id] = nil end
+  end
+end
+
+function ns.Daily(id)
+  local d = ForgeLedgerAccount and ForgeLedgerAccount.daily
+  return d and d[id]
+end
+
 local function finish()
   local r = reading
   reading = nil
@@ -127,6 +185,7 @@ local function finish()
   while #d.scans > KEEP do table.remove(d.scans, 1) end
   lastRead = r.t
   keepCheapest(r.t, items)
+  keepDaily(r.t, items)
   say(string.format("read %s auctions (%s items).%s", num(r.read), num(kinds), waiting()))
   idleStatus()
   if ns.OnScan then pcall(ns.OnScan) end
