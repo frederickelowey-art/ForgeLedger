@@ -303,7 +303,14 @@ that context.
   (item keys of one item merged); saved as a scan with kind "browse", items "min:units:1" (neutral kept apart as
   usual, keepDaily only). The app (addon.browse_listings) puts it over the last full reading's ladder: levels above
   the new cheapest kept while units last, the rest at the cheapest; items it didn't see aren't listed. Auction.lua's
-  Buy page ignores browse pages and refuses searches while it runs; whole-house reads wait. Ledger.lua also
+  Buy page ignores browse pages and refuses searches while it runs; whole-house reads wait. 1.49.0 (owner's ask:
+  open flips, but not every AH purchase): a purchase is bought to flip when the item is posted again afterwards
+  (ForgeLedgerAccount.posted[id] = latest post, from hooksecurefunc on C_AuctionHouse.PostItem / PostCommodity in
+  any window, or seen listed in the owned auctions; the app also reads Auction.lua's `posts` log) or bought within
+  15 min of clicking it on the in-game Arbitrage page (ns.FlipIntent -> ForgeLedgerAccount.flipTags "id:t:route").
+  flips.open_flips = FIFO leftovers so tagged, under 30 days; the Flips page's "Open (not sold yet)" chip values
+  them at the cheapest listing where they'd sell (Arbitrage route's house, else yours) after the cut; "Not a flip"
+  untags one (settings flips_untagged, "id:t"). Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies

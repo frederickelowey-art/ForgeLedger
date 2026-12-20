@@ -1139,6 +1139,24 @@ class GrindTests(unittest.TestCase):
         self.assertEqual(len(grind.spots([self.session(), self.session(t0=9000, t1=12600)])), 1)
 
 
+class OpenFlipsTests(unittest.TestCase):
+    def test_posted_or_arbitrage_tagged(self):
+        from fl import flips
+        now = 1_000_000
+        data = {"buys": [f"1:10:100:{now - 5000}:Auction@Horde:A",      # posted again later: a flip
+                         f"2:4:50:{now - 5000}:Auction@Horde:A",        # never posted: used, not a flip
+                         f"3:2:70:{now - 4000}:Auction@Neutral:A",      # bought from the Arbitrage page
+                         f"4:1:10:{now - 99 * 86400}:Auction@Horde:A"],  # too old
+                "sales": [f"1:3:150:{now - 1000}:Auction@Horde:A"],
+                "posted": {"1": now - 3000, "4": now - 100},
+                "flip_tags": [f"3:{now - 4000}:nh"]}
+        got = {f["id"]: f for f in flips.open_flips(data, "Horde", now=now)}
+        self.assertEqual(sorted(got), [1, 3])
+        self.assertEqual(got[1]["qty"], 7)            # 3 of 10 sold already
+        self.assertEqual((got[3]["why"], got[3]["route"]), ("arbitrage", "nh"))
+        self.assertEqual(sorted(f["id"] for f in flips.open_flips(data, "Horde", untagged=[got[1]["key"]], now=now)), [3])
+
+
 class BrowseScanTests(unittest.TestCase):
     def test_browse_over_last_ladder(self):
         from fl import addon

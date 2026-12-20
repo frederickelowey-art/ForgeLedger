@@ -41,9 +41,22 @@ def normalize(account: dict) -> dict:
                       if k in ("bags", "bagsT", "bank", "bankT") and isinstance(v, (int, float))},
         }
     names = {str(i): n for i, n in (account.get("names") or {}).items() if isinstance(n, str)}
+    # when each item was last posted by you (1.49.0, flips): the hook on every post, plus the auction window's own
+    # post log ("time:qty:unit:dur")
+    posted = {}
+    for i, t in (account.get("posted") or {}).items():
+        if isinstance(t, (int, float)):
+            posted[str(i)] = int(t)
+    for i, lst in (account.get("posts") or {}).items():
+        for r in rows_of(lst):
+            try:
+                t = int(r.split(":")[0])
+            except ValueError:
+                continue
+            posted[str(i)] = max(posted.get(str(i), 0), t)
     return {"buys": rows("buys"), "sales": rows("sales"), "income": rows("income"),
             "expense": rows("expense"), "gold": gold, "chars": chars, "names": names,
-            "saved": time.time()}
+            "posted": posted, "flip_tags": rows("flipTags"), "saved": time.time()}
 
 
 def rows_of(v) -> list[str]:

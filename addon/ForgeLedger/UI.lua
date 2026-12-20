@@ -1199,6 +1199,7 @@ end
 
 local function arbSearch(x)
   if not x then return end
+  if ns.FlipIntent then ns.FlipIntent(x.id, x.route) end   -- a purchase of it soon after is a flip (1.49.0)
   if ns.AuctionBuySearch and ns.AuctionBuySearch(x.name) then return end
   local ah = AuctionHouseFrame
   if not (ah and ah:IsShown() and ah.SearchBar) then return end

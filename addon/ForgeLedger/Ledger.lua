@@ -99,9 +99,44 @@ local function houseTag()
   return "Auction@" .. ((ns.AtNeutral and ns.AtNeutral()) and "Neutral" or (UnitFactionGroup("player") or "Horde"))
 end
 
+-- ------------------------------------------------------------------ flips (owner's ask, 1.49.0)
+-- Which purchases were bought to flip: (1) any you post again afterwards (ForgeLedgerAccount.posted = { [id] =
+-- latest time it was posted or seen listed by you }), (2) a purchase made just after clicking the item on the
+-- Arbitrage page (ForgeLedgerAccount.flipTags = { "id:time:route", ... }). The app's Flips page reads both.
+local intent                    -- { id, route, t }: the Arbitrage row clicked last
+function ns.FlipIntent(id, routeTag)
+  intent = id and { id = id, route = routeTag or "", t = time() } or nil
+end
+
+local function markPosted(id, when)
+  if not id then return end
+  local a = acct()
+  a.posted = a.posted or {}
+  if (a.posted[id] or 0) < when then a.posted[id] = when end
+end
+ns.MarkPosted = markPosted
+
 function ns.RecordBuy(id, qty, unit, source)
   if source == "Auction" then source = houseTag() end
-  if unit then add(acct().buys, id, qty, unit, time(), source) end
+  if not unit then return end
+  local now = time()
+  add(acct().buys, id, qty, unit, now, source)
+  if intent and intent.id == id and now - intent.t <= 900 and tostring(source):find("^Auction") then
+    local a = acct()
+    a.flipTags = a.flipTags or {}
+    a.flipTags[#a.flipTags + 1] = string.format("%d:%d:%s", id, now, intent.route)
+    while #a.flipTags > 1000 do table.remove(a.flipTags, 1) end
+  end
+end
+
+-- every post, from any window (Blizzard's, Auctionator's, ours)
+if hooksecurefunc and C_AuctionHouse then
+  local function posted(loc)
+    local ok, id = pcall(function() return C_Item.GetItemID(loc) end)
+    if ok and id then markPosted(id, time()) end
+  end
+  if C_AuctionHouse.PostItem then pcall(hooksecurefunc, C_AuctionHouse, "PostItem", posted) end
+  if C_AuctionHouse.PostCommodity then pcall(hooksecurefunc, C_AuctionHouse, "PostCommodity", posted) end
 end
 
 function ns.RecordSale(id, qty, unit, source, when)
@@ -305,6 +340,8 @@ local function scanAuctions()
     if info and info.itemKey and (info.status or 0) == 0 then
       local id = info.itemKey.itemID
       ah[id] = (ah[id] or 0) + (info.quantity or 1)
+      local a = acct()
+      if not (a.posted and a.posted[id]) then markPosted(id, time()) end   -- listed before posts were recorded
     end
   end
   me().ah = ah

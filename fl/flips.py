@@ -34,6 +34,10 @@ def cut_of(house: str) -> float:
 
 def flips(data: dict, own: str = "Horde", window: int = WINDOW_DAYS) -> list[dict]:
     """Every flip, newest sale first. One row per auction sale record that could be paired (partly or wholly)."""
+    return _pair(data, own, window)[0]
+
+
+def _pair(data: dict, own: str, window: int):
     buys: dict[int, list[dict]] = {}
     for b in sorted(ledger.trades(data.get("buys", [])), key=lambda r: r["t"]):
         h = house_of(b["src"], own)
@@ -70,6 +74,42 @@ def flips(data: dict, own: str = "Horde", window: int = WINDOW_DAYS) -> list[dic
             "sell_house": h[0], "known": h[1] and all(l["known"] for l in lots),
             "buy": cost / n, "sell": s["unit"], "cost": cost, "gross": gross, "cut": gross * cut, "net": net,
             "gain": net - cost, "roi": (net - cost) / cost if cost else None, "held": held, "lots": lots})
+    out.sort(key=lambda f: -f["t"])
+    return out, buys
+
+
+def tag_key(iid: int, t: int) -> str:
+    return f"{iid}:{t}"
+
+
+def open_flips(data: dict, own: str = "Horde", window: int = WINDOW_DAYS, untagged=(), now: float | None = None
+               ) -> list[dict]:
+    """Purchases bought to flip and not sold yet (1.49.0, owner's ask), newest first. A purchase counts when you
+    posted that item afterwards (ledger "posted": the latest post per item) or it was bought just after clicking it
+    on the in-game Arbitrage page ("flip_tags"). What earlier sales already paired (FIFO) is taken off; purchases
+    older than `window` days are left out (a sale can't pair with them any more), as are ones untagged by hand."""
+    now = now or __import__("time").time()
+    posted = {int(k): int(v) for k, v in (data.get("posted") or {}).items()}
+    tags = {}
+    for r in data.get("flip_tags") or []:
+        p = r.split(":")
+        try:
+            tags[(int(p[0]), int(p[1]))] = p[2] if len(p) > 2 else ""
+        except (ValueError, IndexError):
+            continue
+    untagged = set(untagged)
+    out = []
+    for iid, lots in _pair(data, own, window)[1].items():
+        for lot in lots:
+            if lot["left"] <= 0 or now - lot["t"] > window * 86400 or tag_key(iid, lot["t"]) in untagged:
+                continue
+            arb = (iid, lot["t"]) in tags
+            if not arb and posted.get(iid, 0) <= lot["t"]:
+                continue
+            out.append({"id": iid, "qty": lot["left"], "bought": lot["qty"], "unit": lot["unit"], "t": lot["t"],
+                        "who": lot["who"], "house": lot["house"], "known": lot["known"],
+                        "cost": lot["left"] * lot["unit"], "why": "arbitrage" if arb else "posted",
+                        "route": tags.get((iid, lot["t"]), ""), "key": tag_key(iid, lot["t"])})
     out.sort(key=lambda f: -f["t"])
     return out
 

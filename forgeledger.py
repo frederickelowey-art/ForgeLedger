@@ -123,7 +123,7 @@ class App(tk.Tk):
                      "gathering": ("need", False), "ledger": ("revenue", True),
                      "market": ("sold", True), "grind": ("gph_now", True),
                      "grind_items": ("now", True), "arb": ("profit", True),
-                     "flips": ("t", True)}
+                     "flips": ("t", True), "flips_open": ("t", True)}
         self.selected = None
         self.remote_version = None
         self.current_was, self.level = None, None
@@ -2543,6 +2543,23 @@ class App(tk.Tk):
         head.bind("<Configure>", lambda e: self.fp_note.configure(wraplength=max(300, e.width - 10)))
         chips = ui.Flow(page)
         chips.pack(fill="x", padx=12, pady=(8, 0))
+        # sold flips, or open ones: bought to flip and not sold yet (owner's ask, 1.49.0)
+        self.fp_view = self.settings.get("flips_view") or "sold"
+        self.fp_view_vars = {}
+
+        def pick_view(key):
+            def go():
+                self.fp_view = key
+                self.settings["flips_view"] = key
+                for k, v in self.fp_view_vars.items():
+                    v.set(k == key)
+                store.save_settings(self.settings)
+                self.fill_flips()
+            return go
+        for key, text in (("sold", "Sold"), ("open", "Open (not sold yet)")):
+            v = tk.BooleanVar(value=key == self.fp_view)
+            self.fp_view_vars[key] = v
+            chips.add(ui.Chip(chips, text, TITLE, v, self.f, pick_view(key)))
         self.fp_period = {}
         saved = self.settings.get("flips_days", 30)
 
@@ -2589,8 +2606,104 @@ class App(tk.Tk):
                 ("held", "Held", 64, "e", False), ("t", "Sold", 96, "e", False)]
         self.fpt = ui.Table(page, cols, self.f, on_select=self._flip_detail,
                             on_sort=lambda k: self._sort_by("flips", k, self.fill_flips))
-        self.fpt.pack(fill="both", expand=True, padx=12, pady=(8, 8))
+        ocols = [("item", "Item", 180, "w", True), ("house", "Bought on", 90, "w", False),
+                 ("qty", "Units left", 70, "e", False), ("unit", "Bought at", 84, "e", False),
+                 ("now", "Sells for now", 92, "e", False), ("gain", "If sold now", 92, "e", False),
+                 ("roi", "Return", 64, "e", False), ("held", "Held", 64, "e", False),
+                 ("why", "Flip because", 110, "w", False), ("t", "Bought", 96, "e", False)]
+        self.fpo = ui.Table(page, ocols, self.f, on_select=self._flip_detail,
+                            on_sort=lambda k: self._sort_by("flips_open", k, self.fill_flips))
+        (self.fpo if self.fp_view == "open" else self.fpt).pack(fill="both", expand=True, padx=12, pady=(8, 8))
         return page
+
+    def _open_value(self, f):
+        """An open flip's price now where it would sell: the Arbitrage route's selling house, else your own.
+        -> (house, unit price or None, cut)"""
+        own = self.settings.get("faction", "Horde")
+        sell_house = "Neutral" if f["route"] == "hn" else (own if f["route"] == "nh" else
+                                                           (f["house"] if f["house"] == "Neutral" else own))
+        if sell_house == "Neutral":
+            self._arb_inputs()
+            items = (self.neutral or {}).get("items") or {}
+        else:
+            items = self.prices.get("items") or {}
+        p = items.get(str(f["id"]))
+        return sell_house, (engine.sell_price(p) if p else None), flips_mod.cut_of(sell_house)
+
+    def _untag_flip(self, key, on=True):
+        lst = set(self.settings.get("flips_untagged") or [])
+        (lst.add if on else lst.discard)(key)
+        self.settings["flips_untagged"] = sorted(lst)
+        store.save_settings(self.settings)
+        self.fill_flips()
+
+    def _fill_open_flips(self, data):
+        own = self.settings.get("faction", "Horde")
+        rows = flips_mod.open_flips(data, own, untagged=self.settings.get("flips_untagged") or [])
+        days = next((d for d, v in self.fp_period.items() if v.get()), 30)
+        if days:
+            since = time.time() - days * 86400
+            rows = [f for f in rows if f["t"] >= since]
+        if self.fp_route == "same":
+            rows = [f for f in rows if f["why"] != "arbitrage"]
+        elif self.fp_route == "cross":
+            rows = [f for f in rows if f["why"] == "arbitrage"]
+        now = time.time()
+        for f in rows:
+            f["sell_house"], f["now"], cut = self._open_value(f)
+            f["held"] = now - f["t"]
+            f["net_now"] = f["qty"] * f["now"] * (1 - cut) if f["now"] else None
+            f["gain"] = f["net_now"] - f["cost"] if f["net_now"] is not None else None
+            f["roi"] = f["gain"] / f["cost"] if f["gain"] is not None and f["cost"] else None
+        self.flip_rows = {f["key"]: {**f, "open": True} for f in rows}
+        cost = sum(f["cost"] for f in rows)
+        worth = sum(f["net_now"] for f in rows if f["net_now"] is not None)
+        gain = sum(f["gain"] for f in rows if f["gain"] is not None)
+        priced = [f for f in rows if f["gain"] is not None]
+        self.fp_tiles[0].set(engine.gold_short(gain), GOOD if gain >= 0 else BAD,
+                             f"If sold now, after the cut ({engine.gold_short(worth)} taken in)")
+        self.fp_tiles[1].set(f"{len(rows):,}", TEXT, f"Open flips ({sum(f['qty'] for f in rows):,} units)")
+        self.fp_tiles[2].set(engine.gold_short(cost), TEXT, "Spent, on what's still held")
+        roi = gain / sum(f["cost"] for f in priced) if priced and sum(f["cost"] for f in priced) else None
+        self.fp_tiles[3].set(f"{roi * 100:+.0f}%" if roi is not None else "—", GOOD if (roi or 0) >= 0 else BAD,
+                             "Return if sold now")
+        self.fp_tiles[4].set(f"{sum(1 for f in priced if f['gain'] > 0):,} of {len(rows):,}", TEXT,
+                             "Ahead (worth more than paid)")
+        self.fp_routes.configure(text="")
+        key, desc = self.sort["flips_open"]
+        keyf = {"item": lambda kv: self._ledger_name(kv[1]["id"]).lower()}.get(
+            key, lambda kv: kv[1].get(key) if isinstance(kv[1].get(key), (int, float)) else
+            (kv[1].get(key) or float("-inf")) if key not in ("house", "why") else str(kv[1].get(key)))
+        items = sorted(self.flip_rows.items(), key=keyf, reverse=desc)
+        out = []
+        for i, (k, f) in enumerate(items):
+            g = f["gain"]
+            out.append({"iid": k, "stripe": i % 2 == 1, "cells": [
+                (self._ledger_name(f["id"]), self.quality_color(f["id"])),
+                (f["house"] + ("" if f["known"] else " ?"), TEXT if f["known"] else DIM),
+                (f"{f['qty']:,}" + (f" of {f['bought']:,}" if f["bought"] != f["qty"] else ""), TEXT),
+                (engine.gold_short(f["unit"]), TEXT),
+                (engine.gold_short(f["now"]) if f["now"] else "not listed", TEXT if f["now"] else DIM),
+                (("+" if g >= 0 else "−") + engine.gold_short(abs(g)) if g is not None else "—",
+                 GOOD if (g or 0) >= 0 else BAD),
+                (f"{f['roi'] * 100:+.0f}%" if f["roi"] is not None else "—", GOOD if (g or 0) >= 0 else BAD),
+                (self._held(f["held"]), MUTED),
+                ("Arbitrage " + {"hn": "H→N", "nh": "N→H"}.get(f["route"], "") if f["why"] == "arbitrage"
+                 else "posted again", GOOD if f["why"] == "arbitrage" else MUTED),
+                (time.strftime("%d %b %H:%M", time.localtime(f["t"])), MUTED)]})
+        self.fpo.set_sort(key, desc)
+        self.fpo.set_rows(out)
+        n_un = len(self.settings.get("flips_untagged") or [])
+        self.fp_note.configure(text=(
+            "Auction purchases bought to flip and not sold yet: ones you posted again afterwards (from any auction "
+            "window), and ones bought just after clicking the item on the in-game Arbitrage page. Sales already "
+            f"paired with them (oldest first) are taken off; purchases over {flips_mod.WINDOW_DAYS} days old are "
+            "left out. \"If sold now\" = units left x the cheapest listing where it would sell (the Arbitrage "
+            "route's house, else yours), after that house's cut, less what they cost. Not a flip? Click it and "
+            "press \"Not a flip\"." + (f" {n_un} untagged by hand." if n_un else "")
+            + f" Read {ago(data.get('saved'))}."))
+        if getattr(self, "current", None) == "flips":
+            self._flip_detail(self.fpo.sel)
 
     @staticmethod
     def _held(sec):
@@ -2604,12 +2717,20 @@ class App(tk.Tk):
         self.ledger = data or getattr(self, "ledger", None)
         if not data:
             self.fpt.set_rows([])
+            self.fpo.set_rows([])
             self.flip_rows = {}
             for t in self.fp_tiles:
                 t.set("—", MUTED)
             self.fp_routes.configure(text="")
             self.fp_note.configure(text="Nothing from the addon yet: it records your auction purchases and sales "
                                         "in game, and the app reads them after a /reload or logout.")
+            return
+        shown, hidden = (self.fpo, self.fpt) if self.fp_view == "open" else (self.fpt, self.fpo)
+        if not shown.winfo_ismapped():
+            hidden.pack_forget()
+            shown.pack(fill="both", expand=True, padx=12, pady=(8, 8))
+        if self.fp_view == "open":
+            self._fill_open_flips(data)
             return
         own = self.settings.get("faction", "Horde")
         rows = flips_mod.flips(data, own)
@@ -2674,6 +2795,9 @@ class App(tk.Tk):
             tk.Label(self.detail, text="Click a flip to see what\nwas bought and sold",
                      bg=PANEL, fg=MUTED, font=self.f.body, justify="center").pack(expand=True)
             return
+        if f.get("open"):
+            self._open_flip_detail(f)
+            return
         d = self._scrolling(self.detail)
         top = tk.Frame(d, bg=PANEL)
         top.pack(fill="x", padx=14, pady=(14, 4))
@@ -2711,6 +2835,54 @@ class App(tk.Tk):
             line(f"{l['qty']:,} on {l['house']}{'' if l['known'] else ' (?)'}", engine.gold(l["unit"]) + " ea",
                  time.strftime("%d %b %H:%M", time.localtime(l["t"])))
         line("Cost", engine.gold(f["cost"]), "", MUTED)
+
+    def _open_flip_detail(self, f):
+        d = self._scrolling(self.detail)
+        top = tk.Frame(d, bg=PANEL)
+        top.pack(fill="x", padx=14, pady=(14, 4))
+        tk.Label(top, text=self._ledger_name(f["id"]), bg=PANEL, fg=self.quality_color(f["id"]), font=self.f.title,
+                 anchor="w", wraplength=DETAIL_WRAP, justify="left").pack(fill="x")
+        tk.Label(top, text=f"Open flip · bought on {f['house']} · item {f['id']}", bg=PANEL, fg=MUTED,
+                 font=self.f.body, anchor="w").pack(fill="x")
+        grid = tk.Frame(d, bg=PANEL)
+        grid.pack(fill="x", padx=14, pady=8)
+        g = f["gain"]
+        tiles = [("If sold now", engine.gold(g) if g is not None else "—", GOOD if (g or 0) >= 0 else BAD),
+                 ("Return", f"{f['roi'] * 100:+.0f}%" if f["roi"] is not None else "—", TEXT),
+                 ("Units left", f"{f['qty']:,} of {f['bought']:,}", TEXT), ("Held", self._held(f["held"]), TEXT)]
+        for i, (label, value, color) in enumerate(tiles):
+            t = ui.Tile(grid, label, self.f)
+            t.set(value, color)
+            t.grid(row=i // 2, column=i % 2, sticky="ew", padx=(0 if i % 2 == 0 else 6, 0), pady=3)
+            grid.columnconfigure(i % 2, weight=1)
+
+        def line(a, v, c="", color=TEXT):
+            row = tk.Frame(d, bg=PANEL_2)
+            row.pack(fill="x", padx=14, pady=1)
+            tk.Label(row, text=a, bg=PANEL_2, fg=color, font=self.f.body, anchor="w").pack(side="left", padx=6)
+            tk.Label(row, text=c, bg=PANEL_2, fg=DIM, font=self.f.small).pack(side="right", padx=6)
+            tk.Label(row, text=v, bg=PANEL_2, fg=TEXT, font=self.f.body).pack(side="right", padx=4)
+        ui.Section(d, "Bought", self.f).pack(fill="x", padx=14, pady=(8, 4))
+        line(f"{f['bought']:,} at", engine.gold(f["unit"]) + " ea", time.strftime("%d %b %H:%M", time.localtime(f["t"])))
+        line("Still held", engine.gold(f["cost"]), f"{f['qty']:,} units", MUTED)
+        line("By", f["who"] or "?")
+        ui.Section(d, f"Selling on {f['sell_house']}", self.f).pack(fill="x", padx=14, pady=(10, 4))
+        if f["now"]:
+            line("Cheapest now", engine.gold(f["now"]) + " ea")
+            line(f"{flips_mod.cut_of(f['sell_house']) * 100:.0f}% cut, all {f['qty']:,}", engine.gold(f["net_now"]),
+                 "taken in", GOOD)
+        else:
+            line("Not listed there now", "—", "", DIM)
+        why = ("bought just after clicking it on the Arbitrage page"
+               + {"hn": " (Horde → Neutral)", "nh": " (Neutral → Horde)"}.get(f["route"], "")
+               if f["why"] == "arbitrage" else "you posted this item again after buying it")
+        tk.Label(d, text=f"A flip because {why}.", bg=PANEL, fg=MUTED, font=self.f.small, anchor="w",
+                 wraplength=DETAIL_WRAP, justify="left").pack(fill="x", padx=14, pady=(10, 4))
+        ui.Button(d, "Not a flip", lambda: self._untag_flip(f["key"]), self.f).pack(anchor="w", padx=14, pady=4)
+        if self.settings.get("flips_untagged"):
+            ui.Button(d, "Restore all untagged", lambda: (self.settings.__setitem__("flips_untagged", []),
+                                                          store.save_settings(self.settings), self.fill_flips()),
+                      self.f).pack(anchor="w", padx=14, pady=4)
 
     # ================================================================== grind spots page
     def _build_grind(self, parent):
