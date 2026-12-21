@@ -337,7 +337,9 @@ that context.
   8 at 6g 50s, +50g on the flip): Forever's GetItemSearchResultInfo gave quantity 8 for one unstackable bag (identical
   listings grouped), so item purchases and the Buy page's listings cap an auction's quantity at the stack size
   (ns.MaxStack = GetItemInfo's 8th value); Ledger.lua's fixBuys rewrites older auction rows of unstackable items to 1
-  at the total (at login and logout). Ledger.lua also
+  at the total (at login and logout). 1.52.2 (owner: Red Winter Clothes Sell still "Searching..."): Auction.lua's
+  search() returned early without its 5 s retry when throttled or without an item key, so nothing ended the wait; now
+  every search has the watchdog (3 tries, then ForgeLedger's price), and ITEM_SEARCH_RESULTS_ADDED counts as an answer. Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies

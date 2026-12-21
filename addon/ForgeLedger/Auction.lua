@@ -250,35 +250,40 @@ end
 local function search(e, tries)
   sell.results, sell.searched, sell.searchFor = {}, false, e
   tries = tries or 0
+  sell.tries = tries
+  sell.sid = (sell.sid or 0) + 1
+  local sid = sell.sid
+  local function giveUp(why)
+    sell.searched, sell.pending = true, false
+    if not sell.userPrice then setPrice((suggest())) end
+    say((why or ("the auction house didn't answer for " .. (e.name or "that item")))
+      .. "; the price is ForgeLedger's. Pick it again to retry.")
+    ns.RefreshAuction()
+  end
+  -- 1.52.2 (owner: Red Winter Clothes still on "Searching..."): every search has this watchdog, also when it couldn't
+  -- be sent (throttled, no item key); before, those returned early and nothing ever ended the wait
+  C_Timer.After(5, function()
+    if not (ahOpen and sell.sid == sid and not sell.searched) then return end
+    if tries >= 2 then giveUp() else search(sell.searchFor or e, tries + 1) end
+  end)
   local loc = findLoc(e)
-  if not loc then return end
+  if not loc then giveUp((e.name or "that item") .. " isn't in your bags any more"); return end
   local ok, key = pcall(C_AuctionHouse.GetItemKeyFromItem, loc)
-  if not ok or not key then return end
+  if not ok or not key then giveUp("the game gave no auction key for " .. (e.name or "that item")); return end
   sell.key = key
-  if not ready() then sell.pending = true; return end
+  if not ready() then sell.pending = true; return end      -- THROTTLED_SYSTEM_READY or the watchdog asks again
   sell.pending = false
   local sorts = { { sortOrder = Enum.AuctionHouseSortOrder.Price, reverseSort = false } }
   -- gear: the sell search first; asked again, the plain item search (1.47.3: some gear, e.g. Red Winter Clothes,
   -- sat on "Searching..." for good)
-  if e.commodity or tries > 0 then
-    C_AuctionHouse.SendSearchQuery(key, sorts, true)
-  else
-    C_AuctionHouse.SendSellSearchQuery(key, sorts, true)
-  end
-  sell.sid = (sell.sid or 0) + 1
-  local sid = sell.sid
-  C_Timer.After(5, function()
-    if not (ahOpen and sell.sid == sid and sell.searchFor == e and not sell.searched) then return end
-    if tries >= 2 then
-      sell.searched = true
-      if not sell.userPrice then setPrice((suggest())) end
-      say("the auction house didn't answer for " .. (e.name or "that item") .. "; the price is ForgeLedger's. "
-        .. "Pick it again to retry.")
-      ns.RefreshAuction()
-      return
+  local sent = pcall(function()
+    if e.commodity or tries > 0 then
+      C_AuctionHouse.SendSearchQuery(key, sorts, true)
+    else
+      C_AuctionHouse.SendSellSearchQuery(key, sorts, true)
     end
-    search(e, tries + 1)
   end)
+  if not sent and tries >= 2 then giveUp() end
 end
 
 local function isFav(id) return acct().favs and acct().favs[id] and true or false end
@@ -2576,7 +2581,7 @@ end
 local ev = CreateFrame("Frame")
 for _, e in ipairs({ "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "PLAYER_INTERACTION_MANAGER_FRAME_SHOW",
                      "PLAYER_INTERACTION_MANAGER_FRAME_HIDE", "BAG_UPDATE_DELAYED", "COMMODITY_SEARCH_RESULTS_UPDATED",
-                     "ITEM_SEARCH_RESULTS_UPDATED", "AUCTION_HOUSE_AUCTION_CREATED", "OWNED_AUCTIONS_UPDATED",
+                     "ITEM_SEARCH_RESULTS_UPDATED", "ITEM_SEARCH_RESULTS_ADDED", "AUCTION_HOUSE_AUCTION_CREATED", "OWNED_AUCTIONS_UPDATED",
                      "AUCTION_CANCELED", "AUCTION_HOUSE_THROTTLED_SYSTEM_READY", "PLAYER_MONEY",
                      "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", "AUCTION_HOUSE_BROWSE_RESULTS_ADDED", "ITEM_KEY_ITEM_INFO_RECEIVED",
                      "COMMODITY_PRICE_UPDATED", "COMMODITY_PRICE_UNAVAILABLE", "COMMODITY_PURCHASE_SUCCEEDED",
@@ -2638,7 +2643,8 @@ ev:SetScript("OnEvent", function(_, event, arg, arg2)
   elseif event == "COMMODITY_PURCHASE_SUCCEEDED" or event == "AUCTION_HOUSE_PURCHASE_COMPLETED" or event == "COMMODITY_PURCHASE_FAILED" then
     if event == "COMMODITY_PURCHASE_FAILED" then say("the purchase failed.") end
     if buy.sel then C_Timer.After(0.5, function() if buy.sel and ahOpen and page == "buy" then pickResult(buy.sel) end end) end
-  elseif event == "COMMODITY_SEARCH_RESULTS_UPDATED" or event == "ITEM_SEARCH_RESULTS_UPDATED" then
+  elseif event == "COMMODITY_SEARCH_RESULTS_UPDATED" or event == "ITEM_SEARCH_RESULTS_UPDATED"
+      or event == "ITEM_SEARCH_RESULTS_ADDED" then
     -- every page waiting for this item gets the answer, whichever kind it is (1.47.3: the Cancel page's undercut
     -- check used to take it alone, and Sell waited only for the kind it guessed)
     local commodity = event == "COMMODITY_SEARCH_RESULTS_UPDATED"
@@ -2649,7 +2655,7 @@ ev:SetScript("OnEvent", function(_, event, arg, arg2)
     if e and e.id == id and not sell.searched then sellResults(read()) end
     return
   elseif event == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" then
-    if sell.pending and sell.searchFor then search(sell.searchFor) end
+    if sell.pending and sell.searchFor then search(sell.searchFor, sell.tries) end
     if buy.pending and buy.sel then buy.pending = false; pickResult(buy.sel, true) end
   elseif event == "AUCTION_HOUSE_AUCTION_CREATED" then
     sell.dirty = true
