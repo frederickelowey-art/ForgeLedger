@@ -56,7 +56,8 @@ def normalize(account: dict) -> dict:
             posted[str(i)] = max(posted.get(str(i), 0), t)
     return {"buys": rows("buys"), "sales": rows("sales"), "income": rows("income"),
             "expense": rows("expense"), "gold": gold, "chars": chars, "names": names,
-            "posted": posted, "flip_tags": rows("flipTags"), "saved": time.time()}
+            "posted": posted, "flip_tags": rows("flipTags"), "deposits": rows("deposits"),
+            "cancels": rows("cancels"), "saved": time.time()}
 
 
 def rows_of(v) -> list[str]:

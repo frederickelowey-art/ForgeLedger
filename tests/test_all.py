@@ -1194,6 +1194,35 @@ class OpenFlipsTests(unittest.TestCase):
         self.assertEqual(sorted(f["id"] for f in flips.open_flips(data, "Horde", untagged=[got[1]["key"]], now=now)), [3])
 
 
+class LostDepositTests(unittest.TestCase):
+    def test_cancel_and_expiry_count_against_flips(self):
+        from fl import flips
+        t0 = 1_000_000
+        data = {"buys": [f"9:10:1000:{t0}:Auction@Neutral:A"],
+                # post 10 (10c each, 8 h), cancel all, repost 10 for 2 h: 4 sell, 6 run out
+                "deposits": [f"9:10:100:{t0 + 100}:Horde:8", f"9:10:100:{t0 + 300}:Horde:2"],
+                "cancels": [f"9:10:{t0 + 200}:Horde"],
+                "sales": [f"9:4:2000:{t0 + 400}:Auction@Horde:A"],
+                "posted": {"9": t0 + 300}}
+        lost = flips.lost_deposits(data, "Horde", now=t0 + 90000)
+        self.assertEqual([(x["units"], x["per"]) for x in lost[9]], [(10, 10.0), (6, 10.0)])
+        f = flips.flips(data, "Horde")[0]
+        self.assertAlmostEqual(f["deposits"], 40)                 # 4 of the 10 that carried the cancel's 100
+        self.assertAlmostEqual(f["gain"], 4 * 2000 * 0.95 - 4000 - 40)
+        o = flips.open_flips(data, "Horde", now=t0 + 90000)[0]
+        self.assertEqual(o["qty"], 6)
+        self.assertAlmostEqual(o["deposits"], 60 + 60)            # the rest of the cancel + the 6 that ran out
+
+    def test_sold_listing_keeps_its_deposit(self):
+        from fl import flips
+        t0 = 1_000_000
+        data = {"buys": [f"9:2:1000:{t0}:Auction@Horde:A"],
+                "deposits": [f"9:2:50:{t0 + 10}:Horde:24"],
+                "sales": [f"9:2:2000:{t0 + 20}:Auction@Horde:A"]}
+        self.assertEqual(flips.lost_deposits(data, "Horde", now=t0 + 999999), {})
+        self.assertEqual(flips.flips(data, "Horde")[0]["deposits"], 0)
+
+
 class BrowseScanTests(unittest.TestCase):
     def test_browse_over_last_ladder(self):
         from fl import addon

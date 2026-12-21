@@ -339,7 +339,15 @@ that context.
   (ns.MaxStack = GetItemInfo's 8th value); Ledger.lua's fixBuys rewrites older auction rows of unstackable items to 1
   at the total (at login and logout). 1.52.2 (owner: Red Winter Clothes Sell still "Searching..."): Auction.lua's
   search() returned early without its 5 s retry when throttled or without an item key, so nothing ended the wait; now
-  every search has the watchdog (3 tries, then ForgeLedger's price), and ITEM_SEARCH_RESULTS_ADDED counts as an answer. Ledger.lua also
+  every search has the watchdog (3 tries, then ForgeLedger's price), and ITEM_SEARCH_RESULTS_ADDED counts as an answer. 1.53.0 (owner's ask: reposting a
+  falling item eats the flip): lost deposits count against flips. Ledger.lua records every post's deposit (the game's
+  CalculateItem/CommodityDeposit in the PostItem / PostCommodity hook) in ForgeLedgerAccount.deposits "id:qty:copper:t:
+  house:hours" and confirmed cancels (CancelAuction hook + AUCTION_CANCELED) in cancels "id:qty:t:house". flips.
+  lost_deposits / ns.LostDeposits replay them: sales on that house use up the oldest live listings (deposit back),
+  cancels use them up with the deposit lost, leftovers are lost when the duration ends. Each loss goes to the oldest
+  purchases still held then; a sale takes its share (flips "deposits", gain net - cost - deposits). Flips page: Deposits
+  lost column in both views; the Sell page's flip tile subtracts them (tooltip lists them and this post's deposit).
+  Posts and cancels before addon 1.40.0 aren't known. Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies

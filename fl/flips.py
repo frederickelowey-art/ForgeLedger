@@ -8,8 +8,10 @@ the records start or too long ago) isn't a flip and is left out.
 The house of each record comes from the addon (1.47.0): buys say where you stood, sales are told apart by the cut on
 the invoice (15% = neutral). Older records say just "Auction" (house unknown) and count as your own house.
 
-gain = sale price x (1 - that house's cut) - what those units cost. A deposit is returned when the item sells, so
-it doesn't count; deposits lost on listings that expired before the sale aren't in the records and aren't counted.
+gain = sale price x (1 - that house's cut) - what those units cost - deposits lost along the way. A deposit comes
+back when the listing sells; it's lost when the listing is cancelled or runs out (1.53.0, owner's ask: reposting a
+falling item eats the flip). The addon records every post's deposit and every cancel (`lost_deposits`); each loss
+goes to the oldest purchases of the item not sold yet at that time, and a sale takes its share along.
 """
 
 from __future__ import annotations
@@ -37,24 +39,103 @@ def flips(data: dict, own: str = "Horde", window: int = WINDOW_DAYS) -> list[dic
     return _pair(data, own, window)[0]
 
 
-def _pair(data: dict, own: str, window: int):
+def lost_deposits(data: dict, own: str = "Horde", now: float | None = None) -> dict[int, list[dict]]:
+    """Per item, deposits lost: [{"t", "units", "per"}], oldest first. Each post ("id:qty:copper:time:house:hours")
+    is a listing; sales on that house use up its oldest live listings (their deposits come back), cancels use them up
+    with the deposit lost, and what's left when a listing runs out is lost then. Sales or cancels of listings posted
+    before 1.53.0 (no record) take nothing."""
+    now = now if now is not None else __import__("time").time()
+    ev: dict[int, list[tuple]] = {}
+    for r in data.get("deposits") or []:
+        p = r.split(":")
+        try:
+            iid, qty, dep, t = int(p[0]), int(p[1]), int(p[2]), int(p[3])
+            house, hours = (p[4] if len(p) > 4 and p[4] else own), (int(p[5]) if len(p) > 5 else 24)
+        except (ValueError, IndexError):
+            continue
+        if qty > 0:
+            ev.setdefault(iid, []).append((t, 1, "post", house, qty, dep / qty, t + hours * 3600))
+    for r in data.get("cancels") or []:
+        p = r.split(":")
+        try:
+            iid, qty, t = int(p[0]), int(p[1]), int(p[2])
+        except (ValueError, IndexError):
+            continue
+        ev.setdefault(iid, []).append((t, 2, "cancel", p[3] if len(p) > 3 and p[3] else own, qty, 0, 0))
+    for s in ledger.trades(data.get("sales", [])):
+        h = house_of(s["src"], own)
+        if h and s["id"] in ev:
+            ev[s["id"]].append((s["t"], 0, "sale", h[0], s["qty"], 0, 0))
+    out: dict[int, list[dict]] = {}
+    for iid, items in ev.items():
+        live: list[list] = []               # [left, per unit, ends, house]
+        lost: list[dict] = []
+
+        def expire(t):
+            for L in live:
+                if L[0] > 0 and L[2] <= t:
+                    lost.append({"t": L[2], "units": L[0], "per": L[1]})
+                    L[0] = 0
+
+        for t, _, kind, house, qty, per, ends in sorted(items, key=lambda e: (e[0], e[1])):
+            expire(t)
+            if kind == "post":
+                live.append([qty, per, ends, house])
+                continue
+            for L in live:
+                if qty <= 0:
+                    break
+                if L[0] > 0 and L[3] == house:
+                    take = min(L[0], qty)
+                    L[0] -= take
+                    qty -= take
+                    if kind == "cancel" and L[1] > 0:
+                        lost.append({"t": t, "units": take, "per": L[1]})
+        expire(now)
+        lost = [x for x in lost if x["per"] > 0]
+        if lost:
+            out[iid] = sorted(lost, key=lambda x: x["t"])
+    return out
+
+
+def _pair(data: dict, own: str, window: int, now: float | None = None):
     buys: dict[int, list[dict]] = {}
     for b in sorted(ledger.trades(data.get("buys", [])), key=lambda r: r["t"]):
         h = house_of(b["src"], own)
         if h:
-            buys.setdefault(b["id"], []).append({**b, "house": h[0], "known": h[1], "left": b["qty"]})
+            buys.setdefault(b["id"], []).append({**b, "house": h[0], "known": h[1], "left": b["qty"], "dep": 0.0})
+    losses = lost_deposits(data, own, now)
+
+    def charge(iid, upto):
+        """deposits lost up to `upto` -> the oldest purchases still held then"""
+        q = losses.get(iid)
+        while q and q[0]["t"] <= upto:
+            x = q.pop(0)
+            units = x["units"]
+            for lot in buys.get(iid, []):
+                if units <= 0:
+                    break
+                if lot["left"] > 0 and lot["t"] <= x["t"] and x["t"] - lot["t"] <= window * 86400:
+                    take = min(lot["left"], units)
+                    lot["dep"] += take * x["per"]
+                    units -= take
+
     out = []
     for s in sorted(ledger.trades(data.get("sales", [])), key=lambda r: r["t"]):
         h = house_of(s["src"], own)
         if not h:
             continue
-        need, cost, lots = s["qty"], 0, []
+        charge(s["id"], s["t"])
+        need, cost, dep, lots = s["qty"], 0, 0.0, []
         for lot in buys.get(s["id"], []):
             if need <= 0:
                 break
             if lot["left"] <= 0 or lot["t"] > s["t"] or s["t"] - lot["t"] > window * 86400:
                 continue
             take = min(lot["left"], need)
+            share = lot["dep"] * take / lot["left"]
+            lot["dep"] -= share
+            dep += share
             lot["left"] -= take
             need -= take
             cost += take * lot["unit"]
@@ -73,7 +154,10 @@ def _pair(data: dict, own: str, window: int):
             "buy_house": buy_houses[0] if len(buy_houses) == 1 else "Both",
             "sell_house": h[0], "known": h[1] and all(l["known"] for l in lots),
             "buy": cost / n, "sell": s["unit"], "cost": cost, "gross": gross, "cut": gross * cut, "net": net,
-            "gain": net - cost, "roi": (net - cost) / cost if cost else None, "held": held, "lots": lots})
+            "deposits": dep, "gain": net - cost - dep, "roi": (net - cost - dep) / cost if cost else None,
+            "held": held, "lots": lots})
+    for iid in list(losses):
+        charge(iid, float("inf"))             # losses after the last sale stay with the unsold purchases
     out.sort(key=lambda f: -f["t"])
     return out, buys
 
@@ -99,7 +183,7 @@ def open_flips(data: dict, own: str = "Horde", window: int = WINDOW_DAYS, untagg
             continue
     untagged = set(untagged)
     out = []
-    for iid, lots in _pair(data, own, window)[1].items():
+    for iid, lots in _pair(data, own, window, now)[1].items():
         for lot in lots:
             if lot["left"] <= 0 or now - lot["t"] > window * 86400 or tag_key(iid, lot["t"]) in untagged:
                 continue
@@ -108,7 +192,8 @@ def open_flips(data: dict, own: str = "Horde", window: int = WINDOW_DAYS, untagg
                 continue
             out.append({"id": iid, "qty": lot["left"], "bought": lot["qty"], "unit": lot["unit"], "t": lot["t"],
                         "who": lot["who"], "house": lot["house"], "known": lot["known"],
-                        "cost": lot["left"] * lot["unit"], "why": "arbitrage" if arb else "posted",
+                        "cost": lot["left"] * lot["unit"], "deposits": lot["dep"],
+                        "why": "arbitrage" if arb else "posted",
                         "route": tags.get((iid, lot["t"]), ""), "key": tag_key(iid, lot["t"])})
     out.sort(key=lambda f: -f["t"])
     return out
@@ -121,6 +206,7 @@ def route(f: dict) -> str:
 def totals(rows: list[dict]) -> dict:
     cost = sum(f["cost"] for f in rows)
     gain = sum(f["gain"] for f in rows)
+    deposits = sum(f.get("deposits", 0) for f in rows)
     by: dict[str, dict] = {}
     for f in rows:
         e = by.setdefault(route(f), {"n": 0, "gain": 0, "cost": 0})
@@ -128,5 +214,5 @@ def totals(rows: list[dict]) -> dict:
         e["gain"] += f["gain"]
         e["cost"] += f["cost"]
     return {"n": len(rows), "units": sum(f["qty"] for f in rows), "cost": cost, "net": sum(f["net"] for f in rows),
-            "gain": gain, "roi": gain / cost if cost else None, "won": sum(1 for f in rows if f["gain"] > 0),
+            "gain": gain, "deposits": deposits, "roi": gain / cost if cost else None, "won": sum(1 for f in rows if f["gain"] > 0),
             "by_route": by}

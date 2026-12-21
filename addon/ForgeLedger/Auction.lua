@@ -707,14 +707,23 @@ local function buildSell(p)
     for _, l in ipairs(f.lots) do
       GameTooltip:AddDoubleLine(string.format("%d bought %s%s", l.qty, date("%d %b %H:%M", l.t),
         l.house and (" on " .. l.house) or ""), money(l.unit) .. " each", 1, 1, 1, 1, 1, 1)
+      if (l.dep or 0) >= 1 then
+        GameTooltip:AddDoubleLine("    deposits lost on them so far", "-" .. money(math.floor(l.dep + 0.5)), 0.6, 0.6, 0.6, 1, 0.45, 0.45)
+      end
     end
     GameTooltip:AddLine(" ")
     GameTooltip:AddDoubleLine("Posting " .. f.qty .. ", " .. f.n .. " of them bought", "cost " .. money(f.cost), 0.8, 0.8, 0.8, 0.8, 0.8, 0.8)
+    if f.dep >= 1 then
+      GameTooltip:AddDoubleLine("Deposits lost (cancelled or ran out)", "-" .. money(math.floor(f.dep + 0.5)), 0.8, 0.8, 0.8, 1, 0.45, 0.45)
+    end
     GameTooltip:AddDoubleLine("At this price, after the cut", money(math.floor(f.net)), 0.8, 0.8, 0.8, 0.8, 0.8, 0.8)
+    if f.postDep and f.postDep > 0 then
+      GameTooltip:AddDoubleLine("This post's deposit, lost if it doesn't sell", money(f.postDep), 0.6, 0.6, 0.6, 0.6, 0.6, 0.6)
+    end
     if f.n < f.qty then
       GameTooltip:AddLine(string.format("The other %d weren't bought on the auction house (or before the last 30 days), so they aren't counted.", f.qty - f.n), 0.6, 0.6, 0.6, true)
     end
-    GameTooltip:AddLine("Purchases are matched oldest first; sales already made used up the oldest. Deposits come back when it sells.", 0.6, 0.6, 0.6, true)
+    GameTooltip:AddLine("Purchases are matched oldest first; sales already made used up the oldest. A deposit comes back when the listing sells and is lost when it's cancelled or runs out (recorded from addon 1.40.0).", 0.6, 0.6, 0.6, true)
     GameTooltip:Show()
   end)
   sell.tiles[4]:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -925,14 +934,16 @@ local function refreshSell()
   local lots = ns.OpenFlipLots and ns.OpenFlipLots(e.id) or {}
   sell.flip = nil
   if #lots > 0 and p and qty > 0 then
-    local n, cost, need = 0, 0, qty
+    local n, cost, dep, need = 0, 0, 0, qty
     for _, l in ipairs(lots) do
       if need <= 0 then break end
       local take = math.min(l.qty, need)
       n, cost, need = n + take, cost + take * l.unit, need - take
+      dep = dep + (l.dep or 0) * take / l.qty         -- deposits already lost on these (1.53.0)
     end
     local net = p * n * (1 - cut)
-    sell.flip = { lots = lots, n = n, qty = qty, cost = cost, net = net, gain = net - cost }
+    sell.flip = { lots = lots, n = n, qty = qty, cost = cost, dep = dep, net = net, gain = net - cost - dep,
+                  postDep = deposit(e, qty) }
   end
   if sell.flip then
     local f = sell.flip

@@ -160,7 +160,66 @@ end
 
 -- Your auction purchases of an item not sold yet (1.52.0, owner's ask: the Sell page shows a flip's profit or loss):
 -- auction sales are paired with earlier auction purchases oldest first, as the app's Flips tab does (purchases
--- within 30 days of the sale); what's left from the last 30 days, oldest first: { {qty, unit, t, house}, ... }.
+-- within 30 days of the sale); what's left from the last 30 days, oldest first: { {qty, unit, t, house, dep}, ... }.
+-- dep (1.53.0) = deposits already lost on them: listings cancelled or run out (ns.LostDeposits) go to the oldest
+-- purchases still held then, and a sale takes its share along (flips.py does the same).
+local function ownHouse(src)
+  return (tostring(src or ""):match("^Auction@(.+)$")) or (UnitFactionGroup("player") or "Horde")
+end
+
+-- deposits lost on an item's listings, oldest first: { {t, units, per}, ... }
+function ns.LostDeposits(id, h)
+  h = h or ns.History(id) or { sales = {} }
+  local a, ev = acct(), {}
+  for _, r in ipairs(a.deposits or {}) do
+    local i, q, d, t, house, hours = r:match("^(%d+):(%d+):(%d+):(%d+):([^:]*):?(%d*)$")
+    if tonumber(i) == id and tonumber(q) > 0 then
+      ev[#ev + 1] = { t = tonumber(t), o = 1, kind = "post", house = house ~= "" and house or ownHouse(), qty = tonumber(q),
+                      per = tonumber(d) / tonumber(q), ends = tonumber(t) + (tonumber(hours) or 24) * 3600 }
+    end
+  end
+  if #ev == 0 then return {} end
+  for _, r in ipairs(a.cancels or {}) do
+    local i, q, t, house = r:match("^(%d+):(%d+):(%d+):?(.*)$")
+    if tonumber(i) == id then
+      ev[#ev + 1] = { t = tonumber(t), o = 2, kind = "cancel", house = house ~= "" and house or ownHouse(), qty = tonumber(q) }
+    end
+  end
+  for _, s in ipairs(h.sales) do
+    if tostring(s.src or ""):find("^Auction") then
+      ev[#ev + 1] = { t = s.t, o = 0, kind = "sale", house = ownHouse(s.src), qty = s.qty }
+    end
+  end
+  table.sort(ev, function(x, y) if x.t ~= y.t then return x.t < y.t end return x.o < y.o end)
+  local live, lost = {}, {}
+  local function expire(t)
+    for _, L in ipairs(live) do
+      if L.left > 0 and L.ends <= t then lost[#lost + 1] = { t = L.ends, units = L.left, per = L.per }; L.left = 0 end
+    end
+  end
+  for _, e in ipairs(ev) do
+    expire(e.t)
+    if e.kind == "post" then
+      live[#live + 1] = { left = e.qty, per = e.per, ends = e.ends, house = e.house }
+    else
+      local q = e.qty
+      for _, L in ipairs(live) do
+        if q <= 0 then break end
+        if L.left > 0 and L.house == e.house then
+          local take = math.min(L.left, q)
+          L.left, q = L.left - take, q - take
+          if e.kind == "cancel" and L.per > 0 then lost[#lost + 1] = { t = e.t, units = take, per = L.per } end
+        end
+      end
+    end
+  end
+  expire(time())
+  local out = {}
+  for _, x in ipairs(lost) do if x.per > 0 then out[#out + 1] = x end end
+  table.sort(out, function(x, y) return x.t < y.t end)
+  return out
+end
+
 function ns.OpenFlipLots(id)
   local h = ns.History(id)
   if not h then return {} end
@@ -168,40 +227,112 @@ function ns.OpenFlipLots(id)
   local lots = {}
   for _, b in ipairs(h.buys) do
     if tostring(b.src or ""):find("^Auction") then
-      lots[#lots + 1] = { qty = b.qty, left = b.qty, unit = b.unit, t = b.t,
+      lots[#lots + 1] = { qty = b.qty, left = b.qty, unit = b.unit, t = b.t, dep = 0,
                           house = (b.src:match("^Auction@(.+)$")) or nil }
+    end
+  end
+  local losses, li = ns.LostDeposits(id, h), 1
+  local function charge(upto)
+    while losses[li] and losses[li].t <= upto do
+      local x = losses[li]
+      li = li + 1
+      local units = x.units
+      for _, l in ipairs(lots) do
+        if units <= 0 then break end
+        if l.left > 0 and l.t <= x.t and x.t - l.t <= window then
+          local take = math.min(l.left, units)
+          l.dep = l.dep + take * x.per
+          units = units - take
+        end
+      end
     end
   end
   for _, s in ipairs(h.sales) do
     if tostring(s.src or ""):find("^Auction") then
+      charge(s.t)
       local need = s.qty
       for _, l in ipairs(lots) do
         if need <= 0 then break end
         if l.left > 0 and l.t <= s.t and s.t - l.t <= window then
           local take = math.min(l.left, need)
+          l.dep = l.dep - l.dep * take / l.left
           l.left = l.left - take
           need = need - take
         end
       end
     end
   end
+  charge(math.huge)
   local out = {}
   for _, l in ipairs(lots) do
     if l.left > 0 and now - l.t <= window then
-      out[#out + 1] = { qty = l.left, unit = l.unit, t = l.t, house = l.house }
+      out[#out + 1] = { qty = l.left, unit = l.unit, t = l.t, house = l.house, dep = l.dep }
     end
   end
   return out
 end
 
+-- deposits and cancels (1.53.0, owner's ask: lost deposits count against flips). A deposit comes back when the listing
+-- sells; it's lost when the listing is cancelled or runs out. ForgeLedgerAccount.deposits = { "id:qty:copper:time:
+-- house:hours", ... } for every post, cancels = { "id:qty:time:house", ... }; the app (flips.py) and OpenFlipLots work
+-- out which listings sold, were cancelled or ran out.
+local HOURS = { 2, 8, 24 }        -- Forever's durations by the game's index
+local MAX_DEP = 3000
+local function houseName()
+  return (ns.AtNeutral and ns.AtNeutral()) and "Neutral" or (UnitFactionGroup("player") or "Horde")
+end
+local function push(key, row)
+  local a = acct()
+  a[key] = a[key] or {}
+  local list = a[key]
+  list[#list + 1] = row
+  while #list > MAX_DEP do table.remove(list, 1) end
+  version = version + 1
+end
+
 -- every post, from any window (Blizzard's, Auctionator's, ours)
 if hooksecurefunc and C_AuctionHouse then
-  local function posted(loc)
+  local function posted(commodity, loc, dur, qty)
     local ok, id = pcall(function() return C_Item.GetItemID(loc) end)
-    if ok and id then markPosted(id, time()) end
+    if not (ok and id) then return end
+    local now = time()
+    markPosted(id, now)
+    qty = tonumber(qty) or 1
+    -- the game's own deposit (the item is still in the bag slot while the post goes through)
+    local okD, d
+    if commodity then okD, d = pcall(C_AuctionHouse.CalculateCommodityDeposit, id, dur, qty)
+    else okD, d = pcall(C_AuctionHouse.CalculateItemDeposit, loc, dur, qty) end
+    if okD and tonumber(d) then
+      push("deposits", string.format("%d:%d:%d:%d:%s:%d", id, qty, d, now, houseName(), HOURS[dur] or 24))
+    end
   end
-  if C_AuctionHouse.PostItem then pcall(hooksecurefunc, C_AuctionHouse, "PostItem", posted) end
-  if C_AuctionHouse.PostCommodity then pcall(hooksecurefunc, C_AuctionHouse, "PostCommodity", posted) end
+  if C_AuctionHouse.PostItem then
+    pcall(hooksecurefunc, C_AuctionHouse, "PostItem", function(loc, dur, qty) posted(false, loc, dur, qty) end)
+  end
+  if C_AuctionHouse.PostCommodity then
+    pcall(hooksecurefunc, C_AuctionHouse, "PostCommodity", function(loc, dur, qty) posted(true, loc, dur, qty) end)
+  end
+  -- cancels: the auction's item and quantity from the owned list now, recorded when the game confirms it
+  local pendingCancel = {}
+  if C_AuctionHouse.CancelAuction then
+    pcall(hooksecurefunc, C_AuctionHouse, "CancelAuction", function(auctionID)
+      pcall(function()
+        for i = 1, C_AuctionHouse.GetNumOwnedAuctions() do
+          local info = C_AuctionHouse.GetOwnedAuctionInfo(i)
+          if info and info.auctionID == auctionID and info.itemKey then
+            pendingCancel[auctionID] = { id = info.itemKey.itemID, qty = info.quantity or 1, house = houseName() }
+            return
+          end
+        end
+      end)
+    end)
+  end
+  function ns.CancelDone(auctionID)
+    local c = auctionID and pendingCancel[auctionID]
+    if not c then return end
+    pendingCancel[auctionID] = nil
+    push("cancels", string.format("%d:%d:%d:%s", c.id, c.qty, time(), c.house))
+  end
 end
 
 function ns.RecordSale(id, qty, unit, source, when)
@@ -583,7 +714,7 @@ end
 local f = CreateFrame("Frame")
 for _, e in ipairs({ "PLAYER_LOGIN", "PLAYER_ENTERING_WORLD", "BAG_UPDATE_DELAYED", "BANKFRAME_OPENED",
                      "BANKFRAME_CLOSED", "PLAYERBANKSLOTS_CHANGED", "MAIL_INBOX_UPDATE", "MERCHANT_SHOW",
-                     "MERCHANT_CLOSED", "AUCTION_HOUSE_SHOW", "OWNED_AUCTIONS_UPDATED", "PLAYER_MONEY",
+                     "MERCHANT_CLOSED", "AUCTION_HOUSE_SHOW", "OWNED_AUCTIONS_UPDATED", "AUCTION_CANCELED", "PLAYER_MONEY",
                      "PLAYER_LOGOUT", "SKILL_LINES_CHANGED", "PLAYER_INTERACTION_MANAGER_FRAME_SHOW",
                      "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" }) do
   pcall(f.RegisterEvent, f, e)
@@ -629,6 +760,8 @@ f:SetScript("OnEvent", function(_, event, arg)
       C_Timer.After(2, function()
         pcall(C_AuctionHouse.QueryOwnedAuctions, {})
       end)
+    elseif event == "AUCTION_CANCELED" then
+      if ns.CancelDone then ns.CancelDone(arg) end
     elseif event == "OWNED_AUCTIONS_UPDATED" then
       scanAuctions()
     end

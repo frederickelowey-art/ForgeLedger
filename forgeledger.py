@@ -2639,13 +2639,14 @@ class App(tk.Tk):
         cols = [("item", "Item", 180, "w", True), ("route", "Bought → sold", 130, "w", False),
                 ("qty", "Units", 54, "e", False), ("buy", "Bought at", 84, "e", False),
                 ("sell", "Sold at", 84, "e", False), ("cut", "Cut", 72, "e", False),
-                ("gain", "Gain / loss", 92, "e", False), ("roi", "Return", 64, "e", False),
+                ("deposits", "Deposits lost", 92, "e", False), ("gain", "Gain / loss", 92, "e", False), ("roi", "Return", 64, "e", False),
                 ("held", "Held", 64, "e", False), ("t", "Sold", 96, "e", False)]
         self.fpt = ui.Table(page, cols, self.f, on_select=self._flip_detail,
                             on_sort=lambda k: self._sort_by("flips", k, self.fill_flips))
         ocols = [("item", "Item", 180, "w", True), ("house", "Bought on", 90, "w", False),
                  ("qty", "Units left", 70, "e", False), ("unit", "Bought at", 84, "e", False),
-                 ("now", "Sells for now", 92, "e", False), ("gain", "If sold now", 92, "e", False),
+                 ("now", "Sells for now", 92, "e", False), ("deposits", "Deposits lost", 92, "e", False),
+                 ("gain", "If sold now", 92, "e", False),
                  ("roi", "Return", 64, "e", False), ("held", "Held", 64, "e", False),
                  ("why", "Flip because", 110, "w", False), ("t", "Bought", 96, "e", False)]
         self.fpo = ui.Table(page, ocols, self.f, on_select=self._flip_detail,
@@ -2691,7 +2692,7 @@ class App(tk.Tk):
             f["sell_house"], f["now"], cut = self._open_value(f)
             f["held"] = now - f["t"]
             f["net_now"] = f["qty"] * f["now"] * (1 - cut) if f["now"] else None
-            f["gain"] = f["net_now"] - f["cost"] if f["net_now"] is not None else None
+            f["gain"] = f["net_now"] - f["cost"] - f["deposits"] if f["net_now"] is not None else None
             f["roi"] = f["gain"] / f["cost"] if f["gain"] is not None and f["cost"] else None
         self.flip_rows = {f["key"]: {**f, "open": True} for f in rows}
         cost = sum(f["cost"] for f in rows)
@@ -2722,6 +2723,7 @@ class App(tk.Tk):
                 (f"{f['qty']:,}" + (f" of {f['bought']:,}" if f["bought"] != f["qty"] else ""), TEXT),
                 (engine.gold_short(f["unit"]), TEXT),
                 (engine.gold_short(f["now"]) if f["now"] else "not listed", TEXT if f["now"] else DIM),
+                (self._dep_cell(f["deposits"])),
                 (("+" if g >= 0 else "−") + engine.gold_short(abs(g)) if g is not None else "—",
                  GOOD if (g or 0) >= 0 else BAD),
                 (f"{f['roi'] * 100:+.0f}%" if f["roi"] is not None else "—", GOOD if (g or 0) >= 0 else BAD),
@@ -2737,11 +2739,16 @@ class App(tk.Tk):
             "window), and ones bought just after clicking the item on the in-game Arbitrage page. Sales already "
             f"paired with them (oldest first) are taken off; purchases over {flips_mod.WINDOW_DAYS} days old are "
             "left out. \"If sold now\" = units left x the cheapest listing where it would sell (the Arbitrage "
-            "route's house, else yours), after that house's cut, less what they cost. Not a flip? Click it and "
+            "route's house, else yours), after that house's cut, less what they cost and the deposits already lost on them "
+            "(listings cancelled or run out since 1.53.0; each loss goes to the oldest purchases still held). Not a flip? Click it and "
             "press \"Not a flip\"." + (f" {n_un} untagged by hand." if n_un else "")
             + f" Read {ago(data.get('saved'))}."))
         if getattr(self, "current", None) == "flips":
             self._flip_detail(self.fpo.sel)
+
+    @staticmethod
+    def _dep_cell(c):
+        return ("−" + engine.gold_short(c), BAD) if c >= 0.5 else ("—", DIM)
 
     @staticmethod
     def _held(sec):
@@ -2807,6 +2814,7 @@ class App(tk.Tk):
                 (engine.gold_short(f["buy"]), TEXT),
                 (engine.gold_short(f["sell"]), TEXT),
                 (engine.gold_short(f["cut"]), MUTED),
+                (self._dep_cell(f["deposits"])),
                 (("+" if f["gain"] >= 0 else "−") + engine.gold_short(abs(f["gain"])), GOOD if f["gain"] >= 0 else BAD),
                 (f"{f['roi'] * 100:+.0f}%" if f["roi"] is not None else "—", GOOD if f["gain"] >= 0 else BAD),
                 (self._held(f["held"]), MUTED),
@@ -2817,8 +2825,8 @@ class App(tk.Tk):
         self.fp_note.configure(text=(
             f"Auction sales in {period} paired with your earlier auction purchases of the same item (oldest first, "
             f"bought at most {flips_mod.WINDOW_DAYS} days before; any character). Gain = what it sold for after "
-            f"that house's cut (5% yours, 15% neutral) less what those units cost. Deposits come back on a sale; "
-            f"ones lost on listings that expired first aren't counted. The house of each side is recorded from "
+            f"that house's cut (5% yours, 15% neutral) less what those units cost and the deposits lost on the way "
+            f"(listings cancelled or run out before selling; recorded from addon 1.40.0 on). The house of each side is recorded from "
             f"addon 1.30.0 on; older records (\"?\") count as your own house. Read {ago(data.get('saved'))}."))
         if getattr(self, "current", None) == "flips":
             self._flip_detail(self.fpt.sel)
@@ -2865,6 +2873,8 @@ class App(tk.Tk):
         line("Sale", engine.gold(f["gross"]))
         line(f"{flips_mod.cut_of(f['sell_house']) * 100:.0f}% cut", "−" + engine.gold(f["cut"]), "", MUTED)
         line("Taken in", engine.gold(f["net"]), f["who"] or "", GOOD)
+        if f.get("deposits", 0) >= 0.5:
+            line("Deposits lost", "−" + engine.gold(f["deposits"]), "cancelled or ran out", BAD)
         if f["unpaired"]:
             line(f"{f['unpaired']:,} more in this sale", "not paired", "no purchase found for them", DIM)
         ui.Section(d, "Bought", self.f, f"{len(f['lots'])} purchase{'s' if len(f['lots']) != 1 else ''}").pack(
@@ -2903,6 +2913,8 @@ class App(tk.Tk):
         ui.Section(d, "Bought", self.f).pack(fill="x", padx=14, pady=(8, 4))
         line(f"{f['bought']:,} at", engine.gold(f["unit"]) + " ea", time.strftime("%d %b %H:%M", time.localtime(f["t"])))
         line("Still held", engine.gold(f["cost"]), f"{f['qty']:,} units", MUTED)
+        if f.get("deposits", 0) >= 0.5:
+            line("Deposits lost so far", "−" + engine.gold(f["deposits"]), "cancelled or ran out", BAD)
         line("By", f["who"] or "?")
         ui.Section(d, f"Selling on {f['sell_house']}", self.f).pack(fill="x", padx=14, pady=(10, 4))
         if f["now"]:
