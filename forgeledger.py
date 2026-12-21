@@ -74,6 +74,15 @@ PROF_SHORT = {"Alchemy": "Alch", "Blacksmithing": "BS", "Enchanting": "Ench",
               "Mining": "Mine", "Cooking": "Cook", "First Aid": "FA"}
 
 
+def hms(secs):
+    """Seconds -> "1 h 20 m 24 s" (zero parts left out; "0 s" for nothing)."""
+    secs = int(round(secs or 0))
+    h, rest = divmod(secs, 3600)
+    m, s = divmod(rest, 60)
+    parts = [f"{h} h" if h else "", f"{m} m" if m else "", f"{s} s" if s or not (h or m) else ""]
+    return " ".join(p for p in parts if p)
+
+
 def req_text(rec):
     req = rec.get("required_skill")
     if req is None:
@@ -992,7 +1001,7 @@ class App(tk.Tk):
         self.plan_note.pack(fill="x", pady=(2, 0))
         cols = [("rank", "#", 34, "e", False), ("item", "Item", 180, "w", True),
                 ("make", "Make", 84, "e", False), ("gold", "Expected profit", 116, "e", False),
-                ("each", "Profit each", 86, "e", False), ("time", "Crafting", 70, "e", False),
+                ("each", "Profit each", 86, "e", False), ("time", "Crafting time", 104, "e", False),
                 ("sold", "Sold/day", 66, "e", False), ("how", "Reagents", 260, "w", False)]
         self.pt = ui.Table(page, cols, self.f, on_select=self.show_detail,
                            on_sort=lambda k: self._sort_by("plan", k, self.fill_plan))
@@ -1629,7 +1638,7 @@ class App(tk.Tk):
         mins = sum(p["secs"] for _, p in rows) / 60
         table = [{"section": "Crafts that will sell", "color": GOLD,
                   "sub": f"{len(rows)} crafts · {engine.gold_short(total)} if you make them all "
-                         f"· {mins:.0f} min of crafting"}]
+                         f"· {hms(mins * 60)} of crafting"}]
         for n, (r, plan) in enumerate(rows, 1):
             rec = r["recipe"]
             made = n_of(plan)
@@ -1640,7 +1649,7 @@ class App(tk.Tk):
                       else f"{made} ({made * rec['qty']:g})", TEXT),
                      (engine.gold_short(plan["gold"]), GOOD),
                      (engine.gold_short(plan["gold"] / made), money_color(plan["gold"])),
-                     (f"{mins_:.1f} min" if mins_ < 10 else f"{mins_:.0f} min", TEXT),
+                     (hms(plan["secs"]), TEXT),
                      (f"{per_day:.1f}" if per_day is not None else "—", MUTED),
                      (self._plan_how(plan, rec), MUTED)]
             table.append({"iid": str(rec["item_id"]), "stripe": n % 2 == 0, "cells": cells})
