@@ -347,7 +347,9 @@ that context.
   cancels use them up with the deposit lost, leftovers are lost when the duration ends. Each loss goes to the oldest
   purchases still held then; a sale takes its share (flips "deposits", gain net - cost - deposits). Flips page: Deposits
   lost column in both views; the Sell page's flip tile subtracts them (tooltip lists them and this post's deposit).
-  Posts and cancels before addon 1.40.0 aren't known. Ledger.lua also
+  Posts and cancels before addon 1.40.0 aren't known. 1.53.2 (owner: 12 Red Winter Clothes in the bags but not on the
+  Sell list): `/forgeledger sellcheck [name]` prints every bag item the Sell list leaves out and why (isBound, isLocked,
+  IsSellItemValid false or erroring). Cause not known yet. Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies

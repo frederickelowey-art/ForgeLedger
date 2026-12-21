@@ -517,13 +517,15 @@ SlashCmdList.FORGELEDGER = function(msg)
     if ns.RefreshHelper then pcall(ns.RefreshHelper) end
   elseif msg == "farm" or msg:match("^farm ") then
     if ns.FarmCommand then ns.FarmCommand(strtrim(msg:sub(5))) end
+  elseif msg == "sellcheck" or msg:match("^sellcheck ") then
+    if ns.SellCheck then ns.SellCheck(strtrim(msg:sub(10))) end
   elseif msg == "ahtrace" then
     ns.TraceAH(not ns.ahTrace)
   elseif msg == "tooltip" then
     opts().tooltip = opts().tooltip == false
     say("item tooltips are " .. (opts().tooltip and "on" or "off") .. ".")
   else
-    say("/forgeledger (window) | scan | send | auto on | auto off | tooltip | helper | overtime | sell | farm | ahtrace." .. waiting())
+    say("/forgeledger (window) | scan | send | auto on | auto off | tooltip | helper | overtime | sell | sellcheck | farm | ahtrace." .. waiting())
   end
 end
 

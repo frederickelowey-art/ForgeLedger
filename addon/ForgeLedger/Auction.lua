@@ -124,6 +124,37 @@ local function bagItems()
   return out
 end
 
+-- /forgeledger sellcheck [name] (1.53.2, owner: Red Winter Clothes in the bags but not on the Sell list): every bag
+-- item the Sell list leaves out, and why (soulbound, locked in the bag, or the game says it can't be auctioned)
+function ns.SellCheck(filter)
+  filter = filter and filter ~= "" and filter:lower() or nil
+  local shown = 0
+  for _, bag in ipairs((ns.Containers())) do
+    local ok, n = pcall(C_Container.GetContainerNumSlots, bag)
+    for slot = 1, ok and n or 0 do
+      local info = C_Container.GetContainerItemInfo(bag, slot)
+      if info and info.itemID then
+        local name = info.itemName or itemName(info.itemID, info.hyperlink) or ("item " .. info.itemID)
+        if not filter or tostring(name):lower():find(filter, 1, true) then
+          local loc = ItemLocation:CreateFromBagAndSlot(bag, slot)
+          local okV, valid = pcall(C_AuctionHouse.IsSellItemValid, loc, false)
+          local why
+          if info.isBound then why = "soulbound"
+          elseif not okV then why = "the game's check failed: " .. tostring(valid)
+          elseif not valid then why = "the game says it can't be auctioned" .. (info.isLocked and " (it's locked in the bag: a post or trade in progress?)" or "")
+          elseif filter then why = "can be sold (" .. (isCommodity(loc) and "commodity" or "item") .. ")" end
+          if why then
+            shown = shown + 1
+            say(string.format("bag %d slot %d: %s x%d - %s%s", bag, slot, info.hyperlink or name, info.stackCount or 1, why,
+              ahOpen and "" or " (the auction house isn't open)"))
+          end
+        end
+      end
+    end
+  end
+  if shown == 0 then say(filter and ("nothing in your bags matches " .. filter .. ".") or "every unbound bag item can be sold.") end
+end
+
 -- where the item is now (stacks move): a bag slot holding it
 local function findLoc(e)
   for _, bag in ipairs((ns.Containers())) do
