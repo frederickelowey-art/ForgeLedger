@@ -1516,7 +1516,9 @@ local function readBuyListings(r)
   else
     for i = 1, C_AuctionHouse.GetNumItemSearchResults(r.key) or 0 do
       local x = C_AuctionHouse.GetItemSearchResultInfo(r.key, i)
-      if x then out[#out + 1] = { id = x.auctionID, unit = x.buyoutAmount, bid = x.bidAmount, qty = x.quantity or 1,
+      local q, stack = x and x.quantity or 1, ns.MaxStack and ns.MaxStack(r.id)
+      if stack and stack >= 1 and q > stack then q = stack end          -- grouped listings (1.52.1)
+      if x then out[#out + 1] = { id = x.auctionID, unit = x.buyoutAmount, bid = x.bidAmount, qty = q,
                                   band = x.timeLeft, ilvl = x.itemKey and x.itemKey.itemLevel, link = x.itemLink,
                                   mine = x.containsOwnerItem, key = x.itemKey } end
     end

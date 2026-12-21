@@ -116,6 +116,35 @@ local function markPosted(id, when)
 end
 ns.MarkPosted = markPosted
 
+-- an item's stack size, nil until the game has the item cached. 1.52.1 (owner: a Mooncloth Bag bought for 52g was
+-- recorded as 8 at 6g 50s): Forever's item search results gave quantity 8 for a single bag (identical listings
+-- grouped), so one auction's quantity is capped at the stack size.
+function ns.MaxStack(id)
+  local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+  if not (get and id) then return nil end
+  local ok, n = pcall(function() return (select(8, get(id))) end)
+  return ok and tonumber(n) or nil
+end
+
+-- rows recorded before 1.52.1: an auction purchase of an unstackable item for more than one is one item at the total
+local function fixBuys()
+  local list = acct().buys
+  if type(list) ~= "table" then return end
+  for i, row in ipairs(list) do
+    local id, qty, unit, rest = row:match("^(%d+):(%d+):(%d+):(.*)$")
+    id, qty, unit = tonumber(id), tonumber(qty), tonumber(unit)
+    if id and qty and qty > 1 and rest:match("^%d+:Auction") then
+      local stack = ns.MaxStack(id)
+      if stack == 1 then
+        list[i] = string.format("%d:1:%d:%s", id, qty * unit, rest)
+        version = version + 1
+      elseif not stack and C_Item and C_Item.RequestLoadItemDataByID then
+        pcall(C_Item.RequestLoadItemDataByID, id)     -- known by logout (fixBuys runs again then)
+      end
+    end
+  end
+end
+
 function ns.RecordBuy(id, qty, unit, source)
   if source == "Auction" then source = houseTag() end
   if not unit then return end
@@ -569,6 +598,7 @@ f:SetScript("OnEvent", function(_, event, arg)
       C_Timer.After(5, function()
         pcall(importTSM); pcall(importTSMMoney); pcall(logGold, true)
         pcall(nameItems, true)
+        pcall(fixBuys)
       end)
       C_Timer.After(8, function() pcall(scanProfessions) end)
     elseif event == "PLAYER_MONEY" then
@@ -576,6 +606,7 @@ f:SetScript("OnEvent", function(_, event, arg)
     elseif event == "PLAYER_LOGOUT" then
       logGold(true)
       pcall(nameItems, false)
+      pcall(fixBuys)
     elseif event == "SKILL_LINES_CHANGED" then
       scanProfessions()
     elseif event == "PLAYER_ENTERING_WORLD" or event == "BAG_UPDATE_DELAYED" then

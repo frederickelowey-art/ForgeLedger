@@ -446,8 +446,10 @@ if C_AuctionHouse and hooksecurefunc then
           if info and info.auctionID == auctionID then
             -- only a buyout ends in a purchase now; a plain bid may never win
             if info.buyoutAmount and bid >= info.buyoutAmount then
-              pendingBids[auctionID] = { id = key.itemID, n = info.quantity or 1,
-                                         unit = bid / math.max(1, info.quantity or 1) }
+              local n = math.max(1, info.quantity or 1)
+              local stack = ns.MaxStack and ns.MaxStack(key.itemID)
+              if stack and stack >= 1 and n > stack then n = stack end   -- grouped listings (1.52.1)
+              pendingBids[auctionID] = { id = key.itemID, n = n, unit = bid / n }
             end
             return
           end
