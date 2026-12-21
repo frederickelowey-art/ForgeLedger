@@ -333,7 +333,11 @@ that context.
   FIFO pairing with auction sales, as flips.py; posting the item is itself the flip signal, so every such lot
   counts there. Tile 4 becomes "Flip profit / loss" (price x units covered x (1 - cut) - their cost, oldest lots
   first; "(n of qty)" when fewer were bought), hover lists the lots; the header line says "flip: N bought at X".
-  App-side untags (flips_untagged) aren't known in game. Ledger.lua also
+  App-side untags (flips_untagged) aren't known in game. 1.52.1 (owner: a Mooncloth Bag bought for 52g showed as
+  8 at 6g 50s, +50g on the flip): Forever's GetItemSearchResultInfo gave quantity 8 for one unstackable bag (identical
+  listings grouped), so item purchases and the Buy page's listings cap an auction's quantity at the stack size
+  (ns.MaxStack = GetItemInfo's 8th value); Ledger.lua's fixBuys rewrites older auction rows of unstackable items to 1
+  at the total (at login and logout). Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies
