@@ -1169,6 +1169,20 @@ class GrindTests(unittest.TestCase):
         from fl.ui import TileGrid
         self.assertEqual([TileGrid.columns(w, 8, 140) for w in (1200, 1100, 780, 450, 300, 90)], [8, 4, 4, 3, 2, 1])
 
+    def test_worthless_and_reals(self):
+        from fl import grind
+        loot = {13180: "3:0:0:12:0:1", 2589: "10:100:13:7:5:1", 777: "1:0:0:4:1:3", 888: "2:50:0:12:0:1"}
+        a = self.session(loot=loot, reals=4, cash=0, src=["mob|1|Ghoul|5|5|13180=3=3;2589=10=5"], info={2589: "13:7:5:1"})
+        b = self.session(t0=5000, t1=8600, loot=loot, reals=0, cash=0)
+        old = self.session(t0=9000, t1=9900, loot=loot, cash=0)
+        t = grind.runs([a, b, old], {}.get)
+        # no water or worthless plate; 888 was worth something when looted; reals lead though worth nothing
+        self.assertEqual([c["key"] for c in t["cols"]], [grind.REAL, "2589", "888"])
+        self.assertEqual((t["cols"][0]["n"], t["avg"]["cells"][grind.REAL]), (4, 2))      # the old run doesn't count
+        self.assertEqual(t["rows"][-1]["now"], 130)
+        self.assertEqual({r["id"] for r in grind.stats([a, b], {}.get)["items"]}, {226404, 2589, 888})
+        self.assertEqual([r["id"] for r in grind.sources([a], {}.get)[0]["items"]], [2589])
+
     def test_boss_gear(self):
         from fl import grind
         info = {"501": "100:4:1:3", "502": "200:2:7:3", "503": "50:7:5:1"}

@@ -92,6 +92,20 @@ def boss_gear(s: dict) -> tuple[int, int] | None:
     return (sum(r["won"] for r in gear), len(gear)) if gear else None
 
 
+# Tarnished Undermine Real: a currency on Forever (3469), kept with the drops under its old item id. Worth no gold,
+# but always shown (owner's ask, 1.57.0); everything else worth nothing is left out.
+REAL = "226404"
+
+
+def worthless(sessions: list[dict], price) -> set[str]:
+    """Item ids left out: worth nothing now and nothing when they were looted, in every session. Never reals."""
+    worth: dict[str, bool] = {}
+    for s in sessions:
+        for iid, e in s["loot"].items():
+            worth[iid] = worth.get(iid, False) or bool(e["then"] or each_now(e, price(int(iid))))
+    return {i for i, v in worth.items() if not v and i != REAL}
+
+
 def normalize(raw: dict) -> dict | None:
     """One session as parse_saved reads it -> plain JSON. None when it isn't one."""
     if not isinstance(raw, dict) or not raw.get("t1"):
@@ -109,6 +123,10 @@ def normalize(raw: dict) -> dict | None:
                               "cls": _num(bits[3], None), "sub": _num(bits[4], None),
                               "q": _num(bits[5], None), "bind": _num(bits[6], None),    # 1 pickup, 2 equip (1.56.0)
                               "name": names.get(str(iid), "")}
+    reals = _num(raw["reals"]) if raw.get("reals") is not None else None      # None: an addon before 1.43.0
+    if reals:
+        loot[REAL] = {"n": reals, "then": 0, "vendor": 0, "cls": 12, "sub": 0, "q": 2, "bind": None,
+                      "name": "Tarnished Undermine Real"}
     t0, t1 = _num(raw.get("t0")), _num(raw.get("t1"))
     char = str(raw.get("char") or "?")
     return {
@@ -119,7 +137,7 @@ def normalize(raw: dict) -> dict | None:
         "zone": raw.get("zone") or "", "loot": loot, "kills": _counts(raw.get("kills")),
         "subs": _counts(raw.get("subs")), "zones": _counts(raw.get("zones")),
         "casts": _counts(raw.get("casts")), "inst": _counts(raw.get("inst")),
-        "rolls": _rolls(raw.get("rolls"), raw.get("info") if isinstance(raw.get("info"), dict) else {}, names),
+        "reals": reals, "rolls": _rolls(raw.get("rolls"), raw.get("info") if isinstance(raw.get("info"), dict) else {}, names),
         "src": _sources(raw.get("src"), raw.get("info") if isinstance(raw.get("info"), dict) else {}, names),
     }
 
@@ -232,8 +250,11 @@ def stats(sessions: list[dict], price) -> dict:
     cash = sum(s["cash"] for s in sessions)
     quests = sum(s["quests"] for s in sessions)
     rows: dict[str, dict] = {}
+    skip = worthless(sessions, price)
     for s in sessions:
         for iid, e in s["loot"].items():
+            if iid in skip:
+                continue
             r = rows.get(iid)
             if not r:
                 r = rows[iid] = {"id": int(iid), "name": e.get("name") or "", "n": 0, "then": 0, "vendor": e.get("vendor"),
@@ -302,6 +323,7 @@ def sources(sessions: list[dict], price) -> list[dict]:
                 r["times"] += times
                 r["name"] = r["name"] or iname
     rows = []
+    keep = {REAL} | {i for s in sessions for i, e in s["loot"].items() if e["then"]}
     for g in out.values():
         per_session = g.pop("_s").values()
         g["killed"] = sum(k for _, k in per_session)
@@ -318,6 +340,7 @@ def sources(sessions: list[dict], price) -> list[dict]:
                 r["now"] = r["each_now"] * r["n"]
             r["chance"] = min(1.0, r["times"] / g["base"]) if g["base"] else None
             r["per"] = r["n"] / g["base"] if g["base"] else None
+        items = [r for r in items if r["now"] or str(r["id"]) in keep]        # worth nothing: left out
         g["now"] = sum(r["now"] for r in items)
         g["each"] = g["now"] / g["base"] if g["base"] else 0
         for r in items:
@@ -369,17 +392,20 @@ def net_each(vendor: int, ah: int | None, cut: float) -> int:
 def runs(sessions: list[dict], price, cut: float = 0.05, binds: dict | None = None, seen_on_ah=None) -> dict:
     """The Items view (owner's ask, 1.56.0): one row per session and a column per item, gear combined by how it
     binds, plus the average run. -> {"cols": [{"key", "name", "id", "n", "avg", "in", "now", "net", "then",
-    "each_now", "listed", "q", "pieces"}], "rows": [run], "avg": run or None}, most valuable column first, newest run
-    first; a run = {"id", "t0", "char", "dur", "cash", "quests", "now", "gph", "cells": {key: count},
+    "each_now", "listed", "q", "pieces"}], "rows": [run], "avg": run or None}, reals first, then the most valuable column, newest
+    run first; a run = {"id", "t0", "char", "dur", "cash", "quests", "now", "gph", "cells": {key: count},
     "worth": {key: copper}}. now = drops at today's prices + gold looted (+ quest gold), as in stats()."""
     binds = binds or {}
     cols: dict[str, dict] = {}
     rows = []
+    skip = worthless(sessions, price)
     for s in sorted(sessions, key=lambda s: -s["t1"]):
         run = {"id": s["id"], "t0": s["t0"], "char": s["char"], "dur": s["dur"], "cash": s["cash"],
                "quests": s["quests"], "cells": {}, "worth": {}, "gear": boss_gear(s)}
         run["luck"] = run["gear"][0] / run["gear"][1] if run["gear"] else None       # share of boss gear won
         for iid, e in s["loot"].items():
+            if iid in skip:
+                continue
             ah = None if e.get("q") == 0 else price(int(iid))
             each = each_now(e, ah)
             key = gear_column(iid, e, binds.get(iid), ah is not None or bool(seen_on_ah and seen_on_ah(iid))) or iid
@@ -405,9 +431,10 @@ def runs(sessions: list[dict], price, cut: float = 0.05, binds: dict | None = No
         run["gph"] = run["now"] * 3600 / run["dur"] if run["dur"] else None
         rows.append(run)
     n = len(rows)
-    out = sorted(cols.values(), key=lambda c: (-c["now"], -c["n"], c["name"]))
+    out = sorted(cols.values(), key=lambda c: (c["key"] != REAL, -c["now"], -c["n"], c["name"]))
     for c in out:
-        c["avg"] = c["n"] / n
+        of = sum(1 for s in sessions if s.get("reals") is not None) if c["key"] == REAL else n
+        c["avg"] = c["n"] / max(1, of)                       # reals: per run that recorded them
         c["pieces"] = sorted(c["pieces"].values(), key=lambda p: -p["now"])
     avg = None
     if n:

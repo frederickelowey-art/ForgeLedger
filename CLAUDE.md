@@ -369,7 +369,10 @@ that context.
   Gold now read 0: GetMoney() is 0 at logout, so every log ended in 0; the addon skips it, ledger.real_gold drops old ones.
   Market tab: "Market" and "ForgeLedger" columns equalled the cheapest listing for most items (owner noticed), now "Usual
   price" (7-day median daily low) and "vs usual", from the addon's own `daily` too (ingame_daily.json, ledger.ingame_daily).
-  To screenshot the app, use PrintWindow on an alpha-0 window, not the screen (the owner is often in game). Ledger.lua also
+  To screenshot the app, use PrintWindow on an alpha-0 window, not the screen (the owner is often in game).
+  1.57.0 (owner's ask): Grind spots leave out items worth nothing now and when looted (grind.worthless), except reals
+  (Tarnished Undermine Real, currency 3469; Farm.lua counts CURRENCY_DISPLAY_UPDATE gains as session "reals", the app keeps them
+  in loot under the old item id 226404, first column). Not run in game yet. Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies

@@ -3185,6 +3185,11 @@ class App(tk.Tk):
                   ("Collected in all", f"{c['n']:,}", TEXT)]
         if not combined:
             lines.append(("Price now", gold(c["each_now"]) + ("" if c["listed"] else " (vendor)"), TEXT))
+        if key == grind_mod.REAL:
+            lines[-1] = ("Runs they came in", f"{c['in']} of {len(t['rows'])}", TEXT)
+            if run:
+                lines[0] = ("This run", f"{run['cells'].get(key, 0):,}", GOLD_SOFT)
+            return c["name"], self.quality_color(c["id"]), lines + ["A currency: no gold value, so not in the totals."]
         lines += [("Total value", gold(c["now"]), GOLD_SOFT),
                   (f"Net, after the {cut:.0%} cut", gold(c["net"]), GOOD),
                   ("Value when looted", gold(c["then"]), MUTED)]
@@ -3333,7 +3338,7 @@ class App(tk.Tk):
             f"ForgeLedger farming meter (/forgeledger farm) and End when you're done; the session comes here after "
             f"the next /reload or logout, filed by where you were and what you killed or gathered. Worth now = the "
             f"higher of the vendor price and ForgeLedger's auction price today; then = the same when you farmed it. "
-            f"Total = drops + raw gold, before the auction house's cut. Items: a row per run. Farm: what each mob, vein, "
+            f"Total = drops + raw gold, before the auction house's cut; items worth nothing are left out, except reals. Items: a row per run. Farm: what each mob, vein, "
             f"plant and chest dropped, taken or not; a drop's chance is out of the kills (in dungeons, where the game "
             f"hides who died, out of the corpses you looted, so it reads high).") if sessions else
             "No farming sessions yet. In game, press Start on the ForgeLedger farming meter (/forgeledger farm) "
@@ -3403,6 +3408,7 @@ class App(tk.Tk):
         rows = []
         for i, r in enumerate(items):
             money = r.get("money")
+            real = str(r["id"]) == grind_mod.REAL             # a currency: a count, no gold
             name = r["name"] or (self.item_name(r["id"]) if r["id"] > 0 else "")
             rows.append({"iid": f"gi:{r['id']}", "stripe": i % 2 == 1, "icon": self._icon("coin" if money else r["id"]),
                          "cells": [
@@ -3410,12 +3416,12 @@ class App(tk.Tk):
                 ("—" if money else f"{r['n']:,}", TEXT),
                 (self._pct(r["chance"]) if r["chance"] else "—", TEXT),
                 (f"{r['per_hour']:,.0f}" if r.get("per_hour") else "—", MUTED),
-                ("—" if money else engine.gold_short(r["each_now"]) + ("" if r.get("listed") else " v"),
+                ("—" if money or real else engine.gold_short(r["each_now"]) + ("" if r.get("listed") else " v"),
                  TEXT if money or r.get("listed") else MUTED),
-                (engine.gold_short(r["now"]), GOLD_SOFT),
-                ("—" if money else engine.gold_short(r["each_then"]), MUTED),
-                (engine.gold_short(r["then"]), TEXT),
-                (f"{r['share'] * 100:.1f}%", GOOD if r["share"] >= 0.2 else TEXT)]})
+                ("—" if real else engine.gold_short(r["now"]), GOLD_SOFT),
+                ("—" if money or real else engine.gold_short(r["each_then"]), MUTED),
+                ("—" if real else engine.gold_short(r["then"]), TEXT),
+                ("—" if real else f"{r['share'] * 100:.1f}%", GOOD if r["share"] >= 0.2 else TEXT)]})
         self.git.set_sort(key, desc)
         self.git.set_rows(rows)
 

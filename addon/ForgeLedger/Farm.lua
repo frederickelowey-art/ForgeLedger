@@ -193,6 +193,7 @@ local function saveSession(s)
     loot = loot, names = s.names or {}, kills = s.kills or {}, subs = s.subs or {}, zones = s.zones or {},
     casts = s.casts or {}, inst = s.inst or {},
     src = ns.Farm.PackSources and ns.Farm.PackSources(s) or {}, info = s.meta or {},
+    reals = s.reals or 0,
     rolls = ns.Farm.PackRolls and ns.Farm.PackRolls(s) or {},
   }
   while #d.farm > 100 do table.remove(d.farm, 1) end
@@ -573,6 +574,14 @@ local function onRoll(enc, list)
   end
 end
 
+-- Tarnished Undermine Reals (owner's ask, 1.57.0): a currency on Forever, so no loot message counts them
+local REAL = 3469
+local function onCurrency(id, change)
+  id, change = plain(id), plain(change)
+  if id ~= REAL or type(change) ~= "number" or change <= 0 or not o().on then return end
+  o().s.reals = (o().s.reals or 0) + change
+end
+
 local function onBoss(id, name)
   id, name = plain(id), plain(name)
   if not (o().on and id) then return end
@@ -640,7 +649,7 @@ for _, e in ipairs({ "PLAYER_LOGIN", "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_
                      "TRADE_CLOSED", "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE",
                      "UNIT_SPELLCAST_SUCCEEDED", "UNIT_SPELLCAST_SENT", "LOOT_READY", "LOOT_OPENED",
                      "PLAYER_TARGET_CHANGED", "UPDATE_MOUSEOVER_UNIT",
-                     "LOOT_HISTORY_UPDATE_DROP", "ENCOUNTER_END", "BOSS_KILL" }) do
+                     "CURRENCY_DISPLAY_UPDATE", "LOOT_HISTORY_UPDATE_DROP", "ENCOUNTER_END", "BOSS_KILL" }) do
   pcall(ev.RegisterEvent, ev, e)
 end
 local logout = false
@@ -655,6 +664,7 @@ ev:SetScript("OnEvent", function(_, event, a1, a2, a3, _, a5)
     if event == "CHAT_MSG_LOOT" then onLoot(a1)
     elseif event == "LOOT_READY" or event == "LOOT_OPENED" then onLootWindow()
     elseif event == "LOOT_HISTORY_UPDATE_DROP" then onRoll(a1, a2)
+    elseif event == "CURRENCY_DISPLAY_UPDATE" then onCurrency(a1, a3)
     elseif event == "BOSS_KILL" then onBoss(a1, a2)
     elseif event == "ENCOUNTER_END" then if plain(a5) == 1 then onBoss(a1, a2) end
     elseif event == "PLAYER_TARGET_CHANGED" then if o().on then learnUnit("target") end
