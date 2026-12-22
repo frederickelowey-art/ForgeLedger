@@ -9,6 +9,11 @@ zones = {zone: events}, casts = {spell name: n} (gathering / fishing / opening),
 The kind: Dungeon (kills inside an instance), Fishing, Gathering (mining / herbalism casts, or herbs and ore making
 the value with few kills), Mob grinding (kills), else Other. The spot: the sub-zone where most happened (when it holds
 at least 40% of it), else the zone; for kills also the mobs (the name most of them share, e.g. "Winterfall").
+
+Sources (owner's ask, 1.55.0): src = ["kind|id|name|n|opened|item=count=openings;..."], what each mob, vein, herb, chest
+or fishing spot had in its loot window (item 0 = copper), info = {item id: "vendor:class:subclass:quality"}. A corpse
+without loot can't be opened, so a mob's base for drop chances is its kills by name when the game gave them (it hides
+them in dungeons), else the corpses looted. Sessions from before that have no "src".
 """
 
 from __future__ import annotations
@@ -39,6 +44,32 @@ def _counts(v) -> dict:
     return {str(k): _num(n) for k, n in v.items() if _num(n) > 0}
 
 
+SOURCE_KINDS = {"mob": ("Mob", "looted"), "skin": ("Skinned / harvested", "skinned"), "vein": ("Vein", "mined"),
+                "herb": ("Herb", "picked"), "fish": ("Fishing", "catches"), "chest": ("Chest / object", "opened"),
+                "item": ("Opened item", "opened")}
+
+
+def _sources(raw, info, names: dict) -> list[dict] | None:
+    """The saved "src" rows -> [{"k", "id", "name", "n", "o", "items": {item id: [count, openings, vendor, quality,
+    name]}}]; None when the session has none recorded."""
+    if raw is None:
+        return None
+    out = []
+    for row in (raw.values() if isinstance(raw, dict) else raw if isinstance(raw, list) else []):
+        p = str(row).split("|")
+        if len(p) != 6 or p[0] not in SOURCE_KINDS:
+            continue
+        items = {}
+        for part in p[5].split(";"):
+            b = part.split("=")
+            if len(b) != 3 or _num(b[1]) <= 0:
+                continue
+            m = (str(info.get(_num(b[0]), info.get(b[0], ""))) .split(":") + [""] * 4)[:4]
+            items[str(_num(b[0]))] = [_num(b[1]), _num(b[2]), _num(m[0]), _num(m[3], None), names.get(b[0], "")]
+        out.append({"k": p[0], "id": _num(p[1]), "name": p[2], "n": _num(p[3]), "o": _num(p[4]), "items": items})
+    return out
+
+
 def normalize(raw: dict) -> dict | None:
     """One session as parse_saved reads it -> plain JSON. None when it isn't one."""
     if not isinstance(raw, dict) or not raw.get("t1"):
@@ -65,6 +96,7 @@ def normalize(raw: dict) -> dict | None:
         "zone": raw.get("zone") or "", "loot": loot, "kills": _counts(raw.get("kills")),
         "subs": _counts(raw.get("subs")), "zones": _counts(raw.get("zones")),
         "casts": _counts(raw.get("casts")), "inst": _counts(raw.get("inst")),
+        "src": _sources(raw.get("src"), raw.get("info") if isinstance(raw.get("info"), dict) else {}, names),
     }
 
 
@@ -216,6 +248,71 @@ def stats(sessions: list[dict], price) -> dict:
             "gph_then": total_then / hours if hours else None, "mobs": mobs,
             "mobs_ph": mobs / hours if hours else None, "xp": xp, "xp_ph": xp / hours if hours else None,
             "items": items, "kills": kills, "looted": sum(s["n"] for s in sessions)}
+
+
+def sources(sessions: list[dict], price) -> list[dict]:
+    """What dropped what over sessions, most valuable source first (at today's prices):
+    [{"k", "id", "name", "n", "o", "base", "killed", "now", "each", "items": [{"id", "name", "n", "chance", "per",
+    "each_now", "now", "listed", "money", "share"}]}]. base = what a drop chance is out of: kills for a mob the
+    game named, the corpses looted otherwise, and for veins and the like the times opened."""
+    out: dict[tuple, dict] = {}
+    names: dict[tuple, str] = {}
+    for s in sessions:
+        for e in s.get("src") or []:
+            if e["name"]:
+                names[(e["k"] in ("mob", "skin"), e["id"])] = e["name"]
+    for s in sessions:
+        for e in s.get("src") or []:
+            name = e["name"] or (names.get((e["k"] in ("mob", "skin"), e["id"]), "") if e["id"] else "")
+            # several creature ids can share a name (levels); kills are known by name only
+            key = (e["k"], name or e["id"])
+            g = out.setdefault(key, {"k": e["k"], "id": e["id"], "name": name, "n": 0, "o": 0, "killed": 0,
+                                     "base": 0, "items": {}, "_s": {}})
+            g["n"] += e["n"]
+            g["o"] += e["o"]
+            g["_s"].setdefault(s["id"], [0, (s.get("kills") or {}).get(name, 0) if e["k"] == "mob" else 0])[0] += \
+                e["n"] if e["k"] == "mob" else e["o"]
+            for iid, (n, times, vendor, q, iname) in e["items"].items():
+                r = g["items"].setdefault(iid, {"id": int(iid), "name": "", "n": 0, "times": 0, "vendor": vendor, "q": q})
+                r["n"] += n
+                r["times"] += times
+                r["name"] = r["name"] or iname
+    rows = []
+    for g in out.values():
+        per_session = g.pop("_s").values()
+        g["killed"] = sum(k for _, k in per_session)
+        g["base"] = sum(max(n, k) for n, k in per_session)
+        items = list(g["items"].values())
+        for r in items:
+            r["money"] = r["id"] == 0
+            if r["money"]:
+                r["name"], r["now"], r["each_now"], r["listed"] = "Gold", r["n"], None, True
+            else:
+                ah = price(r["id"])
+                r["listed"] = ah is not None
+                r["each_now"] = each_now(r, ah)
+                r["now"] = r["each_now"] * r["n"]
+            r["chance"] = min(1.0, r["times"] / g["base"]) if g["base"] else None
+            r["per"] = r["n"] / g["base"] if g["base"] else None
+        g["now"] = sum(r["now"] for r in items)
+        g["each"] = g["now"] / g["base"] if g["base"] else 0
+        for r in items:
+            r["share"] = r["now"] / g["now"] if g["now"] else 0
+        g["items"] = sorted(items, key=lambda r: (-r["now"], -r["n"]))
+        g["label"] = g["name"] or (f"{SOURCE_KINDS[g['k']][0]} #{g['id']}" if g["id"] else SOURCE_KINDS[g["k"]][0])
+        rows.append(g)
+    rows.sort(key=lambda g: (-g["now"], g["label"]))
+    return rows
+
+
+def source_text(g: dict) -> str:
+    """"57 killed, 41 looted" / "12 veins, mined 30 times" / "8 opened"."""
+    if g["k"] == "mob":
+        return (f"{g['killed']:,} killed, " if g["killed"] else "") + f"{g['n']:,} looted"
+    if g["k"] == "vein":
+        t = f"{g['n']:,} vein{'s' if g['n'] != 1 else ''}"
+        return t + (f", mined {g['o']:,} times" if g["o"] != g["n"] else "")
+    return f"{g['o']:,} {SOURCE_KINDS[g['k']][1]}"
 
 
 def spots(sessions: list[dict]) -> dict[str, dict]:

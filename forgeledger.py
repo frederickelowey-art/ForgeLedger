@@ -133,7 +133,7 @@ class App(tk.Tk):
         self.sort = {"crafts": ("profit", True), "recipes": ("req", False), "plan": ("gold", True),
                      "gathering": ("need", False), "ledger": ("revenue", True),
                      "market": ("sold", True), "grind": ("gph_now", True),
-                     "grind_items": ("now", True), "arb": ("profit", True),
+                     "grind_items": ("now", True), "grind_src": ("now", True), "arb": ("profit", True),
                      "flips": ("t", True), "flips_open": ("t", True)}
         self.selected = None
         self.remote_version = None
@@ -2979,8 +2979,71 @@ class App(tk.Tk):
                  ("then", "Worth then", 92, "e", False), ("share", "Of the gold", 76, "e", False)]
         self.git = ui.Table(page, icols, self.f,
                             on_sort=lambda k: self._sort_by("grind_items", k, self._fill_grind_items))
-        self.git.pack(fill="both", expand=True, padx=12, pady=(0, 8))
+        # the same drops by what dropped them (owner's ask, 1.55.0)
+        scols = [("item", "Dropped by", 220, "w", True), ("n", "Dropped", 70, "e", False),
+                 ("chance", "Chance", 70, "e", False), ("per", "Average each", 88, "e", False),
+                 ("each_now", "Each now", 84, "e", False), ("now", "Worth now", 92, "e", False),
+                 ("share", "Of its gold", 80, "e", False)]
+        self.gis = ui.Table(page, scols, self.f,
+                            on_sort=lambda k: self._sort_by("grind_src", k, self._fill_grind_items))
+        chips = ui.Flow(page)
+        chips.pack(fill="x", padx=12, pady=(0, 4))
+        self.gs_view = self.settings.get("grind_view") or "items"
+        self.gs_view_vars = {}
+
+        def view(k):
+            def fn():
+                self.gs_view = k
+                for kk, v in self.gs_view_vars.items():
+                    v.set(kk == k)
+                self.settings["grind_view"] = k
+                store.save_settings(self.settings)
+                self._fill_grind_items()
+            return fn
+        for k, label in (("items", "All drops"), ("src", "By mob, vein or chest")):
+            v = tk.BooleanVar(value=k == self.gs_view)
+            self.gs_view_vars[k] = v
+            chips.add(ui.Chip(chips, label, GOLD, v, self.f, view(k)))
+        (self.gis if self.gs_view == "src" else self.git).pack(fill="both", expand=True, padx=12, pady=(0, 8))
         return page
+
+    def _grind_sources(self, g):
+        sessions = [s for s in g["sessions"] if not self.gs_session or s["id"] == self.gs_session]
+        return sessions, grind_mod.sources(sessions, self._grind_price)
+
+    def _fill_grind_sources(self, g):
+        """The drops grouped by mob, vein, herb, chest...: a header row each, its items under it."""
+        sessions, groups = self._grind_sources(g)
+        without = sum(1 for s in sessions if s.get("src") is None)
+        key, desc = self.sort["grind_src"]
+        rows = []
+        for src in groups:
+            kind = grind_mod.SOURCE_KINDS[src["k"]][0]
+            rows.append({"section": src["label"], "color": GOLD, "sub":
+                         (f"{kind} · " if src["k"] in ("mob", "skin") else "") + f"{grind_mod.source_text(src)} · {engine.gold_short(src['each'])} each, "
+                         f"{engine.gold_short(src['now'])} in all"})
+            keyf = (lambda r: r["name"].lower()) if key == "item" else \
+                (lambda r: r.get(key) if r.get(key) is not None else float("-inf"))
+            for i, r in enumerate(sorted(src["items"], key=keyf, reverse=desc)):
+                money = r["money"]
+                ch, per = r["chance"], r["per"]
+                rows.append({"iid": f"gs:{src['k']}:{src['label']}:{r['id']}", "stripe": i % 2 == 1, "cells": [
+                    (r["name"] or self.item_name(r["id"]), GOLD_SOFT if money else self.quality_color(r["id"])),
+                    ("—" if money else f"{r['n']:,}", TEXT),
+                    (f"{ch * 100:.0f}%" if ch and ch >= 0.0995 else f"{ch * 100:.1f}%" if ch else "—", TEXT),
+                    (engine.gold_short(per) if money and per else f"{per:.2f}" if per else "—", MUTED),
+                    ("—" if money else engine.gold_short(r["each_now"]) + ("" if r["listed"] else " v"),
+                     TEXT if money or r["listed"] else MUTED),
+                    (engine.gold_short(r["now"]), GOLD_SOFT),
+                    (f"{r['share'] * 100:.1f}%", GOOD if r["share"] >= 0.2 else TEXT)]})
+        if not rows:
+            rows.append({"section": "No sources recorded here", "color": MUTED, "sub":
+                         "sessions ended with addon 1.41.0 or later show what each mob, vein or chest dropped"})
+        elif without:
+            rows.append({"section": f"{without} older session{'s' if without != 1 else ''} not included", "color": MUTED,
+                         "sub": "recorded before the addon kept track of sources"})
+        self.gis.set_sort(key, desc)
+        self.gis.set_rows(rows)
 
     def _grind_price(self, iid):
         field = self.settings.get("price_field", "smart")
@@ -3061,7 +3124,9 @@ class App(tk.Tk):
             f"the next /reload or logout, filed by where you were and what you killed or gathered. Worth now = the "
             f"higher of the vendor price and ForgeLedger's auction price today; then = the same when you farmed it. "
             f"Before the auction house's cut; \"v\" = not on the auction house now, so the vendor price. Click a spot "
-            f"for its drops, a session on the left for just that one.") if sessions else
+            f"for its drops, a session on the left for just that one. \"By mob, vein or chest\" groups the drops by what "
+            f"dropped them: everything its loot window held, taken or not. Chance = how often it dropped, out of the "
+            f"kills (in dungeons, where the game hides who died, out of the corpses you looted, so it reads high).") if sessions else
             "No farming sessions yet. In game, press Start on the ForgeLedger farming meter (/forgeledger farm) "
             "and End when you're done; the session comes here after the next /reload or logout, filed under the "
             "spot and the kind of farm it was.")
@@ -3092,12 +3157,19 @@ class App(tk.Tk):
         if not hasattr(self, "git"):
             return
         g, st = self._grind_current()
+        shown, hidden = (self.gis, self.git) if self.gs_view == "src" else (self.git, self.gis)
+        hidden.pack_forget()
+        shown.pack(fill="both", expand=True, padx=12, pady=(0, 8))
         if not g:
             self.git.set_rows([])
+            self.gis.set_rows([])
             self.gs_items_head.s.configure(text="pick a spot")
             return
         which = "one session" if self.gs_session else f"{st['sessions']} session{'s' if st['sessions'] != 1 else ''}"
         self.gs_items_head.s.configure(text=f"{g['spot']} · {which} · {self._hm(st['dur'])}")
+        if self.gs_view == "src":
+            self._fill_grind_sources(g)
+            return
         key, desc = self.sort["grind_items"]
         items = list(st["items"])
         keyf = (lambda r: r["name"].lower()) if key == "item" else \
@@ -3212,6 +3284,11 @@ class App(tk.Tk):
             ui.Section(d, "Killed", self.f, f"{st['mobs']:,} mobs").pack(fill="x", padx=14, pady=(10, 4))
             for name, n in sorted(st["kills"].items(), key=lambda kv: -kv[1])[:12]:
                 line(name, f"{n:,}", MUTED)
+        found = self._grind_sources(g)[1]
+        if found:
+            ui.Section(d, "Looted and gathered", self.f, "worth each, now").pack(fill="x", padx=14, pady=(10, 4))
+            for src in found[:20]:
+                line(src["label"], f"{grind_mod.source_text(src)} · {engine.gold_short(src['each'])}", MUTED)
 
     def _item_index_if_due(self):
         """Every item's name and type from Blizzard's item search, weekly (~18 requests, ~15 s)."""

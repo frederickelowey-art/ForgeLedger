@@ -1105,6 +1105,30 @@ class GrindTests(unittest.TestCase):
         raw.update(kw)
         return grind.normalize(raw)
 
+    def test_sources(self):
+        from fl import grind
+        s = self.session(kills={"Winterfall Ursa": 40}, info={5001: "100:15:0:1", 2770: "5:7:7:1"},
+                         names={5001: "Winterfall E'ko", 2770: "Copper Ore"},
+                         src=["mob|7440|Winterfall Ursa|20|20|5001=12=10;0=5000=20",
+                              "mob|7441|Winterfall Ursa|10|10|5001=6=6",
+                              "vein|1731|Copper Vein|3|7|2770=14=7", "skin|7440|Winterfall Ursa|2|2|",
+                              "bogus|1|x|1|1|1=1=1", "mob|1"])
+        got = {(g["k"], g["name"]): g for g in grind.sources([s], {5001: 3000, 2770: 50}.get)}
+        self.assertEqual(sorted(got), [("mob", "Winterfall Ursa"), ("skin", "Winterfall Ursa"), ("vein", "Copper Vein")])
+        m = got[("mob", "Winterfall Ursa")]
+        self.assertEqual((m["n"], m["killed"], m["base"]), (30, 40, 40))         # the chance is out of the kills
+        items = {r["id"]: r for r in m["items"]}
+        self.assertEqual((items[5001]["n"], items[5001]["chance"], items[5001]["now"]), (18, 0.4, 54000))
+        self.assertEqual((items[0]["now"], items[0]["money"]), (5000, True))
+        v = got[("vein", "Copper Vein")]
+        self.assertEqual((v["n"], v["o"], v["items"][0]["per"]), (3, 7, 2.0))
+        self.assertEqual(grind.source_text(v), "3 veins, mined 7 times")
+        # the same mob in a dungeon: no names for kills, so out of the corpses looted
+        d = self.session(t0=9000, t1=9900, kills={}, src=["mob|7440||10|10|5001=5=5"], info={}, names={})
+        both = [g for g in grind.sources([s, d], {}.get) if g["k"] == "mob"]
+        self.assertEqual([(g["name"], g["base"]) for g in both], [("Winterfall Ursa", 50)])
+        self.assertIsNone(self.session()["src"])                                  # older sessions
+
     def test_delete_spot(self):
         import copy
         from unittest import mock

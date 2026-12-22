@@ -14,6 +14,9 @@
 -- stops it). End saves the session in ForgeLedgerDB.farm with what the app needs to file it under a grind spot
 -- (fl/grind.py): drops with their value then, vendor price and item class, mobs killed by name, sub-zones,
 -- gathering / fishing casts and instances. The app takes them like the scans (collect), then they go here.
+--
+-- Sources (owner's ask, 1.55.0): what each mob, vein, herb, chest or fishing spot dropped, from the loot window
+-- (GetLootSourceInfo gives the corpse or node behind every slot), in s.src; see "what dropped what" below.
 
 local _, ns = ...
 
@@ -189,6 +192,7 @@ local function saveSession(s)
     vendor = s.vendor or 0, mobs = s.mobs or 0, n = s.n or 0, xp = s.xp or 0, zone = s.zone,
     loot = loot, names = s.names or {}, kills = s.kills or {}, subs = s.subs or {}, zones = s.zones or {},
     casts = s.casts or {}, inst = s.inst or {},
+    src = ns.Farm.PackSources and ns.Farm.PackSources(s) or {}, info = s.meta or {},
   }
   while #d.farm > 100 do table.remove(d.farm, 1) end
   return true
@@ -201,6 +205,7 @@ function ns.Farm.Finish()
     ns.say("farming session saved: the app files it under Grind spots after your next /reload or logout.")
   end
   f.s = newRec()
+  if ns.Farm.ForgetSources then ns.Farm.ForgetSources() end
   f.on, f.paused, f.last = false, false, nil
   refresh()
 end
@@ -381,6 +386,142 @@ local enemies, xpWas = {}, nil
 local CASTS = { ["Mining"] = true, ["Herb Gathering"] = true, ["Herbalism"] = true, ["Skinning"] = true,
                 ["Fishing"] = true, ["Disenchant"] = true, ["Opening"] = true, ["Pick Lock"] = true }
 
+-- for the app: vendor price, item class / subclass and quality, and the name from the link
+local function noteItem(id, link, vendor)
+  local s = o().s
+  s.meta, s.names = s.meta or {}, s.names or {}
+  if not vendor then vendor = select(2, ns.ItemValue(id)) end
+  local _, _, _, _, _, cls, sub = (C_Item and C_Item.GetItemInfoInstant or GetItemInfoInstant)(id)
+  s.meta[id] = vendor .. ":" .. (cls or "") .. ":" .. (sub or "") .. ":" .. (select(3, GetInfo(id)) or "")
+  s.names[id] = link:match("%[(.-)%]") or s.names[id]
+end
+
+-- ------------------------------------------------------------------ what dropped what (1.55.0)
+-- s.src["kind:id"] = { k = kind, id = creature / object id, name, n = different corpses or nodes, o = times opened
+-- (a vein can be mined several times), items = { [item id] = { how many, in how many openings } } }; item 0 = copper.
+-- Kinds: mob, skin (skinned or harvested corpse), vein, herb, fish, chest (any other object), item (opened item).
+-- Counts what was in the loot window, taken or not. Values the game keeps secret are skipped.
+local seen, nodeSeen, guidCast, srcNames = {}, {}, {}, {}
+local lastCast, castTarget, castNo = nil, nil, 0
+local GATHER_KIND = { ["Mining"] = "vein", ["Herb Gathering"] = "herb", ["Herbalism"] = "herb" }
+
+local function plain(v)
+  if v == nil or issecret(v) or not canaccess(v) then return nil end
+  return v
+end
+
+local function guidParts(guid)
+  local typ, _, _, _, _, id = strsplit("-", guid)
+  return typ, tonumber(id) or 0
+end
+
+local function sourceName(guid, typ, id)
+  local key = typ .. id
+  if id > 0 and srcNames[key] then return srcNames[key] end
+  local ok, name = pcall(function() return UnitNameFromGUID and UnitNameFromGUID(guid) end)
+  name = ok and plain(name) or nil
+  if type(name) ~= "string" or name == "" or name == UNKNOWNOBJECT then name = nil end
+  if name and id > 0 then srcNames[key] = name end
+  return name
+end
+
+-- creature names by id, for corpses the game no longer names
+local function learnUnit(unit)
+  local guid = plain(UnitGUID(unit))
+  local name = guid and plain(UnitName(unit))
+  if not name or name == "" then return end
+  local typ, id = guidParts(guid)
+  if (typ == "Creature" or typ == "Vehicle") and id > 0 then srcNames[typ .. id] = name end
+end
+
+local function onLootWindow()
+  if not (o().on and GetNumLootItems and GetLootSourceInfo) then return end
+  local count = plain(GetNumLootItems())
+  if not count or count < 1 then return end
+  -- { [guid] = { [item id] = how many } }: one window can hold several corpses, and an item several slots
+  local per = {}
+  for slot = 1, count do
+    local id
+    local typ = plain(GetLootSlotType and GetLootSlotType(slot))
+    if typ == ((Enum and Enum.LootSlotType and Enum.LootSlotType.Money) or LOOT_SLOT_MONEY or 2) then
+      id = 0
+    else
+      local link = plain(GetLootSlotLink(slot))
+      id = link and tonumber(link:match("item:(%d+)"))
+      if id then noteItem(id, link) end
+    end
+    if id then
+      local src = { GetLootSourceInfo(slot) }
+      for i = 1, #src, 2 do
+        local guid, n = plain(src[i]), plain(src[i + 1])
+        if type(guid) == "string" and type(n) == "number" and n > 0 then
+          per[guid] = per[guid] or {}
+          per[guid][id] = (per[guid][id] or 0) + n
+        end
+      end
+    end
+  end
+  local fishing = IsFishingLoot and plain(IsFishingLoot())
+  local s = o().s
+  s.src = s.src or {}
+  for guid, items in pairs(per) do
+    -- a gathering cast just before belongs to the one thing it opened; each such cast is a new opening
+    if lastCast and not lastCast.used and GetTime() - lastCast.t < 5 then
+      lastCast.used = true
+      guidCast[guid] = lastCast
+    end
+    local cast = guidCast[guid]
+    local typ, id = guidParts(guid)
+    local kind
+    if typ == "Creature" or typ == "Vehicle" then
+      kind = cast and (cast.name == "Skinning" or GATHER_KIND[cast.name]) and "skin" or "mob"
+    elseif typ == "GameObject" then
+      kind = fishing and "fish" or (cast and GATHER_KIND[cast.name]) or "chest"
+    elseif typ == "Item" then
+      kind, id = "item", 0
+    end
+    if kind then
+      local name = sourceName(guid, typ, id) or (typ == "GameObject" and cast and cast.target) or nil
+      local key = kind .. ":" .. id
+      local e = s.src[key]
+      if not e then e = { k = kind, id = id, t = typ, n = 0, o = 0, items = {} }; s.src[key] = e end
+      e.name = e.name or name
+      if not nodeSeen[kind .. guid] then nodeSeen[kind .. guid] = true; e.n = e.n + 1 end
+      local open = guid .. "#" .. (cast and cast.no or 0)
+      local had = seen[open]
+      if not had then had = {}; seen[open] = had; e.o = e.o + 1 end
+      -- LOOT_READY and LOOT_OPENED both come, and a corpse can be opened again: only what's new counts
+      for item, n in pairs(items) do
+        local was = had[item] or 0
+        if n > was then
+          local x = e.items[item]
+          if not x then x = { 0, 0 }; e.items[item] = x end
+          x[1] = x[1] + n - was
+          if was == 0 then x[2] = x[2] + 1 end
+          had[item] = n
+        end
+      end
+    end
+  end
+end
+
+-- for the saved session: { "kind|id|name|n|o|item=count=openings;..." }
+function ns.Farm.PackSources(s)
+  local out = {}
+  for _, e in pairs(s.src or {}) do
+    local items = {}
+    for id, x in pairs(e.items) do items[#items + 1] = id .. "=" .. x[1] .. "=" .. x[2] end
+    local name = e.name or srcNames[(e.t or "") .. e.id] or ""
+    out[#out + 1] = table.concat({ e.k, e.id, (name:gsub("|", "")), e.n, e.o, table.concat(items, ";") }, "|")
+  end
+  return out
+end
+
+function ns.Farm.ForgetSources()
+  wipe(seen); wipe(nodeSeen); wipe(guidCast)
+  lastCast = nil
+end
+
 local function onLoot(msg)
   if issecret(msg) or not canaccess(msg) then return end
   for i, p in ipairs(LOOT) do
@@ -393,12 +534,7 @@ local function onLoot(msg)
       local each, vendor = ns.ItemValue(id)
       if not o().on then return end
       add("items", each * n, id, n, vendor * n)
-      -- for the app: vendor price, item class / subclass and quality, and the name from the link
-      local s = o().s
-      s.meta, s.names = s.meta or {}, s.names or {}
-      local _, _, _, _, _, cls, sub = (C_Item and C_Item.GetItemInfoInstant or GetItemInfoInstant)(id)
-      s.meta[id] = vendor .. ":" .. (cls or "") .. ":" .. (sub or "") .. ":" .. (select(3, GetInfo(id)) or "")
-      s.names[id] = link:match("%[(.-)%]") or s.names[id]
+      noteItem(id, link, vendor)
       local min = o().notify
       if min and min >= 0 and each * n >= min then
         local q = select(3, GetInfo(id))
@@ -430,7 +566,8 @@ for _, e in ipairs({ "PLAYER_LOGIN", "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_
                      "QUEST_TURNED_IN", "CHAT_MSG_SYSTEM", "PLAYER_REGEN_ENABLED", "PLAYER_XP_UPDATE", "PLAYER_LEVEL_UP",
                      "PLAYER_LOGOUT", "UNIT_DIED", "UNIT_COMBAT", "MERCHANT_SHOW", "MERCHANT_CLOSED", "TRADE_SHOW",
                      "TRADE_CLOSED", "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE",
-                     "UNIT_SPELLCAST_SUCCEEDED" }) do
+                     "UNIT_SPELLCAST_SUCCEEDED", "UNIT_SPELLCAST_SENT", "LOOT_READY", "LOOT_OPENED",
+                     "PLAYER_TARGET_CHANGED", "UPDATE_MOUSEOVER_UNIT" }) do
   pcall(ev.RegisterEvent, ev, e)
 end
 local logout = false
@@ -443,6 +580,12 @@ end
 ev:SetScript("OnEvent", function(_, event, a1, a2, a3)
   local ok, err = pcall(function()
     if event == "CHAT_MSG_LOOT" then onLoot(a1)
+    elseif event == "LOOT_READY" or event == "LOOT_OPENED" then onLootWindow()
+    elseif event == "PLAYER_TARGET_CHANGED" then if o().on then learnUnit("target") end
+    elseif event == "UPDATE_MOUSEOVER_UNIT" then if o().on then learnUnit("mouseover") end
+    elseif event == "UNIT_SPELLCAST_SENT" then
+      -- unit, target name, cast, spell: the vein's or herb's name
+      if a1 == "player" then castTarget = plain(a2); if castTarget == "" then castTarget = nil end end
     elseif event == "CHAT_MSG_MONEY" then onMoney(a1)
     elseif event == "QUEST_TURNED_IN" then
       if a3 and not issecret(a3) and a3 > 0 then add("quests", a3) end
@@ -486,6 +629,10 @@ ev:SetScript("OnEvent", function(_, event, a1, a2, a3)
         local s = o().s
         s.casts = s.casts or {}
         s.casts[name] = (s.casts[name] or 0) + 1
+        if name ~= "Fishing" then
+          castNo = castNo + 1
+          lastCast = { name = name, t = GetTime(), no = castNo, target = castTarget }
+        end
       end
     elseif event == "PLAYER_REGEN_ENABLED" then
       wipe(enemies)
