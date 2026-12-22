@@ -1105,6 +1105,21 @@ class GrindTests(unittest.TestCase):
         raw.update(kw)
         return grind.normalize(raw)
 
+    def test_delete_spot(self):
+        import copy
+        from unittest import mock
+        from fl import grind
+        a, b = self.session(), self.session(t0=9000, t1=9600)
+        other = self.session(t0=20000, t1=20600, zones={"Felwood": 50}, subs={})
+        disk = {"sessions": [a, b, other]}
+        with mock.patch.object(grind.store, "_load", lambda f, d: copy.deepcopy(disk)), \
+                mock.patch.object(grind.store, "_save", lambda f, d: disk.update(d)):
+            g = next(g for g in grind.spots(disk["sessions"]).values() if g["zone"] == "Winterspring")
+            self.assertEqual(grind.forget([s["id"] for s in g["sessions"]]), 2)
+            self.assertEqual([s["id"] for s in disk["sessions"]], [other["id"]])
+            self.assertEqual(grind.forget("nope"), 0)
+            self.assertEqual(grind.forget(other["id"]), 1)
+
     def test_mob_grind(self):
         from fl import grind
         s = self.session()

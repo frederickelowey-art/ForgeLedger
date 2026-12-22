@@ -349,7 +349,9 @@ that context.
   lost column in both views; the Sell page's flip tile subtracts them (tooltip lists them and this post's deposit).
   Posts and cancels before addon 1.40.0 aren't known. 1.53.2 (owner: 12 Red Winter Clothes in the bags but not on the
   Sell list): `/forgeledger sellcheck [name]` prints every bag item the Sell list leaves out and why (isBound, isLocked,
-  IsSellItemValid false or erroring). Cause not known yet. Ledger.lua also
+  IsSellItemValid false or erroring). Cause not known yet. 1.54.0 (owner's ask): the Grind spots detail panel has
+  "Delete this spot" (all its sessions; a spot is only its sessions) and "Delete this session", both ask first
+  (grind.forget takes ids); collect() only takes sessions newer than `collected`, so deleted ones don't return. Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies

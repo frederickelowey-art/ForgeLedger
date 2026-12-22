@@ -83,10 +83,16 @@ def add(sessions: list[dict]) -> int:
     return len(new)
 
 
-def forget(session_id: str) -> None:
+def forget(session_ids) -> int:
+    """Delete sessions by id: one id, or several (a whole spot is its sessions). -> how many were deleted."""
+    ids = {session_ids} if isinstance(session_ids, str) else set(session_ids)
     data = load()
-    data["sessions"] = [s for s in data["sessions"] if s["id"] != session_id]
-    store._save(FILE, data)
+    keep = [s for s in data["sessions"] if s["id"] not in ids]
+    n = len(data["sessions"]) - len(keep)
+    if n:
+        data["sessions"] = keep
+        store._save(FILE, data)
+    return n
 
 
 def _top(counts: dict) -> tuple[str | None, float]:

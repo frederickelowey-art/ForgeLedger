@@ -3120,6 +3120,26 @@ class App(tk.Tk):
         self.git.set_sort(key, desc)
         self.git.set_rows(rows)
 
+    def _grind_delete(self, g, sid=None):
+        """Delete a whole spot (every session filed under it) or one of its sessions, after a yes."""
+        sessions = [s for s in g["sessions"] if sid is None or s["id"] == sid]
+        if not sessions:
+            return
+        n, dur = len(sessions), self._hm(sum(s["dur"] for s in sessions))
+        if sid is None:
+            title = "Delete this spot"
+            what = (f"Delete {' · '.join(x for x in (g['spot'], g['kind'], g['target']) if x)}, with its {n} "
+                    f"session{'s' if n != 1 else ''} ({dur})?")
+        else:
+            title = "Delete this session"
+            what = (f"Delete the {time.strftime('%d %b %H:%M', time.localtime(sessions[0]['t0']))} session "
+                    f"({dur}) from {g['spot']}?")
+        if not messagebox.askyesno(title, what + "\n\nThis can't be undone.", icon="warning", default="no"):
+            return
+        grind_mod.forget([s["id"] for s in sessions])
+        self.gs_session = None
+        self.fill_grind()
+
     def _grind_detail(self):
         if getattr(self, "current", None) != "grind":
             return
@@ -3164,6 +3184,14 @@ class App(tk.Tk):
                 for w in (row, a, b):
                     w.bind("<Button-1>", lambda e: on_click())
 
+        buttons = tk.Frame(d, bg=PANEL)
+        buttons.pack(fill="x", padx=14, pady=(2, 0))
+        ui.Button(buttons, "Delete this spot", lambda: self._grind_delete(g), self.f).pack(side="left")
+        if self.gs_session:
+            sid = self.gs_session
+            ui.Button(buttons, "Delete this session", lambda: self._grind_delete(g, sid), self.f).pack(
+                side="left", padx=(6, 0))
+
         ui.Section(d, "Sessions", self.f, "click one to see only it").pack(fill="x", padx=14, pady=(10, 4))
 
         def choose(sid):
@@ -3184,16 +3212,6 @@ class App(tk.Tk):
             ui.Section(d, "Killed", self.f, f"{st['mobs']:,} mobs").pack(fill="x", padx=14, pady=(10, 4))
             for name, n in sorted(st["kills"].items(), key=lambda kv: -kv[1])[:12]:
                 line(name, f"{n:,}", MUTED)
-        if self.gs_session:
-            def drop():
-                if messagebox.askyesno("Forget this session", "Remove this farming session from Grind spots?"):
-                    grind_mod.forget(self.gs_session)
-                    self.gs_session = None
-                    self.fill_grind()
-            b = tk.Label(d, text="Forget this session", bg=PANEL, fg=BAD, font=self.f.small, cursor="hand2",
-                         anchor="w")
-            b.pack(fill="x", padx=16, pady=(12, 14))
-            b.bind("<Button-1>", lambda e: drop())
 
     def _item_index_if_due(self):
         """Every item's name and type from Blizzard's item search, weekly (~18 requests, ~15 s)."""
