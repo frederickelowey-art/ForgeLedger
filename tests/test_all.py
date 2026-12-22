@@ -1183,6 +1183,48 @@ class GrindTests(unittest.TestCase):
         self.assertEqual({r["id"] for r in grind.stats([a, b], {}.get)["items"]}, {226404, 2589, 888})
         self.assertEqual([r["id"] for r in grind.sources([a], {}.get)[0]["items"]], [2589])
 
+    def test_overview(self):
+        from fl import grind, farmview
+        import datetime as dt
+        day = 86400
+        base = dt.datetime(2026, 12, 1, 12).timestamp()
+
+        def one(d, dur, cash, zone="Winterspring", n=10):
+            t0 = int(base + d * day)
+            return self.session(t0=t0, t1=t0 + dur, dur=dur, cash=cash, quests=0, zone=zone, zones={zone: 5}, subs={},
+                                inst={}, casts={}, kills={"Yeti": 20}, mobs=20, loot={2589: f"{n}:50:13:7:5:1"})
+        ses = [one(0, 3600, 1000), one(1, 3600, 3000), one(2, 1800, 2000), one(5, 300, 9000, "Tanaris"), one(5.1, 7200, 100, "Tanaris")]
+        price = {2589: 20}.get
+        o = grind.overview(ses, price, base + 6 * day)
+        self.assertEqual(o["total"], 15100 + 5 * 200)
+        self.assertEqual(o["total"], sum(r["now"] for r in o["spots"]))
+        self.assertEqual(o["line"][0], (ses[0]["t0"], 0))
+        self.assertEqual(o["line"][-1][1], o["total"])
+        self.assertEqual((o["sessions"], o["days"], o["dur"]), (5, 4, 16500))
+        self.assertEqual((o["records"]["streak"], o["records"]["current"]), (3, 1))
+        self.assertEqual(o["records"]["session"]["now"], 9200)
+        self.assertEqual(o["records"]["gph"]["now"], 2200)              # not the 5-minute session
+        self.assertEqual(o["records"]["long"]["dur"], 7200)
+        self.assertEqual((o["records"]["day"]["now"], o["records"]["day"]["sessions"]), (9500, 2))
+        self.assertEqual([r["zone"] for r in o["spots"]], ["Tanaris", "Winterspring"])
+        self.assertEqual(o["spots"][0]["box"]["n"], 1)
+        b = o["spots"][1]["box"]
+        self.assertEqual((b["lo"], b["mid"], b["hi"]), (1200, 3200, 4400))
+        self.assertEqual(len(o["bars"]), 14)
+        self.assertEqual(sum(x["now"] for x in o["bars"]), o["total"])
+        self.assertEqual([(r["id"], r["n"]) for r in o["drops"]], [(2589, 50)])
+        far = grind.overview([one(-400, 3600, 100)] + ses, price, base + 6 * day)      # over a year: still at most 45 bars
+        self.assertLessEqual(len(far["bars"]), 45)
+        self.assertEqual(sum(x["days"] for x in far["bars"]), far["days"])
+        self.assertIsNone(grind.overview([], price, base))
+        t = grind.spot_trend(ses[:3], price)
+        self.assertEqual((t["now"], t["dur"], t["sessions"], t["pace_of"], t["pace"]), (6600, 9000, 3, "Mobs", 24))
+        self.assertEqual([p["now"] for p in t["points"]], [1200, 3200, 2200])
+        self.assertEqual([p["gph"] for p in t["points"]], [1200, 3200, 4400])
+        self.assertEqual(grind.streaks({1, 2, 3}, 9), (3, 0))
+        self.assertEqual(farmview.ticks(64460, 3), [0, 50000, 100000])
+        self.assertEqual(farmview.ticks(0, 3), [0, 1])
+
     def test_boss_gear(self):
         from fl import grind
         info = {"501": "100:4:1:3", "502": "200:2:7:3", "503": "50:7:5:1"}

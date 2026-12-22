@@ -378,7 +378,14 @@ that context.
   QUIET (20 s) without a search, post, purchase or cancel (hooks set lastUse); ns.ScanAsking() tells Auction.lua a
   request is unanswered (given up after 90 s), so waiting searches say so, aren't counted as failed tries and run
   after it. The time of the last request is also in ForgeLedgerAccount.scanAsked, since the app strips ForgeLedgerDB
-  and the 15-minute limit was forgotten after a logout. Not run in game yet. Ledger.lua also
+  and the 15-minute limit was forgotten after a logout. Not run in game yet. 1.59.0 (owner's
+  ask, after the same tracker from another game): Grind spots has an Overview beside Spots (`grind_page`, `grind_period`
+  0 / 30 / 7 days, the kind chips apply): grind.overview() -> fl/farmview.py `Overview`, one canvas over the whole width
+  (the detail panel is hidden): total gold line, gold/hr, hours, sessions, active days bars, gold by spot, consistency
+  (box from 4 sessions on, rings before; sessions under 10 min left out there and of the gold/hr record), records, top
+  24 drops, all at today's prices before the cut; clicking a spot or record opens it. Per spot: farmview.SpotCards
+  (grind.spot_trend): total gold, gold/hr and pace with a line over its sessions; pace = mobs an hour in place of that
+  game's "trash an hour", items looted an hour at gathering / fishing spots. Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies

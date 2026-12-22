@@ -24,6 +24,7 @@ from fl import craftlog, engine, gathering, leveling, shortcut, store, ui, updat
 from fl import arbitrage
 from fl import flips as flips_mod
 from fl import grind as grind_mod
+from fl import farmview
 from fl import icons as icons_mod
 from fl import ledger as ledger_mod
 from fl import umbral as umbral_mod
@@ -2964,26 +2965,39 @@ class App(tk.Tk):
         page = tk.Frame(parent, bg=PANEL)
         head = tk.Frame(page, bg=PANEL)
         head.pack(fill="x", padx=16, pady=(14, 4))
-        tk.Label(head, text="Grind spots", bg=PANEL, fg=TITLE, font=self.f.title, anchor="w").pack(fill="x")
+        title = tk.Frame(head, bg=PANEL)
+        title.pack(fill="x")
+        tk.Label(title, text="Grind spots", bg=PANEL, fg=TITLE, font=self.f.title, anchor="w").pack(side="left")
         self.gs_note = tk.Label(head, text="", bg=PANEL, fg=DIM, font=self.f.small, anchor="w",
                                 justify="left", wraplength=900)
         self.gs_note.pack(fill="x", pady=(2, 0))
         head.bind("<Configure>", lambda e: self.gs_note.configure(wraplength=max(300, e.width - 10)))
         self.gs_kind = self.settings.get("grind_kind") or "All"
+        # Overview (every spot together, 1.59.0) or Spots (one at a time)
+        self.gs_page = self.settings.get("grind_page") or "spots"
+        self.gs_period = self.settings.get("grind_period") or 0
+        self.gs_modes = tk.Frame(title, bg=PANEL)
+        self.gs_modes.pack(side="right")
         self.gs_chips = ui.Flow(page)
         self.gs_chips.pack(fill="x", padx=12, pady=(8, 0))
+        self.gov = farmview.Overview(page, self.f, self._icon, self._overview_name, self.quality_color,
+                                     self._overview_open)
+        outer, page = page, tk.Frame(page, bg=PANEL)
+        self.gs_body = page
         self.gs_spot, self.gs_session = None, None
-        top = tk.Frame(page, bg=PANEL, height=190)
+        top = self.gs_top = tk.Frame(page, bg=PANEL, height=190)
         top.pack(fill="x", padx=12, pady=(8, 0))
         top.pack_propagate(False)
         cols = [("spot", "Spot", 170, "w", True), ("zone", "Zone", 120, "w", False),
                 ("kind", "Kind", 100, "w", False), ("target", "Mobs / what", 110, "w", False),
-                ("sessions", "Sessions", 64, "e", False), ("hours", "Time", 60, "e", False),
+                ("sessions", "Sessions", 64, "e", False), ("hours", "Time", 74, "e", False),
                 ("gph_now", "Gold/hr now", 112, "e", False), ("gph_then", "Gold/hr then", 92, "e", False),
                 ("mobs_ph", "Mobs/hr", 64, "e", False), ("top", "Best drop", 150, "w", False)]
         self.gst = ui.Table(top, cols, self.f, on_select=self._grind_pick,
                             on_sort=lambda k: self._sort_by("grind", k, self.fill_grind))
         self.gst.pack(fill="both", expand=True)
+        self.gsc = farmview.SpotCards(page, self.f, self._grind_run)
+        self.gsc.pack(fill="x", padx=12, pady=(8, 0))
         self.gs_items_head = ui.Section(page, "Drops", self.f, "pick a spot")
         self.gs_items_head.pack(fill="x", padx=12, pady=(10, 4))
         icols = [("item", "Item", 200, "w", True), ("n", "Looted", 64, "e", False),
@@ -3022,7 +3036,48 @@ class App(tk.Tk):
             v = tk.BooleanVar(value=k == self.gs_view)
             self.gs_view_vars[k] = v
             chips.add(ui.Chip(chips, label, GOLD, v, self.f, view(k)))
-        return page
+        return outer
+
+    def _overview_name(self, r):
+        return r["name"] or self.item_name(r["id"])
+
+    def _overview_open(self, key, sid=None):
+        """A spot or a record clicked in the Overview: show it on the Spots page."""
+        self.gs_page, self.gs_spot, self.gs_session = "spots", key, sid
+        self.settings["grind_page"] = "spots"
+        store.save_settings(self.settings)
+        self.fill_grind()
+
+    def _grind_modes(self):
+        """The Overview / Spots chips, and the Overview's period."""
+        for w in self.gs_modes.winfo_children():
+            w.destroy()
+        self._gs_mode_vars = []
+
+        def add(label, on, color, field, attr, value):
+            def fn():
+                setattr(self, attr, value)
+                self.settings[field] = value
+                store.save_settings(self.settings)
+                self.fill_grind()
+            v = tk.BooleanVar(value=on)
+            self._gs_mode_vars.append(v)
+            ui.Chip(self.gs_modes, label, color, v, self.f, fn).pack(side="left", padx=(6, 0))
+        for k, label in (("overview", "Overview"), ("spots", "Spots")):
+            add(label, k == self.gs_page, GOLD, "grind_page", "gs_page", k)
+        if self.gs_page == "overview":
+            for days, label in ((0, "All time"), (30, "Last 30 days"), (7, "Last 7 days")):
+                add(label, days == self.gs_period, MUTED, "grind_period", "gs_period", days)
+
+    def _fill_overview(self):
+        since = time.time() - self.gs_period * 86400 if self.gs_period else 0
+        sessions = [s for g in self.gs_groups.values() if self.gs_kind in ("All", g["kind"])
+                    for s in g["sessions"] if s["t1"] >= since]
+        if getattr(self, "current", None) == "grind":
+            self._icons_wanted(sessions)
+        self.gov.set(grind_mod.overview(sessions, self._grind_price, time.time()),
+                     "No sessions in this period." if self.gs_groups else
+                     "No farming sessions yet. Press Start and End on the farming meter in game.")
 
     # item icons: pictures are made once per size and kept (tkinter drops ones nobody holds)
     def _icon(self, item_id, size=22):
@@ -3067,7 +3122,10 @@ class App(tk.Tk):
         def ready():
             self._icon_ids = icons_mod.load()
             if getattr(self, "current", None) == "grind":
-                self._fill_grind_items()
+                if self.gs_page == "overview":
+                    self._fill_overview()
+                else:
+                    self._fill_grind_items()
 
         def work():
             try:
@@ -3298,6 +3356,24 @@ class App(tk.Tk):
             self.gs_kind_vars[k] = v
             self.gs_chips.add(ui.Chip(self.gs_chips, k if k == "All" else f"{k} {counts[k]}",
                                       GOLD if k == "All" else MUTED, v, self.f, pick(k)))
+        self._grind_modes()
+        over = self.gs_page == "overview"
+        on, off = (self.gov, self.gs_body) if over else (self.gs_body, self.gov)
+        off.pack_forget()
+        if not on.winfo_manager():
+            on.pack(fill="both", expand=True)
+        if getattr(self, "current", None) == "grind":          # the Overview takes the whole width
+            if over:
+                self.detail.pack_forget()
+            elif not self.detail.winfo_manager():
+                self.detail.pack(side="left", fill="y", padx=(0, 8), before=self.center)
+        if over:
+            n = len(sessions)
+            self.gs_note.configure(text=(
+                f"Every farming session together ({n} so far), at today's prices and before the auction house's cut. "
+                "Click a spot or a record to open it." if n else ""))
+            self._fill_overview()
+            return
         rows = []
         self.gs_stats = {}
         for key, g in self.gs_groups.items():
@@ -3324,6 +3400,7 @@ class App(tk.Tk):
                 (f"{r['mobs_ph']:,.0f}" if r["mobs_ph"] else "—", MUTED),
                 (r["top"] or "—", TEXT)]})
         self.gst.set_sort(key, desc)
+        self.gs_top.configure(height=min(190, 62 + 28 * len(table)))      # only as tall as its spots need
         self.gst.set_rows(table)
         if self.gs_spot not in self.gs_stats:
             self.gs_spot = rows[0]["key"] if rows else None
@@ -3334,13 +3411,9 @@ class App(tk.Tk):
         hours = sum(s["dur"] for s in sessions) / 3600
         self.gs_note.configure(text=(
             f"{len(sessions)} farming session{'s' if len(sessions) != 1 else ''} ({hours:,.1f} h) in "
-            f"{len(self.gs_groups)} spot{'s' if len(self.gs_groups) != 1 else ''}. In game, press Start on the "
-            f"ForgeLedger farming meter (/forgeledger farm) and End when you're done; the session comes here after "
-            f"the next /reload or logout, filed by where you were and what you killed or gathered. Worth now = the "
-            f"higher of the vendor price and ForgeLedger's auction price today; then = the same when you farmed it. "
-            f"Total = drops + raw gold, before the auction house's cut; items worth nothing are left out, except reals. Items: a row per run. Farm: what each mob, vein, "
-            f"plant and chest dropped, taken or not; a drop's chance is out of the kills (in dungeons, where the game "
-            f"hides who died, out of the corpses you looted, so it reads high).") if sessions else
+            f"{len(self.gs_groups)} spot{'s' if len(self.gs_groups) != 1 else ''}. Now = the higher of the vendor "
+            f"price and ForgeLedger's auction price today; then = the same when you farmed it. Before the auction "
+            f"house's cut.") if sessions else
             "No farming sessions yet. In game, press Start on the ForgeLedger farming meter (/forgeledger farm) "
             "and End when you're done; the session comes here after the next /reload or logout, filed under the "
             "spot and the kind of farm it was.")
@@ -3380,6 +3453,8 @@ class App(tk.Tk):
             shown.pack(fill="both", expand=True, padx=12, pady=(0, 8))
         if g and getattr(self, "current", None) == "grind":
             self._icons_wanted(g["sessions"])
+        self.gsc.set(g["spot"] if g else "", grind_mod.spot_trend(g["sessions"], self._grind_price) if g else None,
+                     self.gs_session)
         if not g:
             self.grt.set([], [], None, None, True)
             self.git.set_rows([])
@@ -3395,6 +3470,8 @@ class App(tk.Tk):
             self._fill_grind_runs(g)
             return
         if shown is self.gis:
+            self.gs_items_head.s.configure(text="chances are out of the kills; in dungeons out of the corpses you "
+                                                "looted, so they read high")
             self._fill_grind_sources(g)
             return
         key, desc = self.sort["grind_items"]
@@ -3446,7 +3523,7 @@ class App(tk.Tk):
         self.fill_grind()
 
     def _grind_detail(self):
-        if getattr(self, "current", None) != "grind":
+        if getattr(self, "current", None) != "grind" or self.gs_page == "overview":
             return
         for w in self.detail.winfo_children():
             w.destroy()

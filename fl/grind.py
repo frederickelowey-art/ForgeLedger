@@ -18,6 +18,8 @@ them in dungeons), else the corpses looted. Sessions from before that have no "s
 
 from __future__ import annotations
 
+import datetime as dt
+
 from . import store
 
 FILE = "grind.json"
@@ -465,6 +467,125 @@ def spots(sessions: list[dict]) -> dict[str, dict]:
         g = out.setdefault(c["key"], {**c, "sessions": []})
         g["sessions"].append(s)
     return out
+
+
+SHORT = 600             # sessions under 10 minutes say little about gold an hour: left out of that record and the spread
+
+
+def quantile(values: list[float], q: float) -> float:
+    """Linear between the sorted values (q 0.5 = the median)."""
+    v = sorted(values)
+    at = (len(v) - 1) * q
+    i = int(at)
+    return v[i] + (v[min(i + 1, len(v) - 1)] - v[i]) * (at - i)
+
+
+def streaks(days: set[int], today: int) -> tuple[int, int]:
+    """(longest run of days in a row, the run still going): day numbers; one that reached yesterday still counts."""
+    best = run = 0
+    last = None
+    for d in sorted(days):
+        run = run + 1 if last is not None and d == last + 1 else 1
+        best, last = max(best, run), d
+    return best, run if last is not None and last >= today - 1 else 0
+
+
+def overview(sessions: list[dict], price, now: float, bars: int = 45, least_days: int = 14) -> dict | None:
+    """The Overview (owner's ask, 1.59.0, after a farm tracker they use in another game), everything at today's prices
+    as in stats(). None without sessions. ->
+    total, dur, gph, sessions, days (days farmed); line = [(time, gold so far)], from 0 at the first session's start;
+    bars = [{"from", "to" (day numbers), "now", "dur", "gph", "sessions", "days"}] over the whole time;
+    spots = [{"key", "spot", "target", "kind", "zone", "now", "share", "dur", "gph", "sessions", "icon" (its best
+    drop's item id), "box"}], most gold first; box = {"n", "values", "lo", "q1", "mid", "q3", "hi"} of gold an hour per
+    session of 10+ minutes, None without one; records = {"session", "gph", "long", "day", "streak", "current"};
+    drops = stats()'s item rows with worth, most valuable first."""
+    if not sessions:
+        return None
+    sessions = sorted(sessions, key=lambda s: s["t1"])
+    st = stats(sessions, price)
+    one = {}
+    for s in sessions:
+        v = stats([s], price)["now"]
+        one[s["id"]] = {"s": s, "now": v, "gph": v * 3600 / s["dur"] if s["dur"] else None,
+                        "day": dt.date.fromtimestamp(s["t0"]).toordinal()}
+    line, total = [(sessions[0]["t0"], 0)], 0
+    for s in sessions:
+        total += one[s["id"]]["now"]
+        line.append((s["t1"], total))
+
+    today = dt.date.fromtimestamp(now).toordinal()
+    days: dict[int, dict] = {}
+    for o in one.values():
+        d = days.setdefault(o["day"], {"now": 0, "dur": 0, "sessions": 0})
+        d["now"] += o["now"]
+        d["dur"] += o["s"]["dur"]
+        d["sessions"] += 1
+    last = max(today, max(days))
+    span = max(least_days, last - min(days) + 1)
+    each = -(-span // bars)
+    n = -(-span // each)
+    start = last - n * each + 1
+    out = [{"from": start + i * each, "to": start + (i + 1) * each - 1, "now": 0, "dur": 0, "sessions": 0, "days": 0}
+           for i in range(n)]
+    for d, v in days.items():
+        b = out[(d - start) // each]
+        for k in ("now", "dur", "sessions"):
+            b[k] += v[k]
+        b["days"] += 1
+    for b in out:
+        b["gph"] = b["now"] * 3600 / b["dur"] if b["dur"] else 0
+
+    rows = []
+    for key, g in spots(sessions).items():
+        gs = stats(g["sessions"], price)
+        rates = [one[s["id"]]["gph"] for s in g["sessions"] if s["dur"] >= SHORT]
+        best = next((r for r in gs["items"] if not r.get("money") and r["now"]), None)
+        rows.append({"key": key, "spot": g["spot"], "target": g["target"], "kind": g["kind"], "zone": g["zone"],
+                     "now": gs["now"], "share": gs["now"] / total if total else 0, "dur": gs["dur"],
+                     "gph": gs["gph_now"], "sessions": len(g["sessions"]), "icon": best["id"] if best else None,
+                     "box": {"n": len(rates), "values": sorted(rates), "lo": min(rates), "q1": quantile(rates, .25),
+                             "mid": quantile(rates, .5), "q3": quantile(rates, .75), "hi": max(rates)}
+                     if rates else None})
+    rows.sort(key=lambda r: (-r["now"], r["spot"]))
+
+    where = {s["id"]: classify(s)["key"] for s in sessions}
+    place = {r["key"]: r for r in rows}
+
+    def rec(o):
+        r = place[where[o["s"]["id"]]]
+        return {"id": o["s"]["id"], "key": r["key"], "spot": r["spot"], "icon": r["icon"], "t0": o["s"]["t0"],
+                "dur": o["s"]["dur"], "now": o["now"], "gph": o["gph"]}
+    timed = [o for o in one.values() if o["s"]["dur"] >= SHORT]
+    top_day = max(days, key=lambda d: days[d]["now"])
+    longest, current = streaks(set(days), today)
+    return {"total": total, "dur": st["dur"], "gph": st["gph_now"], "sessions": len(sessions), "days": len(days),
+            "line": line, "bars": out, "spots": rows,
+            "records": {"session": rec(max(one.values(), key=lambda o: o["now"])),
+                        "gph": rec(max(timed, key=lambda o: o["gph"])) if timed else None,
+                        "long": rec(max(one.values(), key=lambda o: o["s"]["dur"])),
+                        "day": {"day": top_day, **days[top_day]}, "streak": longest, "current": current},
+            "drops": [r for r in st["items"] if not r.get("money") and r["now"]]}
+
+
+def spot_trend(sessions: list[dict], price) -> dict:
+    """One spot's cards (owner's ask, 1.59.0): its totals and a point per session, oldest first. The pace is mobs an
+    hour, or items looted an hour where hardly anything is killed (gathering, fishing). ->
+    {"now", "dur", "gph", "sessions", "pace", "pace_of": "Mobs" / "Items looted", "points": [{"id", "t0", "now",
+    "dur", "gph", "pace"}]}"""
+    st = stats(sessions, price)
+    kinds = {classify(s)["kind"] for s in sessions}
+    field = "mobs" if st["mobs"] and not kinds & {"Gathering", "Fishing"} else "n"
+
+    def rate(v, dur):
+        return v * 3600 / dur if dur else None
+    points = []
+    for s in sorted(sessions, key=lambda s: s["t1"]):
+        now = stats([s], price)["now"]
+        points.append({"id": s["id"], "t0": s["t0"], "now": now, "dur": s["dur"], "gph": rate(now, s["dur"]),
+                       "pace": rate(s[field], s["dur"])})
+    return {"now": st["now"], "dur": st["dur"], "gph": st["gph_now"], "sessions": len(points), "points": points,
+            "pace": rate(sum(s[field] for s in sessions), st["dur"]),
+            "pace_of": "Mobs" if field == "mobs" else "Items looted"}
 
 
 def taken_rows(raw) -> list[dict]:
