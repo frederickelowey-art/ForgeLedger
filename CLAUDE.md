@@ -357,7 +357,19 @@ that context.
   seen before) -> session src rows "kind|id|name|n|opened|item=count=openings;..." (item 0 = copper; kinds mob, skin, vein,
   herb, fish, chest, item; gathering casts within 5 s set the kind and make a new opening) + info. grind.sources: chance
   out of kills by name, else corpses looted: UNIT_DIED's GUID is secret in instances (the Stratholme session had 426
-  mobs, no names). Grind spots page: "By mob, vein or chest" chip (`grind_view`). Not run in game yet. Ledger.lua also
+  mobs, no names). Grind spots page: "By mob, vein or chest" chip (`grind_view`). Not run in game yet. 1.56.0 (owner's ask, after a farm tracker they use in another game):
+  Grind spots' lower half has three views (`grind_show`): Items (ui.RunTable: a row per run, average row on top, a column per
+  item headed by its icon; hover = price, total value, net after the cut, average per run, drop chance; gear combined into
+  "boe" / "bop" by grind.gear_column), Farm (the 1.55.0 sources) and Item list. fl/icons.py: icons from Blizzard's item media
+  (forever-us), JPG -> PNG with Windows' GDI+ through ctypes (tkinter can't open JPGs), kept in icons/ + icons.json with
+  gear's binding. Dungeon runs get "Boss gear" won / dropped (owner's ask: tell lucky hours apart): Farm.lua reads
+  C_LootHistory at LOOT_HISTORY_UPDATE_DROP (Forever names the field lootListKey, files trash drops as encounters too, and two
+  drops can share a key), a drop is a boss's when its encounter was won (ENCOUNTER_END / BOSS_KILL); session "rolls" rows
+  "boss|name|item|won|state". Not run in game yet. Ledger tab: ui.TileGrid wraps the tiles by window width (owner's ask).
+  Gold now read 0: GetMoney() is 0 at logout, so every log ended in 0; the addon skips it, ledger.real_gold drops old ones.
+  Market tab: "Market" and "ForgeLedger" columns equalled the cheapest listing for most items (owner noticed), now "Usual
+  price" (7-day median daily low) and "vs usual", from the addon's own `daily` too (ingame_daily.json, ledger.ingame_daily).
+  To screenshot the app, use PrintWindow on an alpha-0 window, not the screen (the owner is often in game). Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies

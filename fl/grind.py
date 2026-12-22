@@ -70,6 +70,28 @@ def _sources(raw, info, names: dict) -> list[dict] | None:
     return out
 
 
+def _rolls(raw, info, names: dict) -> list[dict] | None:
+    """The saved "rolls" rows ("boss|name|item|won|state", 1.56.0): every drop the group rolled on -> [{"boss", "from",
+    "id", "name", "won", "cls", "q", "vendor"}]; None when the session has none recorded (an older addon)."""
+    if raw is None:
+        return None
+    out = []
+    for row in (raw.values() if isinstance(raw, dict) else raw if isinstance(raw, list) else []):
+        p = str(row).split("|")
+        if len(p) != 5 or not _num(p[2]):
+            continue
+        m = (str(info.get(_num(p[2]), info.get(p[2], ""))).split(":") + [""] * 4)[:4]
+        out.append({"boss": p[0] == "1", "from": p[1], "id": _num(p[2]), "name": names.get(p[2], ""),
+                    "won": p[3] == "1", "cls": _num(m[1], None), "q": _num(m[3], None), "vendor": _num(m[0])})
+    return out
+
+
+def boss_gear(s: dict) -> tuple[int, int] | None:
+    """(pieces won, pieces dropped): the gear bosses dropped that the group rolled on. None when none was recorded."""
+    gear = [r for r in s.get("rolls") or [] if r["boss"] and r["cls"] in GEAR]
+    return (sum(r["won"] for r in gear), len(gear)) if gear else None
+
+
 def normalize(raw: dict) -> dict | None:
     """One session as parse_saved reads it -> plain JSON. None when it isn't one."""
     if not isinstance(raw, dict) or not raw.get("t1"):
@@ -79,13 +101,14 @@ def normalize(raw: dict) -> dict | None:
     src = raw.get("loot") or {}
     if isinstance(src, dict):
         for iid, text in src.items():
-            bits = (str(text).split(":") + [""] * 6)[:6]
+            bits = (str(text).split(":") + [""] * 7)[:7]
             n = _num(bits[0])
             if n <= 0:
                 continue
             loot[str(iid)] = {"n": n, "then": _num(bits[1]), "vendor": _num(bits[2]),
                               "cls": _num(bits[3], None), "sub": _num(bits[4], None),
-                              "q": _num(bits[5], None), "name": names.get(str(iid), "")}
+                              "q": _num(bits[5], None), "bind": _num(bits[6], None),    # 1 pickup, 2 equip (1.56.0)
+                              "name": names.get(str(iid), "")}
     t0, t1 = _num(raw.get("t0")), _num(raw.get("t1"))
     char = str(raw.get("char") or "?")
     return {
@@ -96,6 +119,7 @@ def normalize(raw: dict) -> dict | None:
         "zone": raw.get("zone") or "", "loot": loot, "kills": _counts(raw.get("kills")),
         "subs": _counts(raw.get("subs")), "zones": _counts(raw.get("zones")),
         "casts": _counts(raw.get("casts")), "inst": _counts(raw.get("inst")),
+        "rolls": _rolls(raw.get("rolls"), raw.get("info") if isinstance(raw.get("info"), dict) else {}, names),
         "src": _sources(raw.get("src"), raw.get("info") if isinstance(raw.get("info"), dict) else {}, names),
     }
 
@@ -303,6 +327,97 @@ def sources(sessions: list[dict], price) -> list[dict]:
         rows.append(g)
     rows.sort(key=lambda g: (-g["now"], g["label"]))
     return rows
+
+
+def chances(groups: list[dict]) -> dict[int, dict]:
+    """From sources(): {item id: {"chance", "by": [(source label, chance)]}}; chance = how often it dropped from the
+    things that drop it, by = each of them, likeliest first."""
+    out: dict[int, dict] = {}
+    for g in groups:
+        for r in g["items"]:
+            if r["chance"] is None or r["money"]:
+                continue
+            e = out.setdefault(r["id"], {"t": 0, "b": 0, "by": []})
+            e["t"] += r["times"]
+            e["b"] += g["base"]
+            e["by"].append((g["label"], r["chance"]))
+    return {i: {"chance": min(1.0, e["t"] / e["b"]), "by": sorted(e["by"], key=lambda x: -x[1])}
+            for i, e in out.items() if e["b"]}
+
+
+GEAR = (2, 4)           # item classes: Weapon, Armor
+
+
+def gear_column(iid: str, e: dict, bind=None, on_ah: bool = False) -> str | None:
+    """The combined column a looted piece of gear goes in: "boe" or "bop"; None when it isn't gear. The bind comes
+    from the addon, else Blizzard's API (bind: "ON_EQUIP" / "ON_ACQUIRE"); when neither knows, something ever on
+    the auction house isn't soulbound, and of the rest only blue and better pieces are taken as soulbound."""
+    if e.get("cls") not in GEAR:
+        return None
+    if e.get("bind") in (1, 2):
+        return "bop" if e["bind"] == 1 else "boe"
+    if bind in ("ON_EQUIP", "ON_ACQUIRE"):
+        return "bop" if bind == "ON_ACQUIRE" else "boe"
+    return "bop" if (e.get("q") or 0) >= 3 and not on_ah else "boe"
+
+
+def net_each(vendor: int, ah: int | None, cut: float) -> int:
+    """What one brings in: the auction price after the house's cut, or the vendor's price when that's more."""
+    return max(vendor or 0, int((ah or 0) * (1 - cut)))
+
+
+def runs(sessions: list[dict], price, cut: float = 0.05, binds: dict | None = None, seen_on_ah=None) -> dict:
+    """The Items view (owner's ask, 1.56.0): one row per session and a column per item, gear combined by how it
+    binds, plus the average run. -> {"cols": [{"key", "name", "id", "n", "avg", "in", "now", "net", "then",
+    "each_now", "listed", "q", "pieces"}], "rows": [run], "avg": run or None}, most valuable column first, newest run
+    first; a run = {"id", "t0", "char", "dur", "cash", "quests", "now", "gph", "cells": {key: count},
+    "worth": {key: copper}}. now = drops at today's prices + gold looted (+ quest gold), as in stats()."""
+    binds = binds or {}
+    cols: dict[str, dict] = {}
+    rows = []
+    for s in sorted(sessions, key=lambda s: -s["t1"]):
+        run = {"id": s["id"], "t0": s["t0"], "char": s["char"], "dur": s["dur"], "cash": s["cash"],
+               "quests": s["quests"], "cells": {}, "worth": {}, "gear": boss_gear(s)}
+        run["luck"] = run["gear"][0] / run["gear"][1] if run["gear"] else None       # share of boss gear won
+        for iid, e in s["loot"].items():
+            ah = None if e.get("q") == 0 else price(int(iid))
+            each = each_now(e, ah)
+            key = gear_column(iid, e, binds.get(iid), ah is not None or bool(seen_on_ah and seen_on_ah(iid))) or iid
+            c = cols.get(key)
+            if not c:
+                c = cols[key] = {"key": key, "id": None if key in ("boe", "bop") else int(iid), "n": 0, "in": 0,
+                                 "now": 0, "net": 0, "then": 0, "each_now": each, "listed": ah is not None,
+                                 "q": e.get("q"), "pieces": {},
+                                 "name": {"boe": "Bind on equip gear", "bop": "Soulbound gear"}.get(key) or e["name"]}
+            if key not in run["cells"]:
+                c["in"] += 1
+            c["name"] = c["name"] or e["name"]
+            c["n"] += e["n"]
+            c["now"] += each * e["n"]
+            c["net"] += net_each(e.get("vendor") or 0, ah, cut) * e["n"]
+            c["then"] += e["then"]
+            p = c["pieces"].setdefault(iid, {"id": int(iid), "name": e["name"], "n": 0, "now": 0, "q": e.get("q")})
+            p["n"] += e["n"]
+            p["now"] += each * e["n"]
+            run["cells"][key] = run["cells"].get(key, 0) + e["n"]
+            run["worth"][key] = run["worth"].get(key, 0) + each * e["n"]
+        run["now"] = sum(run["worth"].values()) + run["cash"] + run["quests"]
+        run["gph"] = run["now"] * 3600 / run["dur"] if run["dur"] else None
+        rows.append(run)
+    n = len(rows)
+    out = sorted(cols.values(), key=lambda c: (-c["now"], -c["n"], c["name"]))
+    for c in out:
+        c["avg"] = c["n"] / n
+        c["pieces"] = sorted(c["pieces"].values(), key=lambda p: -p["now"])
+    avg = None
+    if n:
+        mean = {k: sum(r[k] for r in rows) / n for k in ("dur", "cash", "quests", "now")}
+        gear = [r["gear"] for r in rows if r["gear"]]
+        won, dropped = sum(g[0] for g in gear), sum(g[1] for g in gear)
+        avg = {"id": None, "gear": (won, dropped) if gear else None, "luck": won / dropped if dropped else None, "t0": None, "char": "", **mean,
+               "gph": mean["now"] * 3600 / mean["dur"] if mean["dur"] else None,
+               "cells": {c["key"]: c["avg"] for c in out}, "worth": {c["key"]: c["now"] / n for c in out}}
+    return {"cols": out, "rows": rows, "avg": avg}
 
 
 def source_text(g: dict) -> str:

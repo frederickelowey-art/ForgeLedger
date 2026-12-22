@@ -761,10 +761,11 @@ def refine_lua(rows: list[dict]) -> str:
     return "\n".join(out) + "\n"
 
 
-def daily_lows(own: list, daily: list, now: float, days: int = 21) -> list[tuple[int, int, int, bool]]:
+def daily_lows(own: list, daily: list, now: float, days: int = 21, ingame: str = "") -> list[tuple[int, int, int, bool]]:
     """One item's lowest price per day, newest first: [(day start, lowest unit, units listed, own scans?)].
     own: the app's scans [[t, min, market, qty], ...]; daily: Umbral's [[day, min, market, qty], ...].
-    A day with own scans uses their lowest; other days Umbral's daily lowest."""
+    A day with own scans uses their lowest; other days Umbral's daily lowest. ingame: the addon's record
+    ("day:unit:units,..."), which counts where it's lower or the only one."""
     out: dict[int, tuple[int, int, bool]] = {}
     for d, mn, _mkt, qty in daily or []:
         if mn:
@@ -778,6 +779,12 @@ def daily_lows(own: list, daily: list, now: float, days: int = 21) -> list[tuple
             mine[day] = (int(mn), int(qty or 0))
     for day, (mn, qty) in mine.items():
         out[day] = (mn, qty, True)
+    for part in (ingame or "").split(","):
+        b = part.split(":")
+        if len(b) == 3 and all(x.isdigit() for x in b) and int(b[1]) > 0:
+            day = int(b[0]) // 86400 * 86400
+            if day not in out or int(b[1]) < out[day][0]:
+                out[day] = (int(b[1]), int(b[2]), True)
     since = (int(now) // 86400 - days + 1) * 86400
     return [(d, *out[d]) for d in sorted(out, reverse=True) if d >= since]
 

@@ -64,12 +64,41 @@ def rows_of(v) -> list[str]:
     return [x for x in (v.values() if isinstance(v, dict) else (v or [])) if isinstance(x, str)]
 
 
+def real_gold(log: list[str]) -> list[str]:
+    """A gold log without the zeros the addon saved at logout before 1.42.0 (the game says 0 gold by then). A
+    character that only ever had 0 keeps it."""
+    kept = [x for x in log if not x.endswith(":0")]
+    return kept or log[:1]
+
+
 def save(account: dict) -> None:
     store._save(FILE, normalize(account))
+    daily = account.get("daily")
+    if isinstance(daily, dict) and daily:
+        store._save(DAILY, {str(k): v for k, v in daily.items() if isinstance(v, str)})
 
 
 def load() -> dict | None:
-    return store._load(FILE, None)
+    data = store._load(FILE, None)
+    if data and data.get("gold"):
+        data["gold"] = {k: real_gold(v) for k, v in data["gold"].items()}
+    return data
+
+
+# the addon's own lowest price per day for every item it saw on your auction house, 21 days (1.56.0: the Market
+# tab's usual price; the app's scans and Umbral only keep days of the items it tracks): {id: "day:unit:units,..."}
+DAILY = "ingame_daily.json"
+_daily: tuple = (None, {})
+
+
+def ingame_daily() -> dict[str, str]:
+    """The addon's daily lows, read again only when the file changes."""
+    global _daily
+    f = store.data_dir() / DAILY
+    key = (str(f), f.stat().st_mtime) if f.exists() else None
+    if key != _daily[0]:
+        _daily = (key, store._load(DAILY, {}) if key else {})
+    return _daily[1]
 
 
 def trades(rows: list[str]) -> list[dict]:

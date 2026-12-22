@@ -1129,6 +1129,69 @@ class GrindTests(unittest.TestCase):
         self.assertEqual([(g["name"], g["base"]) for g in both], [("Winterfall Ursa", 50)])
         self.assertIsNone(self.session()["src"])                                  # older sessions
 
+    def test_runs(self):
+        from fl import grind
+        gear = {"9001": "1:500:500:2:7:2:2", "9002": "1:900:900:4:4:3:1", "9003": "1:70:70:4:1:3", "9004": "1:5:5:2:0:0"}
+        names = {2589: "Linen Cloth", 9001: "Green Sword", 9002: "Blue Plate", 9003: "Blue Robe"}
+        a = self.session(dur=3600, cash=1000, loot={2589: "10:100:13:7:5:1", **gear}, names=names)
+        b = self.session(t0=5000, t1=6800, dur=1800, cash=3000, loot={2589: "20:200:13:7:5:1"}, names=names)
+        prices = {2589: 100, 9001: 2000}
+        t = grind.runs([a, b], prices.get, 0.05, {"9003": "ON_EQUIP"})
+        cols = {c["key"]: c for c in t["cols"]}
+        self.assertEqual(sorted(cols), ["2589", "boe", "bop"])
+        # addon says equip (9001), Blizzard says equip (9003), gray gear (9004); 9002 binds on pickup
+        self.assertEqual(sorted(p["id"] for p in cols["boe"]["pieces"]), [9001, 9003, 9004])
+        self.assertEqual((cols["boe"]["now"], cols["bop"]["now"]), (2000 + 70 + 5, 900))
+        c = cols["2589"]
+        self.assertEqual((c["n"], c["avg"], c["now"], c["net"], c["then"], c["in"]), (30, 15, 3000, 2850, 300, 2))
+        self.assertEqual([r["id"] for r in t["rows"]], [b["id"], a["id"]])               # newest first
+        self.assertEqual((t["rows"][0]["now"], t["rows"][0]["gph"]), (2000 + 3000, 10000))   # half an hour
+        self.assertEqual(t["avg"]["dur"], 2700)
+        self.assertEqual(t["avg"]["now"], (5000 + 1000 + 1000 + 2075 + 900) / 2)
+        self.assertEqual(t["avg"]["cells"]["boe"], 1.5)
+        self.assertIsNone(grind.runs([], prices.get)["avg"])
+        # nobody knows how it binds: seen on the auction house = not soulbound
+        e = {"cls": 4, "q": 3, "bind": None}
+        self.assertEqual((grind.gear_column("1", e), grind.gear_column("1", e, None, True)), ("bop", "boe"))
+
+    def test_logout_zeros_and_ingame_days(self):
+        from fl import addon, ledger
+        self.assertEqual(ledger.real_gold(["1:500", "2:0", "3:700", "4:0"]), ["1:500", "3:700"])
+        self.assertEqual(ledger.real_gold(["1:0", "2:0"]), ["1:0"])
+        day = 86400
+        now = 100 * day + 50
+        # the in-game record adds the day nobody else has and wins where it's lower
+        rows = addon.daily_lows([[99 * day + 5, 100, 100, 3]], [[98 * day, 90, 95, 4]], now, days=8,
+                                ingame=f"{99 * day}:80:2,{98 * day}:95:1,{97 * day}:70:6,junk,{50 * day}:1:1")
+        self.assertEqual([(d // day, mn, q) for d, mn, q, _ in rows], [(99, 80, 2), (98, 90, 4), (97, 70, 6)])
+
+    def test_tile_columns(self):
+        from fl.ui import TileGrid
+        self.assertEqual([TileGrid.columns(w, 8, 140) for w in (1200, 1100, 780, 450, 300, 90)], [8, 4, 4, 3, 2, 1])
+
+    def test_boss_gear(self):
+        from fl import grind
+        info = {"501": "100:4:1:3", "502": "200:2:7:3", "503": "50:7:5:1"}
+        rolls = ["1|Balnazzar|501|1|0", "1|Balnazzar|502|0|3", "1|Balnazzar|503|1|0", "0||502|1|3", "1|Timmy|502|0|", "bad"]
+        a = self.session(rolls=rolls, info=info, names={501: "Robe"})
+        self.assertEqual(len(a["rolls"]), 5)
+        self.assertEqual(a["rolls"][0]["name"], "Robe")
+        self.assertEqual(grind.boss_gear(a), (1, 3))             # not the cloth, not the trash sword
+        b = self.session(t0=5000, t1=6000, rolls=["1|Timmy|501|1|0"], info=info)
+        old = self.session(t0=7000, t1=8000)
+        self.assertIsNone(old["rolls"])
+        self.assertIsNone(grind.boss_gear(old))
+        t = grind.runs([a, b, old], {}.get)
+        self.assertEqual([r["gear"] for r in t["rows"]], [None, (1, 1), (1, 3)])
+        self.assertEqual((t["avg"]["gear"], t["avg"]["luck"]), ((2, 4), 0.5))       # the old run doesn't count
+
+    def test_chances(self):
+        from fl import grind
+        s = self.session(kills={"Ursa": 50}, src=["mob|1|Ursa|20|20|5001=5=5", "chest|2|Crate|4|4|5001=2=2"])
+        c = grind.chances(grind.sources([s], {}.get))[5001]
+        self.assertEqual(c["by"], [("Crate", 0.5), ("Ursa", 0.1)])
+        self.assertAlmostEqual(c["chance"], 7 / 54)
+
     def test_delete_spot(self):
         import copy
         from unittest import mock

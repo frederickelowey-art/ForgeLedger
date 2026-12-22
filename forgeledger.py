@@ -24,6 +24,7 @@ from fl import craftlog, engine, gathering, leveling, shortcut, store, ui, updat
 from fl import arbitrage
 from fl import flips as flips_mod
 from fl import grind as grind_mod
+from fl import icons as icons_mod
 from fl import ledger as ledger_mod
 from fl import umbral as umbral_mod
 from fl import zephras as zephras_mod
@@ -133,7 +134,7 @@ class App(tk.Tk):
         self.sort = {"crafts": ("profit", True), "recipes": ("req", False), "plan": ("gold", True),
                      "gathering": ("need", False), "ledger": ("revenue", True),
                      "market": ("sold", True), "grind": ("gph_now", True),
-                     "grind_items": ("now", True), "grind_src": ("now", True), "arb": ("profit", True),
+                     "grind_items": ("now", True), "grind_src": ("now", True), "grind_runs": ("t0", True), "arb": ("profit", True),
                      "flips": ("t", True), "flips_open": ("t", True)}
         self.selected = None
         self.remote_version = None
@@ -2038,8 +2039,8 @@ class App(tk.Tk):
 
         cols = [("item", "Item", 220, "w", True), ("cls", "Type", 150, "w", False),
                 ("price", "Cheapest", 84, "e", False), ("units", "Listed", 64, "e", False),
-                ("auctions", "Auctions", 66, "e", False), ("market", "Market", 84, "e", False),
-                ("value", "ForgeLedger", 92, "e", False), ("sold", "Sold/day", 72, "e", False),
+                ("auctions", "Auctions", 66, "e", False), ("usual", "Usual price", 92, "e", False),
+                ("vs", "vs usual", 74, "e", False), ("sold", "Sold/day", 72, "e", False),
                 ("low", "7-day low", 84, "e", False)]
         self.mt = ui.Table(page, cols, self.f, on_select=self._market_detail,
                            on_sort=lambda k: self._sort_by("market", k, self.fill_market))
@@ -2081,8 +2082,10 @@ class App(tk.Tk):
         self._mk_classes_for = (len(self.prices.get("items") or {}), len(self.item_index))
 
     def _market_rows(self):
-        """Every priced item: name, type, the last scan's cheapest / units / auctions / market value,
-        ForgeLedger's price, sold a day and the 7-day low."""
+        """Every priced item: name, type, the last scan's cheapest / units / auctions, the usual price (median daily
+        low of the last 7 days before today) and the cheapest against it, sold a day and the 7-day low. (Until 1.56.0
+        "Market" and "ForgeLedger" columns: both equal the cheapest listing for most items.)"""
+        ingame = ledger_mod.ingame_daily()
         items = self.prices.get("items") or {}
         own = self.prices.get("history") or {}
         field = self.settings.get("price_field", "smart")
@@ -2094,12 +2097,16 @@ class App(tk.Tk):
             idx = self.item_index.get(k) or [None, None, None, None]
             pr = (getattr(self, "priced", None) or {}).get(iid) or {}
             w = week.get(k) or {}
-            lows = addon_mod.daily_lows(own.get(k, []), w.get("daily") or [], now, days=7)
+            days = addon_mod.daily_lows(own.get(k, []), w.get("daily") or [], now, days=8, ingame=ingame.get(k, ""))
+            usual = arbitrage.median_low(days, now)
+            lows = [x for x in days if x[0] > now - 7 * 86400]
+            unlisted = bool(pr.get("unlisted")) or not p.get("qty")
             out.append({
+                "usual": usual, "vs": p["min"] / usual - 1 if usual and p.get("min") and not unlisted else None,
                 "id": iid, "name": self.item_name(iid), "cls": idx[2] or "Other", "sub": idx[3] or "",
                 "price": p.get("min"), "units": p.get("qty"), "auctions": p.get("listings"),
                 "market": p.get("market"), "value": pr.get(field) or pr.get("market"),
-                "unlisted": bool(pr.get("unlisted")) or not p.get("qty"),
+                "unlisted": unlisted,
                 "sold": self._item_per_day(iid),
                 "low": min((x[1] for x in lows), default=None),
                 "ladder": p.get("ladder") or []})
@@ -2137,8 +2144,8 @@ class App(tk.Tk):
         key, desc = self.sort["market"]
         keyf = {"item": lambda r: r["name"].lower(), "cls": lambda r: (r["cls"], r["sub"]),
                 "price": lambda r: r["price"], "units": lambda r: r["units"],
-                "auctions": lambda r: r["auctions"], "market": lambda r: r["market"],
-                "value": lambda r: r["value"], "sold": lambda r: r["sold"],
+                "auctions": lambda r: r["auctions"], "usual": lambda r: r["usual"],
+                "vs": lambda r: r["vs"], "sold": lambda r: r["sold"],
                 "low": lambda r: r["low"]}[key]
         have = sorted([r for r in shown if keyf(r) is not None], key=keyf, reverse=desc)
         shown = have + sorted([r for r in shown if keyf(r) is None], key=lambda r: r["name"].lower())
@@ -2154,8 +2161,9 @@ class App(tk.Tk):
                  DIM if un else GOLD_SOFT),
                 (f"{r['units']:,}" if r["units"] and not un else "—", TEXT),
                 (f"{r['auctions']:,}" if r["auctions"] and not un else "—", MUTED),
-                (engine.gold_short(r["market"]) if r["market"] and not un else "—", TEXT),
-                (engine.gold_short(r["value"]) if r["value"] else "—", TEXT),
+                (engine.gold_short(r["usual"]) if r["usual"] else "—", TEXT if r["usual"] else DIM),
+                ("—" if r["vs"] is None else f"{r['vs']:+.0%}" if r["vs"] < 9.995 else f"x{r['vs'] + 1:,.0f}",
+                 DIM if r["vs"] is None else GOOD if r["vs"] <= -0.15 else BAD if r["vs"] >= 0.25 else MUTED),
                 (("—" if sold is None else f"{sold:.1f}" if sold < 10 else f"{sold:,.0f}"),
                  GOOD if (sold or 0) >= 1 else MUTED),
                 (engine.gold_short(r["low"]) if r["low"] else "—", MUTED)]})
@@ -2166,7 +2174,8 @@ class App(tk.Tk):
                                             "some items show as \"Item 123\".")
         self.mk_note.configure(text=(
             f"{len(shown):,} of {len(rows):,} items{more}. Prices from the last scan, "
-            f"{ago(self.prices.get('updated'))} ({src}). Search works anywhere; buying happens in game. "
+            f"{ago(self.prices.get('updated'))} ({src}). Usual price = the middle of the last 7 days' lowest prices; "
+            f"green = cheaper than that now, red = dearer. Search works anywhere; buying happens in game. "
             f"Click an item for its price levels and daily lows.{names}{self._neutral_line()}"))
 
     def _neutral_mtime(self):
@@ -2252,7 +2261,8 @@ class App(tk.Tk):
                                                                                  pady=(2, 0))
         own = (self.prices.get("history") or {}).get(str(r["id"]), [])
         w = (getattr(self, "week", None) or {}).get(str(r["id"])) or {}
-        days = addon_mod.daily_lows(own, w.get("daily") or [], time.time())
+        days = addon_mod.daily_lows(own, w.get("daily") or [], time.time(),
+                                    ingame=ledger_mod.ingame_daily().get(str(r["id"]), ""))
         if days:
             lows = [x[1] for x in days]
             ui.Section(d, "Daily lows", self.f, f"{len(days)} days").pack(fill="x", padx=14,
@@ -2945,6 +2955,9 @@ class App(tk.Tk):
                       self.f).pack(anchor="w", padx=14, pady=4)
 
     # ================================================================== grind spots page
+    RUN_COLS = [("t0", "Run", 118), ("dur", "Time", 66), ("gph", "Gold/hr", 84), ("now", "Total", 84),
+                ("cash", "Raw gold", 84)]
+
     def _build_grind(self, parent):
         """Farming sessions from the addon (Farm.lua), filed by spot and kind (fl/grind.py): what dropped, how
         many, what it's worth now and was worth then, gold an hour and each item's share of it."""
@@ -2960,13 +2973,13 @@ class App(tk.Tk):
         self.gs_chips = ui.Flow(page)
         self.gs_chips.pack(fill="x", padx=12, pady=(8, 0))
         self.gs_spot, self.gs_session = None, None
-        top = tk.Frame(page, bg=PANEL, height=230)
+        top = tk.Frame(page, bg=PANEL, height=190)
         top.pack(fill="x", padx=12, pady=(8, 0))
         top.pack_propagate(False)
         cols = [("spot", "Spot", 170, "w", True), ("zone", "Zone", 120, "w", False),
                 ("kind", "Kind", 100, "w", False), ("target", "Mobs / what", 110, "w", False),
-                ("sessions", "Sessions", 64, "e", False), ("hours", "Time", 64, "e", False),
-                ("gph_now", "Gold/hr now", 92, "e", False), ("gph_then", "Gold/hr then", 92, "e", False),
+                ("sessions", "Sessions", 64, "e", False), ("hours", "Time", 60, "e", False),
+                ("gph_now", "Gold/hr now", 112, "e", False), ("gph_then", "Gold/hr then", 92, "e", False),
                 ("mobs_ph", "Mobs/hr", 64, "e", False), ("top", "Best drop", 150, "w", False)]
         self.gst = ui.Table(top, cols, self.f, on_select=self._grind_pick,
                             on_sort=lambda k: self._sort_by("grind", k, self.fill_grind))
@@ -2974,7 +2987,7 @@ class App(tk.Tk):
         self.gs_items_head = ui.Section(page, "Drops", self.f, "pick a spot")
         self.gs_items_head.pack(fill="x", padx=12, pady=(10, 4))
         icols = [("item", "Item", 200, "w", True), ("n", "Looted", 64, "e", False),
-                 ("per_hour", "Per hour", 70, "e", False), ("each_now", "Each now", 84, "e", False),
+                 ("chance", "Drop chance", 90, "e", False), ("per_hour", "Per hour", 70, "e", False), ("each_now", "Each now", 84, "e", False),
                  ("now", "Worth now", 92, "e", False), ("each_then", "Each then", 84, "e", False),
                  ("then", "Worth then", 92, "e", False), ("share", "Of the gold", 76, "e", False)]
         self.git = ui.Table(page, icols, self.f,
@@ -2988,7 +3001,12 @@ class App(tk.Tk):
                             on_sort=lambda k: self._sort_by("grind_src", k, self._fill_grind_items))
         chips = ui.Flow(page)
         chips.pack(fill="x", padx=12, pady=(0, 4))
-        self.gs_view = self.settings.get("grind_view") or "items"
+        # one row per run, a column per item (owner's ask, 1.56.0, after a farm tracker they use in another game)
+        self.grt = ui.RunTable(page, self.RUN_COLS, self.f,
+                               on_select=self._grind_run, on_tip=self._grind_tip,
+                               on_sort=lambda k: self._sort_by("grind_runs", k, self._fill_grind_items))
+        self._icons_busy = False
+        self.gs_view = self.settings.get("grind_show") or "runs"
         self.gs_view_vars = {}
 
         def view(k):
@@ -2996,16 +3014,205 @@ class App(tk.Tk):
                 self.gs_view = k
                 for kk, v in self.gs_view_vars.items():
                     v.set(kk == k)
-                self.settings["grind_view"] = k
+                self.settings["grind_show"] = k
                 store.save_settings(self.settings)
                 self._fill_grind_items()
             return fn
-        for k, label in (("items", "All drops"), ("src", "By mob, vein or chest")):
+        for k, label in (("runs", "Items"), ("src", "Farm"), ("items", "Item list")):
             v = tk.BooleanVar(value=k == self.gs_view)
             self.gs_view_vars[k] = v
             chips.add(ui.Chip(chips, label, GOLD, v, self.f, view(k)))
-        (self.gis if self.gs_view == "src" else self.git).pack(fill="both", expand=True, padx=12, pady=(0, 8))
         return page
+
+    # item icons: pictures are made once per size and kept (tkinter drops ones nobody holds)
+    def _icon(self, item_id, size=22):
+        """An item's icon as a PhotoImage, or None while it isn't known (icons.FIXED names work too)."""
+        if not hasattr(self, "_icon_ids"):
+            self._icon_ids, self._icon_img = icons_mod.load(), {}
+        fid = icons_mod.FIXED.get(item_id) or (self._icon_ids.get(str(item_id)) or {}).get("icon")
+        if not fid:
+            return None
+        if (fid, size) not in self._icon_img:
+            f = icons_mod.path(fid, size)
+            try:
+                img = tk.PhotoImage(master=self, file=str(f)) if f.exists() else None
+            except tk.TclError:
+                img = None
+            if img is None:
+                return None
+            self._icon_img[(fid, size)] = img
+        return self._icon_img[(fid, size)]
+
+    def _icons_wanted(self, sessions):
+        """Fetch the icons (and gear's binding) these sessions' items still lack, in the background."""
+        if getattr(self, "_icons_busy", False) or time.time() < getattr(self, "_icons_wait", 0):
+            return
+        if not hasattr(self, "_icon_ids"):
+            self._icon_ids, self._icon_img = icons_mod.load(), {}
+        want = {}
+        for s in sessions:
+            for iid, e in s["loot"].items():
+                want[int(iid)] = e.get("cls") in grind_mod.GEAR
+            for src in s.get("src") or []:
+                for iid in src["items"]:
+                    if iid != "0":
+                        want.setdefault(int(iid), False)
+        want = {i: g for i, g in want.items() if icons_mod.due(i, self._icon_ids)}
+        fixed = any(self._icon(k) is None for k in icons_mod.FIXED)
+        bz = store.client_or_none(self.settings) if want or fixed else None
+        if not bz:
+            return
+        self._icons_busy = True
+
+        def ready():
+            self._icon_ids = icons_mod.load()
+            if getattr(self, "current", None) == "grind":
+                self._fill_grind_items()
+
+        def work():
+            try:
+                icons_mod.fetch(bz, want, lambda: self.msgs.put(("call", ready)))
+            except Exception:
+                store.log_error("Loading item icons", traceback.format_exc())
+            self._icons_wait = time.time() + 600      # what didn't come this time: not again right away
+
+            def done():
+                self._icons_busy = False
+                ready()
+            self.msgs.put(("call", done))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _grind_run(self, sid):
+        """Clicking a run shows only it on the left; clicking it again, or the average, shows them all."""
+        self.gs_session = None if sid == self.gs_session else sid
+        self._fill_grind_items()
+        self._grind_detail()
+
+    def _fill_grind_runs(self, g):
+        cut = engine.AH_CUT.get(self.settings.get("faction", "Horde"), 0.05)
+        binds = {k: v.get("bind") for k, v in getattr(self, "_icon_ids", {}).items()}
+        listed = self.prices.get("items") or {}
+        t = self.gs_runs = grind_mod.runs(g["sessions"], self._grind_price, cut, binds, lambda i: i in listed)
+        self.gs_chance = grind_mod.chances(grind_mod.sources(g["sessions"], self._grind_price))
+        icons = []
+        for c in t["cols"]:
+            name = c["name"] or self.item_name(c["id"])
+            icons.append({"key": c["key"], "img": self._icon(c["id"] or c["key"], 36),
+                          "label": {"boe": "BoE", "bop": "BoP"}.get(c["key"]) or name[:4],
+                          "color": GOLD_SOFT if c["key"] == "boe" else MUTED if c["key"] == "bop"
+                          else self.quality_color(c["id"])})
+
+        def num(v, avg):
+            return f"{v:,.0f}" if not avg or v >= 100 else f"{v:.1f}" if v >= 0.95 else f"{v:.2f}"
+
+        # dungeons: boss gear won / dropped (owner's ask), to tell a lucky run from a good hour
+        dungeon = g["kind"] == "Dungeon"
+        usual = t["avg"]["luck"] if t["avg"] else None
+
+        def gear(r, avg):
+            if not r["gear"]:
+                return "—", DIM
+            if avg:
+                return f"{r['luck']:.0%} won", GOLD_SOFT
+            color = TEXT if not usual or len(t["rows"]) < 2 else \
+                GOOD if r["luck"] >= usual * 1.25 else BAD if r["luck"] <= usual * 0.75 else TEXT
+            return f"{r['gear'][0]} / {r['gear'][1]}", color
+
+        def row(r, avg=False):
+            when = f"Average of {len(t['rows'])}" if avg else time.strftime("%d %b %H:%M", time.localtime(r["t0"]))
+            return {"iid": r["id"], "left": [
+                (when, GOLD_SOFT if avg else TEXT), (self._hm(r["dur"]), TEXT),
+                (engine.gold_short(r["gph"]) if r["gph"] else "—", GOLD_SOFT),
+                (engine.gold_short(r["now"]), TEXT), (engine.gold_short(r["cash"]) if r["cash"] else "—", TEXT)]
+                + ([gear(r, avg)] if dungeon else []),
+                "cells": {k: (num(v, avg), TEXT) for k, v in r["cells"].items()}}
+        key, desc = self.sort["grind_runs"]
+        if key in ("t0", "dur", "gph", "now", "cash", "luck"):
+            order = sorted(t["rows"], key=lambda r: -1 if r[key] is None else r[key], reverse=desc)
+        else:
+            order = sorted(t["rows"], key=lambda r: r["cells"].get(key, 0), reverse=desc)
+        self.grt.set(icons, [row(r) for r in order], row(t["avg"], True) if t["avg"] else None, key, desc,
+                     self.gs_session, self.RUN_COLS + ([("luck", "Boss gear", 88)] if dungeon else []))
+
+    def _gear_tip(self, sid):
+        """Hovering Boss gear: which pieces the bosses dropped, which were won, and the run without them."""
+        sessions = [s for s in self.gs_groups[self.gs_spot]["sessions"] if s["id"] == sid or not sid]
+        got = [s for s in sessions if grind_mod.boss_gear(s)]
+        if not got:
+            old = all(s.get("rolls") is None for s in sessions)
+            return "Boss gear", GOLD_SOFT, [
+                "Recorded from addon 1.42.0 on." if old else "No boss gear was rolled on (rolls only come in a group)."]
+        gold = engine.gold_short
+        rolls = [r for s in got for r in s["rolls"] if r["cls"] in grind_mod.GEAR]
+        boss = [r for r in rolls if r["boss"]]
+        trash = [r for r in rolls if not r["boss"]]
+        won = [r for r in boss if r["won"]]
+
+        def worth(r):
+            return max(r["vendor"], (self._grind_price(r["id"]) or 0) if r["q"] else 0)
+        total = sum(worth(r) for r in won)
+        lines = [("Dropped by bosses", f"{len(boss)}", TEXT), ("Won on rolls", f"{len(won)} ({len(won) / len(boss):.0%})", GOOD)]
+        if len(got) > 1:
+            lines.append(("Average per run", f"{len(won) / len(got):.1f} of {len(boss) / len(got):.1f}", TEXT))
+        lines.append(("Worth of what you won", gold(total), GOLD_SOFT))
+        run = next((r for r in self.gs_runs["rows"] if r["id"] == sid), None)
+        if run and run["dur"] and won:
+            lines.append(("Gold/hr without it", gold(max(0, run["now"] - total) * 3600 / run["dur"]), TEXT))
+        if trash:
+            lines.append(("Trash gear won", f"{sum(r['won'] for r in trash)} of {len(trash)}", MUTED))
+        if run:
+            lines.append("Pieces:")
+            for r in sorted(boss, key=lambda r: (not r["won"], -worth(r)))[:16]:
+                lines.append((r["name"] or self.item_name(r["id"]), "won" if r["won"] else "lost",
+                              GOOD if r["won"] else DIM))
+        return "Boss gear", GOLD_SOFT, lines
+
+    def _grind_tip(self, key, sid):
+        """The pop-up over an item's icon or its number in a run."""
+        if key == "luck":
+            return self._gear_tip(sid)
+        t = self.gs_runs
+        c = next((c for c in t["cols"] if c["key"] == key), None)
+        if not c:
+            return None
+        gold = engine.gold_short
+        cut = engine.AH_CUT.get(self.settings.get("faction", "Horde"), 0.05)
+        lines, combined = [], c["id"] is None
+        run = next((r for r in t["rows"] if r["id"] == sid), None) if sid else None
+        if run:
+            lines.append(("This run", f"{run['cells'].get(key, 0):,} · {gold(run['worth'].get(key, 0))}", GOLD_SOFT))
+        lines += [("Average per run", f"{c['avg']:,.0f}" if c["avg"] >= 100 else f"{c['avg']:.2f}".rstrip("0").rstrip("."), TEXT),
+                  ("Collected in all", f"{c['n']:,}", TEXT)]
+        if not combined:
+            lines.append(("Price now", gold(c["each_now"]) + ("" if c["listed"] else " (vendor)"), TEXT))
+        lines += [("Total value", gold(c["now"]), GOLD_SOFT),
+                  (f"Net, after the {cut:.0%} cut", gold(c["net"]), GOOD),
+                  ("Value when looted", gold(c["then"]), MUTED)]
+        ch = self.gs_chance.get(c["id"]) if not combined else None
+        if ch:
+            lines.append(("Drop chance", self._pct(ch["chance"]), TEXT))
+            lines += [(f"   {name}", self._pct(p), MUTED) for name, p in ch["by"][:4]]
+        lines.append(("Runs it dropped in", f"{c['in']} of {len(t['rows'])}", TEXT))
+        if combined:
+            pieces = c["pieces"]
+            if run:
+                have = next(s for s in self.gs_groups[self.gs_spot]["sessions"] if s["id"] == sid)["loot"]
+                pieces = [{**p, "n": have[str(p["id"])]["n"], "now": p["now"] / p["n"] * have[str(p["id"])]["n"]}
+                          for p in pieces if str(p["id"]) in have]
+            lines.append("In this run:" if run else "Pieces, most valuable first:")
+            for p in pieces[:12]:
+                lines.append((p["name"] or self.item_name(p["id"]) , (f"{p['n']} · " if p["n"] > 1 else "")
+                              + gold(p["now"]), TEXT))
+            if len(pieces) > 12:
+                lines.append(f"and {len(pieces) - 12} more")
+        elif not ch:
+            lines.append("Drop chance shows once a run is recorded with addon 1.41.0 or later.")
+        return (c["name"] or self.item_name(c["id"]),
+                GOLD_SOFT if combined else self.quality_color(c["id"]), lines)
+
+    @staticmethod
+    def _pct(p):
+        return f"{p * 100:.0f}%" if p >= 0.0995 else f"{p * 100:.1f}%" if p >= 0.00095 else f"{p * 100:.2f}%"
 
     def _grind_sources(self, g):
         sessions = [s for s in g["sessions"] if not self.gs_session or s["id"] == self.gs_session]
@@ -3019,18 +3226,21 @@ class App(tk.Tk):
         rows = []
         for src in groups:
             kind = grind_mod.SOURCE_KINDS[src["k"]][0]
-            rows.append({"section": src["label"], "color": GOLD, "sub":
-                         (f"{kind} · " if src["k"] in ("mob", "skin") else "") + f"{grind_mod.source_text(src)} · {engine.gold_short(src['each'])} each, "
-                         f"{engine.gold_short(src['now'])} in all"})
+            per = {"mob": "a kill" if src["killed"] else "a corpse", "skin": "a corpse",
+                   "vein": "each time mined"}.get(src["k"], "each")
+            rows.append({"section": src["label"], "color": GOLD, "icon": self._icon(src["k"]), "sub":
+                         (f"{kind} · " if src["k"] in ("mob", "skin") else "") + grind_mod.source_text(src)
+                         + f" · worth {engine.gold_short(src['each'])} {per} · {engine.gold_short(src['now'])} in all"})
             keyf = (lambda r: r["name"].lower()) if key == "item" else \
                 (lambda r: r.get(key) if r.get(key) is not None else float("-inf"))
             for i, r in enumerate(sorted(src["items"], key=keyf, reverse=desc)):
                 money = r["money"]
                 ch, per = r["chance"], r["per"]
-                rows.append({"iid": f"gs:{src['k']}:{src['label']}:{r['id']}", "stripe": i % 2 == 1, "cells": [
+                rows.append({"iid": f"gs:{src['k']}:{src['label']}:{r['id']}",
+                             "icon": self._icon("coin" if money else r["id"]), "stripe": i % 2 == 1, "cells": [
                     (r["name"] or self.item_name(r["id"]), GOLD_SOFT if money else self.quality_color(r["id"])),
                     ("—" if money else f"{r['n']:,}", TEXT),
-                    (f"{ch * 100:.0f}%" if ch and ch >= 0.0995 else f"{ch * 100:.1f}%" if ch else "—", TEXT),
+                    (self._pct(ch) if ch else "—", TEXT),
                     (engine.gold_short(per) if money and per else f"{per:.2f}" if per else "—", MUTED),
                     ("—" if money else engine.gold_short(r["each_now"]) + ("" if r["listed"] else " v"),
                      TEXT if money or r["listed"] else MUTED),
@@ -3123,10 +3333,9 @@ class App(tk.Tk):
             f"ForgeLedger farming meter (/forgeledger farm) and End when you're done; the session comes here after "
             f"the next /reload or logout, filed by where you were and what you killed or gathered. Worth now = the "
             f"higher of the vendor price and ForgeLedger's auction price today; then = the same when you farmed it. "
-            f"Before the auction house's cut; \"v\" = not on the auction house now, so the vendor price. Click a spot "
-            f"for its drops, a session on the left for just that one. \"By mob, vein or chest\" groups the drops by what "
-            f"dropped them: everything its loot window held, taken or not. Chance = how often it dropped, out of the "
-            f"kills (in dungeons, where the game hides who died, out of the corpses you looted, so it reads high).") if sessions else
+            f"Total = drops + raw gold, before the auction house's cut. Items: a row per run. Farm: what each mob, vein, "
+            f"plant and chest dropped, taken or not; a drop's chance is out of the kills (in dungeons, where the game "
+            f"hides who died, out of the corpses you looted, so it reads high).") if sessions else
             "No farming sessions yet. In game, press Start on the ForgeLedger farming meter (/forgeledger farm) "
             "and End when you're done; the session comes here after the next /reload or logout, filed under the "
             "spot and the kind of farm it was.")
@@ -3157,21 +3366,37 @@ class App(tk.Tk):
         if not hasattr(self, "git"):
             return
         g, st = self._grind_current()
-        shown, hidden = (self.gis, self.git) if self.gs_view == "src" else (self.git, self.gis)
-        hidden.pack_forget()
-        shown.pack(fill="both", expand=True, padx=12, pady=(0, 8))
+        views = {"runs": self.grt, "src": self.gis, "items": self.git}
+        shown = views.get(self.gs_view, self.grt)
+        for w in views.values():
+            if w is not shown:
+                w.pack_forget()
+        if not shown.winfo_manager():
+            shown.pack(fill="both", expand=True, padx=12, pady=(0, 8))
+        if g and getattr(self, "current", None) == "grind":
+            self._icons_wanted(g["sessions"])
         if not g:
+            self.grt.set([], [], None, None, True)
             self.git.set_rows([])
             self.gis.set_rows([])
             self.gs_items_head.s.configure(text="pick a spot")
             return
         which = "one session" if self.gs_session else f"{st['sessions']} session{'s' if st['sessions'] != 1 else ''}"
         self.gs_items_head.s.configure(text=f"{g['spot']} · {which} · {self._hm(st['dur'])}")
-        if self.gs_view == "src":
+        if shown is self.grt:
+            n = len(g["sessions"])
+            self.gs_items_head.s.configure(text=f"{g['spot']} · {n} run{'s' if n != 1 else ''} · hover an icon for "
+                                                "its numbers, click a run for its details")
+            self._fill_grind_runs(g)
+            return
+        if shown is self.gis:
             self._fill_grind_sources(g)
             return
         key, desc = self.sort["grind_items"]
         items = list(st["items"])
+        chance = grind_mod.chances(self._grind_sources(g)[1])
+        for r in items:
+            r["chance"] = (chance.get(r["id"]) or {}).get("chance")
         keyf = (lambda r: r["name"].lower()) if key == "item" else \
             (lambda r: r.get(key) if r.get(key) is not None else float("-inf"))
         items.sort(key=keyf, reverse=desc)
@@ -3179,9 +3404,11 @@ class App(tk.Tk):
         for i, r in enumerate(items):
             money = r.get("money")
             name = r["name"] or (self.item_name(r["id"]) if r["id"] > 0 else "")
-            rows.append({"iid": f"gi:{r['id']}", "stripe": i % 2 == 1, "cells": [
+            rows.append({"iid": f"gi:{r['id']}", "stripe": i % 2 == 1, "icon": self._icon("coin" if money else r["id"]),
+                         "cells": [
                 (name, GOLD_SOFT if money else self.quality_color(r["id"])),
                 ("—" if money else f"{r['n']:,}", TEXT),
+                (self._pct(r["chance"]) if r["chance"] else "—", TEXT),
                 (f"{r['per_hour']:,.0f}" if r.get("per_hour") else "—", MUTED),
                 ("—" if money else engine.gold_short(r["each_now"]) + ("" if r.get("listed") else " v"),
                  TEXT if money or r.get("listed") else MUTED),
@@ -3242,8 +3469,10 @@ class App(tk.Tk):
         for n, (label, value, color) in enumerate(tiles):
             t = ui.Tile(grid, label, self.f)
             t.set(value, color)
-            t.grid(row=n // 2, column=n % 2, sticky="ew", padx=(0 if n % 2 == 0 else 6, 0), pady=3)
-            grid.columnconfigure(n % 2, weight=1)
+            wide = n == len(tiles) - 1 and n % 2 == 0          # two amounts: the whole row
+            t.grid(row=n // 2, column=n % 2, columnspan=2 if wide else 1, sticky="ew",
+                   padx=(0 if n % 2 == 0 else 6, 0), pady=3)
+            grid.columnconfigure(n % 2, weight=1, uniform="t")
 
         def line(text, right, color=TEXT, on_click=None, bg=PANEL_2):
             row = tk.Frame(d, bg=bg, cursor="hand2" if on_click else "")
@@ -3340,20 +3569,23 @@ class App(tk.Tk):
             self.lg_period[days] = tk.BooleanVar(value=days == saved)
             chips.add(ui.Chip(chips, label, GOLD, self.lg_period[days], self.f, pick(days)))
 
-        tiles = tk.Frame(page, bg=PANEL)
+        tiles = self.lg_grid = ui.TileGrid(page)
         tiles.pack(fill="x", padx=12, pady=10)
-        self.lg_tiles = [ui.Tile(tiles, l, self.f) for l in
+        self.lg_tiles = [tiles.add(ui.Tile(tiles, "", self.f, name=l)) for l in
                          ("Gold now", "Bags worth", "Bank worth", "Gold change", "Sales", "Purchases",
                           "Other income", "Expenses")]
-        for i, t in enumerate(self.lg_tiles):
-            t.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 8, 0))
-            tiles.columnconfigure(i, weight=1)
 
         ui.Section(page, "Gold, all characters", self.f, "").pack(fill="x", padx=12, pady=(2, 4))
         self.lg_chart = tk.Canvas(page, height=150, bg=PANEL_2, highlightthickness=1,
                                   highlightbackground=BORDER)
         self.lg_chart.pack(fill="x", padx=12)
         self.lg_chart.bind("<Configure>", lambda e: self._draw_gold())
+
+        def fit(e):                     # a short window: a lower chart, so the table keeps some rows
+            h = 150 if e.height >= 760 else 100 if e.height >= 640 else 72
+            if e.widget is page and int(self.lg_chart.cget("height")) != h:
+                self.lg_chart.configure(height=h)
+        page.bind("<Configure>", fit)
 
         cols = [("item", "Item", 190, "w", True), ("sold", "Sold", 56, "e", False),
                 ("revenue", "Revenue", 92, "e", False), ("avg_sale", "Avg sale", 80, "e", False),
@@ -3414,11 +3646,12 @@ class App(tk.Tk):
         self.lg_tiles[4].set(engine.gold_short(sm["sales"]), GOOD if sm["sales"] else TEXT,
                              f"AH {engine.gold_short(sm['auction_sales'])} · vendor "
                              f"{engine.gold_short(sm['vendor_sales'])}")
-        self.lg_tiles[5].set(engine.gold_short(sm["purchases"]), TEXT, f"{sm['n_buys']} purchases")
+        self.lg_tiles[5].set(engine.gold_short(sm["purchases"]), TEXT, f"{sm['n_buys']} item purchases")
         self.lg_tiles[6].set(engine.gold_short(sm["income"]), TEXT,
                              ", ".join(sorted(sm["income_by"])) or "none")
         self.lg_tiles[7].set(engine.gold_short(sm["expense"]), TEXT,
                              ", ".join(sorted(sm["expense_by"])) or "none")
+        self.lg_grid.arrange()
         key, desc = self.sort["ledger"]
         items = list(sm["items"].values())
         keyf = {"item": lambda e: self._ledger_name(e["id"]).lower(), "last": lambda e: e["last_sold"]}

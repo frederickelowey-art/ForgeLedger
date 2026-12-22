@@ -554,6 +554,8 @@ local function logGold(force)
   local a = acct()
   local name = ns.FullName()
   local log = a.gold[name]
+  -- while logging out the game already says 0 (found 1.56.0: every logout ended the log with a 0)
+  if copper == 0 and log and #log > 0 then return end
   if not log then log = {}; a.gold[name] = log end
   local minute = math.floor(time() / 60)
   local last = log[#log]

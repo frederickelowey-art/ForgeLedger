@@ -193,6 +193,7 @@ local function saveSession(s)
     loot = loot, names = s.names or {}, kills = s.kills or {}, subs = s.subs or {}, zones = s.zones or {},
     casts = s.casts or {}, inst = s.inst or {},
     src = ns.Farm.PackSources and ns.Farm.PackSources(s) or {}, info = s.meta or {},
+    rolls = ns.Farm.PackRolls and ns.Farm.PackRolls(s) or {},
   }
   while #d.farm > 100 do table.remove(d.farm, 1) end
   return true
@@ -393,6 +394,7 @@ local function noteItem(id, link, vendor)
   if not vendor then vendor = select(2, ns.ItemValue(id)) end
   local _, _, _, _, _, cls, sub = (C_Item and C_Item.GetItemInfoInstant or GetItemInfoInstant)(id)
   s.meta[id] = vendor .. ":" .. (cls or "") .. ":" .. (sub or "") .. ":" .. (select(3, GetInfo(id)) or "")
+    .. ":" .. (select(14, GetInfo(id)) or "")          -- how it binds: 1 pickup, 2 equip (1.56.0)
   s.names[id] = link:match("%[(.-)%]") or s.names[id]
 end
 
@@ -522,6 +524,76 @@ function ns.Farm.ForgetSources()
   lastCast = nil
 end
 
+-- ------------------------------------------------------------------ rolled drops (1.56.0)
+-- Owner's ask: of the gear bosses dropped, how much was won by need or greed. From the group loot history: s.rolls =
+-- { { e = encounter, l = list key, id = item, won, state, done } }. Forever files trash drops there too (and two
+-- drops can share a list key), so a drop is a boss's only when that encounter was really won (s.bosses).
+local function rollDrop(enc, list, drop)
+  local link = plain(drop.itemHyperlink)
+  local id = type(link) == "string" and tonumber(link:match("item:(%d+)"))
+  if not id then return end
+  local winner = type(drop.winner) == "table" and drop.winner or nil
+  local done = winner ~= nil or plain(drop.allPassed) == true
+  local s = o().s
+  s.rolls = s.rolls or {}
+  local e
+  for i = #s.rolls, 1, -1 do
+    local r = s.rolls[i]
+    if r.e == enc and r.l == list and r.id == id then e = r; break end
+  end
+  -- open again after it was decided: the same drop from another run
+  if e and e.done and not done then e = nil end
+  if not e then
+    if not o().on then return end
+    e = { e = enc, l = list, id = id }
+    s.rolls[#s.rolls + 1] = e
+    noteItem(id, link)
+    local ok, info = pcall(function() return C_LootHistory.GetInfoForEncounter and C_LootHistory.GetInfoForEncounter(enc) end)
+    local name = ok and type(info) == "table" and plain(info.encounterName) or nil
+    if type(name) == "string" and name ~= "" then e.name = name end
+  end
+  if done then
+    e.done = true
+    e.won = winner ~= nil and plain(winner.isSelf) == true
+    e.state = winner and plain(winner.state) or nil
+  end
+end
+
+local function onRoll(enc, list)
+  enc, list = plain(enc), plain(list)
+  if not (enc and list and C_LootHistory) then return end
+  local drops = C_LootHistory.GetSortedDropsForEncounter and C_LootHistory.GetSortedDropsForEncounter(enc)
+  if type(drops) == "table" then
+    for _, d in ipairs(drops) do
+      if plain(d.lootListID or d.lootListKey) == list then rollDrop(enc, list, d) end
+    end
+  elseif C_LootHistory.GetSortedInfoForDrop then
+    local d = C_LootHistory.GetSortedInfoForDrop(enc, list)
+    if d then rollDrop(enc, list, d) end
+  end
+end
+
+local function onBoss(id, name)
+  id, name = plain(id), plain(name)
+  if not (o().on and id) then return end
+  local s = o().s
+  s.bosses = s.bosses or {}
+  s.bosses[id] = type(name) == "string" and name or ""
+end
+
+-- for the saved session: { "boss (1/0)|name|item id|won (1/0)|state" }
+function ns.Farm.PackRolls(s)
+  local out, names = {}, {}
+  for _, name in pairs(s.bosses or {}) do if name ~= "" then names[name] = true end end
+  for _, r in ipairs(s.rolls or {}) do
+    local boss = (s.bosses or {})[r.e]
+    local name = (boss ~= nil and boss ~= "" and boss) or r.name or ""
+    out[#out + 1] = table.concat({ (boss ~= nil or names[name]) and 1 or 0, (name:gsub("|", "")), r.id,
+                                   r.won and 1 or 0, r.state or "" }, "|")
+  end
+  return out
+end
+
 local function onLoot(msg)
   if issecret(msg) or not canaccess(msg) then return end
   for i, p in ipairs(LOOT) do
@@ -567,7 +639,8 @@ for _, e in ipairs({ "PLAYER_LOGIN", "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_
                      "PLAYER_LOGOUT", "UNIT_DIED", "UNIT_COMBAT", "MERCHANT_SHOW", "MERCHANT_CLOSED", "TRADE_SHOW",
                      "TRADE_CLOSED", "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE",
                      "UNIT_SPELLCAST_SUCCEEDED", "UNIT_SPELLCAST_SENT", "LOOT_READY", "LOOT_OPENED",
-                     "PLAYER_TARGET_CHANGED", "UPDATE_MOUSEOVER_UNIT" }) do
+                     "PLAYER_TARGET_CHANGED", "UPDATE_MOUSEOVER_UNIT",
+                     "LOOT_HISTORY_UPDATE_DROP", "ENCOUNTER_END", "BOSS_KILL" }) do
   pcall(ev.RegisterEvent, ev, e)
 end
 local logout = false
@@ -577,10 +650,13 @@ if hooksecurefunc then
   pcall(hooksecurefunc, "CancelLogout", function() logout = false end)
 end
 
-ev:SetScript("OnEvent", function(_, event, a1, a2, a3)
+ev:SetScript("OnEvent", function(_, event, a1, a2, a3, _, a5)
   local ok, err = pcall(function()
     if event == "CHAT_MSG_LOOT" then onLoot(a1)
     elseif event == "LOOT_READY" or event == "LOOT_OPENED" then onLootWindow()
+    elseif event == "LOOT_HISTORY_UPDATE_DROP" then onRoll(a1, a2)
+    elseif event == "BOSS_KILL" then onBoss(a1, a2)
+    elseif event == "ENCOUNTER_END" then if plain(a5) == 1 then onBoss(a1, a2) end
     elseif event == "PLAYER_TARGET_CHANGED" then if o().on then learnUnit("target") end
     elseif event == "UPDATE_MOUSEOVER_UNIT" then if o().on then learnUnit("mouseover") end
     elseif event == "UNIT_SPELLCAST_SENT" then
