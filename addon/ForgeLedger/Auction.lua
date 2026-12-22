@@ -42,6 +42,14 @@ local function ready()
   return C_AuctionHouse and C_AuctionHouse.IsThrottledMessageSystemReady and C_AuctionHouse.IsThrottledMessageSystemReady()
 end
 
+-- a whole-house scan is waiting for its answer; the game answers no search until then (1.58.0)
+local function scanWait() return ns.ScanAsking and ns.ScanAsking() ~= nil end
+local SCAN_NOTE = "Waiting for the whole-house scan to finish (up to a minute or so); this search runs by itself after it."
+local function busyWhy()
+  return scanWait() and "a whole-house scan is waiting for the game's answer; try again when it's done."
+    or "the auction house is busy; try again in a moment."
+end
+
 -- the app's price for an item ("value:min:..." in Data.lua): its selling price, and the cheapest at its scan
 local function appPrice(id)
   local p = ForgeLedgerPrices and ForgeLedgerPrices.items and ForgeLedgerPrices.items[id]
@@ -295,7 +303,10 @@ local function search(e, tries)
   -- be sent (throttled, no item key); before, those returned early and nothing ever ended the wait
   C_Timer.After(5, function()
     if not (ahOpen and sell.sid == sid and not sell.searched) then return end
-    if tries >= 2 then giveUp() else search(sell.searchFor or e, tries + 1) end
+    if scanWait() then                          -- held up by the scan: keep waiting, not a failed try
+      search(sell.searchFor or e, tries)
+      ns.RefreshAuction()
+    elseif tries >= 2 then giveUp() else search(sell.searchFor or e, tries + 1) end
   end)
   local loc = findLoc(e)
   if not loc then giveUp((e.name or "that item") .. " isn't in your bags any more"); return end
@@ -327,7 +338,7 @@ end
 
 local function choose(e)
   sell.sel = e
-  sell.userPrice = false
+  sell.userPrice, sell.userQty = false, false
   sell.resOffset = 0
   setPrice(nil)
   if e then
@@ -383,7 +394,7 @@ local function post(confirmed)
   local limit = postLimit(e)
   if qty > limit then qty = limit end
   if qty < 1 then say(e.name .. " is no longer in your bags."); return end
-  if not ready() then say("the auction house is busy; try again in a moment."); return end
+  if not ready() then say(busyWhy()); return end
   local dep = deposit(e, qty) or 0
   if dep > GetMoney() then say("you can't pay the " .. money(dep) .. " deposit."); return end
   if not confirmed then
@@ -457,6 +468,13 @@ local function sellResults(list)
     ns.RecordPrice(e.id, list[1].unit, n)
   end
   if not sell.userPrice then setPrice((suggest())) end
+  -- the game can say 0 can be posted while a scan holds it up: fill the quantity again (1.58.0)
+  local limit = e and not sell.userQty and postLimit(e) or 0
+  if limit > 0 then
+    sell.filling = true
+    sell.qty:SetText(tostring(limit))
+    sell.filling = false
+  end
   ns.RefreshAuction()
 end
 
@@ -674,7 +692,10 @@ local function buildSell(p)
   sell.qty = editBox(right, 70, "0")
   sell.qty:SetPoint("TOPLEFT", 80, y)
   sell.qty:SetNumeric(true)
-  sell.qty.onChange = function() ns.RefreshAuction() end
+  sell.qty.onChange = function(_, user)
+    if user then sell.userQty = true end
+    ns.RefreshAuction()
+  end
   sell.max = actionButton(right, "Max", 46, 26, function()
     local e = selected()
     if e then sell.qty:SetText(tostring(postLimit(e))) end
@@ -842,6 +863,7 @@ local function buildSell(p)
     sell.res[k] = r
   end
   sell.resNote = label(res, "", C.muted); sell.resNote:SetPoint("CENTER", 0, -10)
+  sell.resNote:SetWidth(340); sell.resNote:SetWordWrap(true); sell.resNote:SetJustifyH("CENTER")
 end
 
 local function setTile(k, s, color)
@@ -1048,7 +1070,7 @@ local function refreshSell()
     end
   end
   if view == "prices" then
-    sell.resNote:SetText(not sell.searched and "Searching..." or (#rows == 0 and "None listed." or ""))
+    sell.resNote:SetText(not sell.searched and (scanWait() and SCAN_NOTE or "Searching...") or (#rows == 0 and "None listed." or ""))
     sell.viewNote:SetText(#rows > 0 and (#rows .. " listings, cheapest first: click one to post at its price") or "")
   else
     sell.resNote:SetText("")
@@ -1175,7 +1197,7 @@ local function checkNext()
   local q = can.queue
   if not q then return end
   if #q == 0 then can.queue, can.current = nil, nil; ns.RefreshAuction(); return end
-  if not ready() then C_Timer.After(0.3, checkNext); return end
+  if not ready() or scanWait() then C_Timer.After(0.3, checkNext); return end
   local r = table.remove(q, 1)
   can.current = r
   local sorts = { { sortOrder = Enum.AuctionHouseSortOrder.Price, reverseSort = false } }
@@ -1470,7 +1492,7 @@ local function doSearch(term)
   if term:match('^".*"$') then exact, term = true, term:sub(2, -2) end
   if term == "" and not buy.cat then say("type a name or pick a category."); return end
   if ns.Browsing and ns.Browsing() then say("a browse scan is running; press Browse to stop it first."); return end
-  if not ready() then say("the auction house is busy; try again in a moment."); return end
+  if not ready() then say(busyWhy()); return end
   remember(term ~= "" and term or nil)
   buy.term, buy.exactNow = term, exact
   buy.results, buy.offset, buy.sel, buy.listings, buy.searching = {}, 0, nil, {}, true
@@ -1539,7 +1561,7 @@ local function pickResult(r, tries)
   -- most, then say so instead of "Searching..." for good (1.47.2, owner: stuck in ForgeLedger's window only)
   C_Timer.After(5, function()
     if not (ahOpen and buy.sel == r and not buy.lSearched) then return end
-    r.tries = (r.tries or 0) + 1
+    if not scanWait() then r.tries = (r.tries or 0) + 1 end
     if r.tries > 2 then
       buy.pending, buy.lSearched = false, true
       say("the auction house didn't answer for " .. (r.name or "that item") .. "; click it again to retry.")
@@ -1710,7 +1732,7 @@ local function runNext()
     ns.RefreshAuction()
     return
   end
-  if not ready() then C_Timer.After(0.3, runNext); return end
+  if not ready() or scanWait() then C_Timer.After(0.3, runNext); return end
   local it = table.remove(run.queue, 1)
   run.cur = it
   if it.qty then buy.qtyFor[it.term:lower()] = it.qty end
@@ -2145,6 +2167,7 @@ local function buildBuy(p)
     buy.lrows[k] = r
   end
   buy.lNote = label(lst, "", C.muted); buy.lNote:SetPoint("CENTER", 0, -10)
+  buy.lNote:SetWidth(300); buy.lNote:SetWordWrap(true); buy.lNote:SetJustifyH("CENTER")
 
   -- the options panel, dropping down under the search bar
   local op = CreateFrame("Frame", nil, f, "BackdropTemplate")
@@ -2379,7 +2402,7 @@ local function refreshBuy()
       r:Hide()
     end
   end
-  buy.lNote:SetText(not buy.lSearched and "Searching..." or (#L == 0 and "None listed." or ""))
+  buy.lNote:SetText(not buy.lSearched and (scanWait() and SCAN_NOTE or "Searching...") or (#L == 0 and "None listed." or ""))
 end
 
 function ns.OnScanStatus(t)

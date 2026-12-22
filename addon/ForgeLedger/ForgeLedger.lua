@@ -23,6 +23,10 @@ local browsing, browseFinish   -- the browse scan in hand, and its end (defined 
 local reading             -- the read in hand: { t, n, at, read, items = { [item id] = { [unit] = { units, auctions } } } }
 local lastRead = 0
 local open, turn = false, 0
+local asking              -- GetTime() of a whole-house request the game hasn't answered yet (1.58.0)
+local lastUse = 0         -- GetTime() of the last search, post, purchase or cancel at the auction house
+local QUIET = 20          -- the scan by itself starts only after this many seconds without one
+local PATIENCE = 90       -- a request unanswered this long is given up
 local panel
 
 local function say(msg) print("|cffd4a017ForgeLedger|r: " .. msg) end
@@ -43,6 +47,24 @@ local function db()
   ForgeLedgerDB.v = 1
   ForgeLedgerDB.scans = ForgeLedgerDB.scans or {}
   return ForgeLedgerDB
+end
+
+-- when a whole-house read was last asked for. Also kept in ForgeLedgerAccount: the app removes ForgeLedgerDB from the
+-- saved file, so after a logout the 15 minutes were forgotten and the game was asked too early (1.58.0)
+local function askedAt()
+  local a = ns.acct and ns.acct() or nil
+  return math.max(db().askedAt or 0, a and tonumber(a.scanAsked) or 0)
+end
+
+-- seconds a whole-house request has been waiting for the game's answer, else nil. Until it comes (about 40 s on
+-- 21 Dec) the auction house answered no other search.
+function ns.ScanAsking() return asking and GetTime() - asking or nil end
+
+if C_AuctionHouse and hooksecurefunc then
+  for _, fn in ipairs({ "SendBrowseQuery", "SendSearchQuery", "SendSellSearchQuery", "PostItem", "PostCommodity",
+                        "StartCommoditiesPurchase", "PlaceBid", "CancelAuction" }) do
+    if C_AuctionHouse[fn] then hooksecurefunc(C_AuctionHouse, fn, function() lastUse = GetTime() end) end
+  end
 end
 
 -- another addon reads the whole house by itself: read its answers instead of asking for our own, since
@@ -91,7 +113,7 @@ local function idleStatus()
   elseif othersScan() then
     text = "Reads the house when " .. othersScan() .. " scans."
   elseif opts().autoScan then
-    text = "Reads the house in a moment."
+    text = "Reads the house once you pause here for " .. QUIET .. " s."
   else
     text = "Press Scan to read the house."
   end
@@ -341,7 +363,7 @@ local function onReplicate()
   -- shortly after a read was asked for, by us or by another addon (1.49.1: a reload made the same answer a new scan)
   lastRead = math.max(lastRead, db().lastRead or 0)
   if reading or time() - lastRead < MIN_APART then return end
-  if not othersScan() and time() - (db().askedAt or 0) > ANSWER then return end
+  if not othersScan() and time() - askedAt() > ANSWER then return end
   local n = C_AuctionHouse.GetNumReplicateItems() or 0
   if n == 0 then return end
   reading = { t = time(), n = n, at = 0, read = 0, items = {}, names = {}, house = ns.HouseFaction() }
@@ -362,23 +384,38 @@ local function ask(clicked)
     if clicked then say("a browse scan is running; press Browse to stop it first.") end
     return
   end
-  local wait = GAP - (time() - (db().askedAt or 0))
+  if asking then
+    if clicked then say("the game is still working on the last scan request.") end
+    return
+  end
+  local wait = GAP - (time() - askedAt())
   if wait > 0 then
     if clicked then say(string.format("the game allows one read every 15 minutes. Wait %d min.", math.ceil(wait / 60))) end
     return
   end
   db().askedAt = time()
-  setStatus("Asked the game for every auction...")
+  local a = ns.acct and ns.acct() or nil
+  if a then a.scanAsked = db().askedAt end
+  local mine = GetTime()
+  asking = mine
+  setStatus("Scan asked for: searches wait until the game answers...")
   C_AuctionHouse.ReplicateItems()
+  C_Timer.After(PATIENCE, function()
+    if asking ~= mine then return end
+    asking = nil
+    setStatus("The game didn't answer the scan." .. waiting())
+  end)
 end
 
--- by itself: when the auction house opens, then every 15 minutes while it stays open
+-- by itself, every 15 minutes while the auction house is open, but only once it has been left alone for QUIET s
+-- (1.58.0, owner: every item on the Sell page sat on "Searching..."; the scan asked for 3 s after opening held them)
 local function auto()
   turn = turn + 1
   local mine = turn
   if not (open and opts().autoScan) or othersScan() then return end
-  ask(false)
-  local wait = math.max(5, GAP - (time() - (db().askedAt or 0)) + 1)
+  local quiet = QUIET - (GetTime() - lastUse)
+  if quiet <= 0 then ask(false) end
+  local wait = math.max(5, GAP - (time() - askedAt()) + 1, quiet)
   C_Timer.After(wait, function() if mine == turn then auto() end end)
 end
 
@@ -478,9 +515,11 @@ frame:SetScript("OnEvent", function(_, event, arg)
       if panel:GetParent() == UIParent then panel:Show() end
       idleStatus()
     end)
-    C_Timer.After(3, auto)                      -- let the window settle first
+    lastUse = GetTime()
+    C_Timer.After(3, auto)                      -- starts the wait for a quiet moment
   elseif event == "AUCTION_HOUSE_CLOSED" then
     open = false
+    asking = nil
     if browsing then browseFinish(true) end
     houseFaction = nil
     turn = turn + 1
@@ -490,7 +529,10 @@ frame:SetScript("OnEvent", function(_, event, arg)
     end
     if panel and panel:GetParent() == UIParent then panel:Hide() end
   elseif event == "REPLICATE_ITEM_LIST_UPDATE" then
+    local was = asking
+    asking = nil
     onReplicate()
+    if was and not reading and not browsing then idleStatus() end
   end
 end)
 

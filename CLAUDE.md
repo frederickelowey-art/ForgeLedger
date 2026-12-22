@@ -372,7 +372,13 @@ that context.
   To screenshot the app, use PrintWindow on an alpha-0 window, not the screen (the owner is often in game).
   1.57.0 (owner's ask): Grind spots leave out items worth nothing now and when looted (grind.worthless), except reals
   (Tarnished Undermine Real, currency 3469; Farm.lua counts CURRENCY_DISPLAY_UPDATE gains as session "reals", the app keeps them
-  in loot under the old item id 226404, first column). Not run in game yet. Ledger.lua also
+  in loot under the old item id 226404, first column). Not run in game yet. 1.58.0 (owner:
+  every item on the Sell page sat on "Searching..."): from ReplicateItems until its answer (about 40 s on 21 Dec) the
+  game answered no search, and the scan started 3 s after the auction house opened. The automatic scan now waits for
+  QUIET (20 s) without a search, post, purchase or cancel (hooks set lastUse); ns.ScanAsking() tells Auction.lua a
+  request is unanswered (given up after 90 s), so waiting searches say so, aren't counted as failed tries and run
+  after it. The time of the last request is also in ForgeLedgerAccount.scanAsked, since the app strips ForgeLedgerDB
+  and the 15-minute limit was forgotten after a logout. Not run in game yet. Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies
