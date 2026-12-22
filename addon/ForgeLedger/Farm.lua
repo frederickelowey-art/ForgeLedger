@@ -870,7 +870,7 @@ local function buildMeter()
   local UI = ns.UI
   local C, hex, text = UI.C, UI.hex, UI.text
   M = CreateFrame("Frame", "ForgeLedgerFarmMeter", UIParent, "BackdropTemplate")
-  M:SetSize(236, 40 + #LINES * 16)
+  M:SetSize(236, 56 + #LINES * 16)
   M:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
   M:SetBackdropColor(0.055, 0.055, 0.063, 0.88); M:SetBackdropBorderColor(hex(C.border))
   M:SetFrameStrata("MEDIUM")
@@ -887,8 +887,8 @@ local function buildMeter()
   local bar = UI.tex(M, C.gold, "ARTWORK"); bar:SetPoint("TOPLEFT", 6, -7); bar:SetSize(3, 16)
   M.title = text(M, "GameFontHighlight", C.title, 13); M.title:SetPoint("LEFT", bar, "RIGHT", 6, 0)
   M.title:SetText("Farming")
-  M.zone = text(M, "GameFontHighlightSmall", C.dim); M.zone:SetPoint("LEFT", M.title, "RIGHT", 6, -1)
-  M.zone:SetWidth(90)
+  M.zone = text(M, "GameFontHighlightSmall", C.dim); M.zone:SetPoint("TOPLEFT", 10, -29)      -- its own line: the buttons fill the title's
+  M.zone:SetWidth(216); M.zone:SetJustifyH("LEFT"); M.zone:SetWordWrap(false)
   local function small(label, w, fn, tip)
     local b = UI.flatButton(M, label, w, 18, fn)
     b:HookScript("OnEnter", function(self)
@@ -917,10 +917,10 @@ local function buildMeter()
   M.rows = {}
   for i, name in ipairs(LINES) do
     local a = text(M, "GameFontHighlightSmall", C.muted)
-    a:SetPoint("TOPLEFT", 10, -30 - (i - 1) * 16)
+    a:SetPoint("TOPLEFT", 10, -46 - (i - 1) * 16)
     a:SetText(name)
     local b = text(M, "GameFontHighlightSmall", C.text)
-    b:SetPoint("TOPRIGHT", -10, -30 - (i - 1) * 16)
+    b:SetPoint("TOPRIGHT", -10, -46 - (i - 1) * 16)
     b:SetJustifyH("RIGHT")
     M.rows[i] = { a = a, b = b }
   end
