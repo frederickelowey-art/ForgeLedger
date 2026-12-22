@@ -385,7 +385,13 @@ that context.
   (box from 4 sessions on, rings before; sessions under 10 min left out there and of the gold/hr record), records, top
   24 drops, all at today's prices before the cut; clicking a spot or record opens it. Per spot: farmview.SpotCards
   (grind.spot_trend): total gold, gold/hr and pace with a line over its sessions; pace = mobs an hour in place of that
-  game's "trash an hour", items looted an hour at gathering / fishing spots. Ledger.lua also
+  game's "trash an hour", items looted an hour at gathering / fishing spots. 1.60.0 (owner's ask): consumables used between Start and End
+  are a cost at their price then (never today's), off the totals and gold/hr in game (ns.Farm.Earned) and in the app
+  (grind.stats / runs / overview). Farm.lua counts the bags at BAG_UPDATE_DELAYED: fewer of a Consumable (class 0; also
+  Trade Goods "Other" and Quest items with a use spell: Demonic Rune, Jujus) = used, at ns.ItemValue, unless a vendor /
+  mail / bank / AH / trade / profession window is open or closed under 2 s ago, or something was deleted or a quest
+  turned in. Records' spent / used, session "used" {id = "n:cost:meta"} (None in the app = an older addon). An item with
+  charges counts at its last charge; ammo isn't counted. Not run in game yet. Ledger.lua also
   logs gold per character ("minute:copper", TSM's format), repairs, postage and gold mailed, imports
   TSM's goldLog / csvIncome / csvExpense once (`tsmGold`), keys characters by full name (Forever's
   UnitName returns name + surname, which mail needs) and stores item names. collect() copies

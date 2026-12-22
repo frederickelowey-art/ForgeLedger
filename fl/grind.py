@@ -14,6 +14,9 @@ Sources (owner's ask, 1.55.0): src = ["kind|id|name|n|opened|item=count=openings
 or fishing spot had in its loot window (item 0 = copper), info = {item id: "vendor:class:subclass:quality"}. A corpse
 without loot can't be opened, so a mob's base for drop chances is its kills by name when the game gave them (it hides
 them in dungeons), else the corpses looted. Sessions from before that have no "src".
+
+Consumables (owner's ask, 1.60.0): used = {item id: "n:cost then (total):vendor:class:subclass:quality:bind"}, what was used
+up during the session. A cost at its price when used, never at today's: totals ("now", "then") and gold an hour are after it.
 """
 
 from __future__ import annotations
@@ -108,6 +111,35 @@ def worthless(sessions: list[dict], price) -> set[str]:
     return {i for i, v in worth.items() if not v and i != REAL}
 
 
+def _used(raw, names: dict) -> list[dict] | None:
+    """The saved "used" table -> [{"id", "name", "n", "cost"}], dearest first; None from an addon before 1.45.0."""
+    if raw is None:
+        return None
+    out = []
+    for iid, text in (raw.items() if isinstance(raw, dict) else []):
+        bits = str(text).split(":") + [""]
+        if _num(bits[0]) > 0:
+            out.append({"id": _num(iid), "name": names.get(str(iid), ""), "n": _num(bits[0]), "cost": _num(bits[1])})
+    return sorted(out, key=lambda u: -u["cost"])
+
+
+def spent(s: dict) -> int:
+    """What the consumables used in a session cost."""
+    return sum(u["cost"] for u in s.get("used") or [])
+
+
+def used_rows(sessions: list[dict]) -> list[dict]:
+    """The consumables used over sessions, one row an item, dearest first."""
+    rows: dict[int, dict] = {}
+    for s in sessions:
+        for u in s.get("used") or []:
+            r = rows.setdefault(u["id"], {"id": u["id"], "name": "", "n": 0, "cost": 0})
+            r["n"] += u["n"]
+            r["cost"] += u["cost"]
+            r["name"] = r["name"] or u["name"]
+    return sorted(rows.values(), key=lambda r: -r["cost"])
+
+
 def normalize(raw: dict) -> dict | None:
     """One session as parse_saved reads it -> plain JSON. None when it isn't one."""
     if not isinstance(raw, dict) or not raw.get("t1"):
@@ -139,7 +171,7 @@ def normalize(raw: dict) -> dict | None:
         "zone": raw.get("zone") or "", "loot": loot, "kills": _counts(raw.get("kills")),
         "subs": _counts(raw.get("subs")), "zones": _counts(raw.get("zones")),
         "casts": _counts(raw.get("casts")), "inst": _counts(raw.get("inst")),
-        "reals": reals, "rolls": _rolls(raw.get("rolls"), raw.get("info") if isinstance(raw.get("info"), dict) else {}, names),
+        "reals": reals, "used": _used(raw.get("used"), names), "rolls": _rolls(raw.get("rolls"), raw.get("info") if isinstance(raw.get("info"), dict) else {}, names),
         "src": _sources(raw.get("src"), raw.get("info") if isinstance(raw.get("info"), dict) else {}, names),
     }
 
@@ -247,7 +279,8 @@ def each_now(e: dict, ah: int | None) -> int:
 
 def stats(sessions: list[dict], price) -> dict:
     """Totals over sessions; price(item id) -> ForgeLedger's auction price now (copper) or None.
-    items: one row per item plus "Gold looted" / "Quest gold", with its share of the gold (at today's prices)."""
+    items: one row per item plus "Gold looted" / "Quest gold", with its share of the gold (at today's prices).
+    now, then and the gold an hour are after the consumables used (spent; used: a row per item)."""
     dur = sum(s["dur"] for s in sessions)
     cash = sum(s["cash"] for s in sessions)
     quests = sum(s["quests"] for s in sessions)
@@ -280,8 +313,11 @@ def stats(sessions: list[dict], price) -> dict:
     total_now = sum(r["now"] for r in items)
     total_then = sum(r["then"] for r in items)
     hours = dur / 3600 if dur else 0
+    gross, cost = total_now, sum(spent(s) for s in sessions)
+    total_now -= cost
+    total_then -= cost
     for r in items:
-        r["share"] = r["now"] / total_now if total_now else 0
+        r["share"] = r["now"] / gross if gross else 0
         r["per_hour"] = (r["n"] / hours) if (hours and r.get("n")) else None
     items.sort(key=lambda r: -r["now"])
     mobs = sum(s["mobs"] for s in sessions)
@@ -294,7 +330,7 @@ def stats(sessions: list[dict], price) -> dict:
             "then": total_then, "gph_now": total_now / hours if hours else None,
             "gph_then": total_then / hours if hours else None, "mobs": mobs,
             "mobs_ph": mobs / hours if hours else None, "xp": xp, "xp_ph": xp / hours if hours else None,
-            "items": items, "kills": kills, "looted": sum(s["n"] for s in sessions)}
+            "items": items, "spent": cost, "used": used_rows(sessions), "kills": kills, "looted": sum(s["n"] for s in sessions)}
 
 
 def sources(sessions: list[dict], price) -> list[dict]:
@@ -396,14 +432,15 @@ def runs(sessions: list[dict], price, cut: float = 0.05, binds: dict | None = No
     binds, plus the average run. -> {"cols": [{"key", "name", "id", "n", "avg", "in", "now", "net", "then",
     "each_now", "listed", "q", "pieces"}], "rows": [run], "avg": run or None}, reals first, then the most valuable column, newest
     run first; a run = {"id", "t0", "char", "dur", "cash", "quests", "now", "gph", "cells": {key: count},
-    "worth": {key: copper}}. now = drops at today's prices + gold looted (+ quest gold), as in stats()."""
+    "worth": {key: copper}}. now = drops at today's prices + gold looted (+ quest gold)
+    - consumables used ("spent"), as in stats()."""
     binds = binds or {}
     cols: dict[str, dict] = {}
     rows = []
     skip = worthless(sessions, price)
     for s in sorted(sessions, key=lambda s: -s["t1"]):
         run = {"id": s["id"], "t0": s["t0"], "char": s["char"], "dur": s["dur"], "cash": s["cash"],
-               "quests": s["quests"], "cells": {}, "worth": {}, "gear": boss_gear(s)}
+               "quests": s["quests"], "cells": {}, "worth": {}, "gear": boss_gear(s), "spent": spent(s)}
         run["luck"] = run["gear"][0] / run["gear"][1] if run["gear"] else None       # share of boss gear won
         for iid, e in s["loot"].items():
             if iid in skip:
@@ -429,7 +466,7 @@ def runs(sessions: list[dict], price, cut: float = 0.05, binds: dict | None = No
             p["now"] += each * e["n"]
             run["cells"][key] = run["cells"].get(key, 0) + e["n"]
             run["worth"][key] = run["worth"].get(key, 0) + each * e["n"]
-        run["now"] = sum(run["worth"].values()) + run["cash"] + run["quests"]
+        run["now"] = sum(run["worth"].values()) + run["cash"] + run["quests"] - run["spent"]
         run["gph"] = run["now"] * 3600 / run["dur"] if run["dur"] else None
         rows.append(run)
     n = len(rows)
@@ -440,7 +477,7 @@ def runs(sessions: list[dict], price, cut: float = 0.05, binds: dict | None = No
         c["pieces"] = sorted(c["pieces"].values(), key=lambda p: -p["now"])
     avg = None
     if n:
-        mean = {k: sum(r[k] for r in rows) / n for k in ("dur", "cash", "quests", "now")}
+        mean = {k: sum(r[k] for r in rows) / n for k in ("dur", "cash", "quests", "now", "spent")}
         gear = [r["gear"] for r in rows if r["gear"]]
         won, dropped = sum(g[0] for g in gear), sum(g[1] for g in gear)
         avg = {"id": None, "gear": (won, dropped) if gear else None, "luck": won / dropped if dropped else None, "t0": None, "char": "", **mean,
@@ -493,7 +530,7 @@ def streaks(days: set[int], today: int) -> tuple[int, int]:
 def overview(sessions: list[dict], price, now: float, bars: int = 45, least_days: int = 14) -> dict | None:
     """The Overview (owner's ask, 1.59.0, after a farm tracker they use in another game), everything at today's prices
     as in stats(). None without sessions. ->
-    total, dur, gph, sessions, days (days farmed); line = [(time, gold so far)], from 0 at the first session's start;
+    total (after the consumables used, spent), dur, gph, sessions, days (days farmed); line = [(time, gold so far)], from 0 at the first session's start;
     bars = [{"from", "to" (day numbers), "now", "dur", "gph", "sessions", "days"}] over the whole time;
     spots = [{"key", "spot", "target", "kind", "zone", "now", "share", "dur", "gph", "sessions", "icon" (its best
     drop's item id), "box"}], most gold first; box = {"n", "values", "lo", "q1", "mid", "q3", "hi"} of gold an hour per
@@ -541,7 +578,7 @@ def overview(sessions: list[dict], price, now: float, bars: int = 45, least_days
         rates = [one[s["id"]]["gph"] for s in g["sessions"] if s["dur"] >= SHORT]
         best = next((r for r in gs["items"] if not r.get("money") and r["now"]), None)
         rows.append({"key": key, "spot": g["spot"], "target": g["target"], "kind": g["kind"], "zone": g["zone"],
-                     "now": gs["now"], "share": gs["now"] / total if total else 0, "dur": gs["dur"],
+                     "now": gs["now"], "share": gs["now"] / total if total > 0 else 0, "dur": gs["dur"],
                      "gph": gs["gph_now"], "sessions": len(g["sessions"]), "icon": best["id"] if best else None,
                      "box": {"n": len(rates), "values": sorted(rates), "lo": min(rates), "q1": quantile(rates, .25),
                              "mid": quantile(rates, .5), "q3": quantile(rates, .75), "hi": max(rates)}
@@ -558,7 +595,7 @@ def overview(sessions: list[dict], price, now: float, bars: int = 45, least_days
     timed = [o for o in one.values() if o["s"]["dur"] >= SHORT]
     top_day = max(days, key=lambda d: days[d]["now"])
     longest, current = streaks(set(days), today)
-    return {"total": total, "dur": st["dur"], "gph": st["gph_now"], "sessions": len(sessions), "days": len(days),
+    return {"total": total, "spent": st["spent"], "dur": st["dur"], "gph": st["gph_now"], "sessions": len(sessions), "days": len(days),
             "line": line, "bars": out, "spots": rows,
             "records": {"session": rec(max(one.values(), key=lambda o: o["now"])),
                         "gph": rec(max(timed, key=lambda o: o["gph"])) if timed else None,
@@ -583,7 +620,7 @@ def spot_trend(sessions: list[dict], price) -> dict:
         now = stats([s], price)["now"]
         points.append({"id": s["id"], "t0": s["t0"], "now": now, "dur": s["dur"], "gph": rate(now, s["dur"]),
                        "pace": rate(s[field], s["dur"])})
-    return {"now": st["now"], "dur": st["dur"], "gph": st["gph_now"], "sessions": len(points), "points": points,
+    return {"now": st["now"], "spent": st["spent"], "dur": st["dur"], "gph": st["gph_now"], "sessions": len(points), "points": points,
             "pace": rate(sum(s[field] for s in sessions), st["dur"]),
             "pace_of": "Mobs" if field == "mobs" else "Items looted"}
 

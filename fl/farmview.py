@@ -211,6 +211,10 @@ class Overview(tk.Frame):
         self.box(x, y, w, h)
         self.text(x + PAD, y + 20, "TOTAL GOLD", self.f.small, MUTED)
         self.text(x + PAD, y + 48, gold_long(d["total"]), self.big, GOLD_SOFT)
+        if d["spent"]:
+            self.text(x + PAD + self.big.measure(gold_long(d["total"])) + 14, y + 52,
+                      f"after {engine.gold_short(d['spent'])} of consumables", self.f.small, MUTED,
+                      width=w - 2 * PAD - self.big.measure(gold_long(d["total"])) - 14)
         line, now = d["line"], max(time.time(), d["line"][-1][0])
         marks = ticks(d["total"], 3)
         x0 = x + PAD + max(self.f.small.measure(axis_gold(m)) for m in marks) + 10
@@ -221,7 +225,7 @@ class Overview(tk.Frame):
             return x0 + (x1 - x0) * (t - t0) / span
 
         def py(v):
-            return y1 - (y1 - y0) * v / marks[-1]
+            return y1 - (y1 - y0) * max(0, v) / marks[-1]
         pts = [(px(t), py(v)) for t, v in line] + [(x1, py(d["total"]))]
         c.create_polygon([p for q in [(x0, y1)] + pts + [(x1, y1)] for p in q], fill="#241f12", outline="")
         for m in marks:
@@ -258,7 +262,7 @@ class Overview(tk.Frame):
             self.text(bx + PAD, by + 18, label, self.f.small, MUTED)
             self.text(bx + PAD, by + 40, value, self.f.big, TEXT)
             bars = d["bars"]
-            top = max(b[key] for b in bars) or 1
+            top = max(1, max(b[key] for b in bars))
             x0, base, tall = bx + PAD, by + ch - 8, ch - 70
             step = (cw - 2 * PAD) / len(bars)
             for n, b in enumerate(bars):
@@ -322,7 +326,7 @@ class Overview(tk.Frame):
         x1, y0, y1 = x + w - PAD - 16, y + 58, y + h - 34
 
         def px(v):
-            return x0 + (x1 - x0) * v / marks[-1]
+            return x0 + (x1 - x0) * max(0, v) / marks[-1]
         every = 1
         while (x1 - x0) * every / (len(marks) - 1) < 56:
             every += 1
@@ -484,9 +488,9 @@ class SpotCards(tk.Canvas):
         self.create_rectangle(x, y, x + w - 1, y + h - 1, fill=PANEL_2, outline=BORDER)
         pts = self.t["points"]
         vals = [p[key] or 0 for p in pts]
-        top, tall, base = max(vals) or 1, 34, y + h - 2
+        top, tall, base = max(1, max(vals)), 34, y + h - 2
         x0, x1 = x + 1, x + w - 2
-        at = [(x0 + (x1 - x0) * (i / (len(vals) - 1) if len(vals) > 1 else 0.5), base - 4 - (tall - 4) * v / top)
+        at = [(x0 + (x1 - x0) * (i / (len(vals) - 1) if len(vals) > 1 else 0.5), base - 4 - (tall - 4) * max(0, v) / top)
               for i, v in enumerate(vals)]
         # eased between the sessions, so the line passes through each one
         curve = [(x0, at[0][1])]
@@ -497,6 +501,11 @@ class SpotCards(tk.Canvas):
         curve.append((x1, at[-1][1]))
         self.create_polygon([v for p in [(x0, base)] + curve + [(x1, base)] for v in p], fill="#33290f", outline="")
         self.create_line([v for p in curve for v in p], fill=GOLD, width=2)
+        if key == "now" and self.t["spent"]:
+            room = w - 24 - self.f.big.measure(value) - 10
+            note = next((s for s in (f"after {engine.gold_short(self.t['spent'])} of consumables",
+                                     f"-{engine.gold_short(self.t['spent'])} used") if self.f.small.measure(s) <= room), "")
+            self.create_text(x + w - 12, y + 42, text=note, font=self.f.small, fill=MUTED, anchor="e")
         self.create_text(x + 12, y + 16, text=label, font=self.f.small, fill=MUTED, anchor="w")
         self.create_text(x + 12, y + 40, text=value, font=self.f.big, fill=TEXT, anchor="w")
         for p, (px, py) in zip(pts, at):

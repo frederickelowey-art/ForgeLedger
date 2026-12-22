@@ -3108,6 +3108,8 @@ class App(tk.Tk):
         for s in sessions:
             for iid, e in s["loot"].items():
                 want[int(iid)] = e.get("cls") in grind_mod.GEAR
+            for u in s.get("used") or []:
+                want.setdefault(u["id"], False)
             for src in s.get("src") or []:
                 for iid in src["items"]:
                     if iid != "0":
@@ -3163,6 +3165,7 @@ class App(tk.Tk):
         def num(v, avg):
             return f"{v:,.0f}" if not avg or v >= 100 else f"{v:.1f}" if v >= 0.95 else f"{v:.2f}"
 
+        costs = any(s.get("used") is not None for s in g["sessions"])       # recorded from addon 1.45.0 on
         # dungeons: boss gear won / dropped (owner's ask), to tell a lucky run from a good hour
         dungeon = g["kind"] == "Dungeon"
         usual = t["avg"]["luck"] if t["avg"] else None
@@ -3182,15 +3185,17 @@ class App(tk.Tk):
                 (when, GOLD_SOFT if avg else TEXT), (self._hm(r["dur"]), TEXT),
                 (engine.gold_short(r["gph"]) if r["gph"] else "—", GOLD_SOFT),
                 (engine.gold_short(r["now"]), TEXT), (engine.gold_short(r["cash"]) if r["cash"] else "—", TEXT)]
+                + ([(engine.gold_short(-r["spent"]), BAD) if r["spent"] else ("—", DIM)] if costs else [])
                 + ([gear(r, avg)] if dungeon else []),
                 "cells": {k: (num(v, avg), TEXT) for k, v in r["cells"].items()}}
         key, desc = self.sort["grind_runs"]
-        if key in ("t0", "dur", "gph", "now", "cash", "luck"):
+        if key in ("t0", "dur", "gph", "now", "cash", "spent", "luck"):
             order = sorted(t["rows"], key=lambda r: -1 if r[key] is None else r[key], reverse=desc)
         else:
             order = sorted(t["rows"], key=lambda r: r["cells"].get(key, 0), reverse=desc)
         self.grt.set(icons, [row(r) for r in order], row(t["avg"], True) if t["avg"] else None, key, desc,
-                     self.gs_session, self.RUN_COLS + ([("luck", "Boss gear", 88)] if dungeon else []))
+                     self.gs_session, self.RUN_COLS + ([("spent", "Consumables", 100)] if costs else [])
+                     + ([("luck", "Boss gear", 88)] if dungeon else []))
 
     def _gear_tip(self, sid):
         """Hovering Boss gear: which pieces the bosses dropped, which were won, and the run without them."""
@@ -3229,6 +3234,17 @@ class App(tk.Tk):
         """The pop-up over an item's icon or its number in a run."""
         if key == "luck":
             return self._gear_tip(sid)
+        if key == "spent":
+            sessions = [s for s in self.gs_groups[self.gs_spot]["sessions"] if s["id"] == sid or not sid]
+            used = grind_mod.used_rows(sessions)
+            if not used:
+                return "Consumables", GOLD_SOFT, ["Recorded from addon 1.45.0 on." if all(
+                    s.get("used") is None for s in sessions) else "None used."]
+            lines = [(f"{u['name'] or self.item_name(u['id'])} ×{u['n']:,}", engine.gold_short(u["cost"]), TEXT)
+                     for u in used[:16]]
+            return "Consumables used", GOLD_SOFT, lines + [
+                ("In all", engine.gold_short(sum(u["cost"] for u in used)), BAD),
+                "At their prices when you used them; already taken off the total and gold per hour."]
         t = self.gs_runs
         c = next((c for c in t["cols"] if c["key"] == key), None)
         if not c:
@@ -3370,7 +3386,8 @@ class App(tk.Tk):
         if over:
             n = len(sessions)
             self.gs_note.configure(text=(
-                f"Every farming session together ({n} so far), at today's prices and before the auction house's cut. "
+                f"Every farming session together ({n} so far), at today's prices, before the auction house's cut "
+                "and after the consumables you used. "
                 "Click a spot or a record to open it." if n else ""))
             self._fill_overview()
             return
@@ -3413,7 +3430,7 @@ class App(tk.Tk):
             f"{len(sessions)} farming session{'s' if len(sessions) != 1 else ''} ({hours:,.1f} h) in "
             f"{len(self.gs_groups)} spot{'s' if len(self.gs_groups) != 1 else ''}. Now = the higher of the vendor "
             f"price and ForgeLedger's auction price today; then = the same when you farmed it. Before the auction "
-            f"house's cut.") if sessions else
+            f"house's cut, after the consumables you used (at their price then).") if sessions else
             "No farming sessions yet. In game, press Start on the ForgeLedger farming meter (/forgeledger farm) "
             "and End when you're done; the session comes here after the next /reload or logout, filed under the "
             "spot and the kind of farm it was.")
@@ -3499,6 +3516,16 @@ class App(tk.Tk):
                 ("—" if money or real else engine.gold_short(r["each_then"]), MUTED),
                 ("—" if real else engine.gold_short(r["then"]), TEXT),
                 ("—" if real else f"{r['share'] * 100:.1f}%", GOOD if r["share"] >= 0.2 else TEXT)]})
+        if st["used"]:
+            hours = st["dur"] / 3600
+            rows.append({"section": "Consumables used", "color": BAD, "sub":
+                         f"{engine.gold_short(st['spent'])}, at their prices when used; taken off the totals"})
+            for i, u in enumerate(st["used"]):
+                cost = (engine.gold_short(-u["cost"]), BAD)
+                rows.append({"iid": f"gu:{u['id']}", "stripe": i % 2 == 1, "icon": self._icon(u["id"]), "cells": [
+                    (u["name"] or self.item_name(u["id"]), self.quality_color(u["id"])), (f"{u['n']:,} used", TEXT),
+                    ("—", DIM), (f"{u['n'] / hours:,.0f}" if hours else "—", MUTED), ("—", DIM), cost,
+                    (engine.gold_short(u["cost"] / u["n"]), MUTED), cost, ("—", DIM)]})
         self.git.set_sort(key, desc)
         self.git.set_rows(rows)
 
@@ -3596,6 +3623,11 @@ class App(tk.Tk):
             ui.Section(d, "Killed", self.f, f"{st['mobs']:,} mobs").pack(fill="x", padx=14, pady=(10, 4))
             for name, n in sorted(st["kills"].items(), key=lambda kv: -kv[1])[:12]:
                 line(name, f"{n:,}", MUTED)
+        if st["used"]:
+            ui.Section(d, "Consumables used", self.f, f"{engine.gold_short(st['spent'])}, taken off").pack(
+                fill="x", padx=14, pady=(10, 4))
+            for u in st["used"][:12]:
+                line(f"{u['name'] or self.item_name(u['id'])} ×{u['n']:,}", engine.gold_short(-u["cost"]), MUTED)
         found = self._grind_sources(g)[1]
         if found:
             ui.Section(d, "Looted and gathered", self.f, "worth each, now").pack(fill="x", padx=14, pady=(10, 4))

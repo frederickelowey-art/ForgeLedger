@@ -18,6 +18,10 @@
 -- Sources (owner's ask, 1.55.0): what each mob, vein, herb, chest or fishing spot dropped, from the loot window
 -- (GetLootSourceInfo gives the corpse or node behind every slot), in s.src; see "what dropped what" below.
 
+--
+-- Consumables (owner's ask, 1.60.0): what's used up between Start and End is a cost at its price then (spent, used in
+-- every record), taken off the total and gold an hour; see "consumables used" below.
+
 local _, ns = ...
 
 local DAYS = 30
@@ -54,7 +58,7 @@ function ns.WorthOf(counts)
 end
 
 -- ------------------------------------------------------------------ records
-local function newRec() return { cash = 0, items = 0, quests = 0, vendor = 0, mobs = 0, n = 0, xp = 0, dur = 0, loot = {} } end
+local function newRec() return { cash = 0, items = 0, quests = 0, vendor = 0, mobs = 0, n = 0, xp = 0, dur = 0, spent = 0, loot = {}, used = {} } end
 
 local function store()
   local a = ns.acct and ns.acct() or {}
@@ -164,7 +168,9 @@ ns.Farm = {}
 function ns.Farm.Start()
   local f = o()
   f.paused = false
-  if not f.on then f.on, f.last = true, time(); f.s.start = f.s.start or time() end
+  if not f.on then f.on, f.last = true, time(); f.s.start = f.s.start or time()
+    if ns.Farm.CountBags then ns.Farm.CountBags() end        -- what you hold now; only what goes from here on counts
+  end
   refresh()
 end
 
@@ -183,6 +189,10 @@ local function saveSession(s)
     local m = (s.meta or {})[id] or ""
     loot[id] = e[1] .. ":" .. math.floor(e[2] + 0.5) .. ":" .. m
   end
+  local used = {}
+  for id, e in pairs(s.used or {}) do
+    used[id] = e[1] .. ":" .. math.floor(e[2] + 0.5) .. ":" .. ((s.meta or {})[id] or "")
+  end
   local d = ns.db()
   d.farm = type(d.farm) == "table" and d.farm or {}
   d.farm[#d.farm + 1] = {
@@ -193,7 +203,7 @@ local function saveSession(s)
     loot = loot, names = s.names or {}, kills = s.kills or {}, subs = s.subs or {}, zones = s.zones or {},
     casts = s.casts or {}, inst = s.inst or {},
     src = ns.Farm.PackSources and ns.Farm.PackSources(s) or {}, info = s.meta or {},
-    reals = s.reals or 0,
+    reals = s.reals or 0, used = used,
     rolls = ns.Farm.PackRolls and ns.Farm.PackRolls(s) or {},
   }
   while #d.farm > 100 do table.remove(d.farm, 1) end
@@ -231,13 +241,18 @@ function ns.Farm.Period(key)
   local oldest = dayKey(time() - 6 * 86400)
   for k, r in pairs(f.days) do
     if k >= oldest then
-      for _, field in ipairs({ "cash", "items", "quests", "vendor", "mobs", "n", "xp", "dur" }) do
+      for _, field in ipairs({ "cash", "items", "quests", "vendor", "mobs", "n", "xp", "dur", "spent" }) do
         out[field] = out[field] + (r[field] or 0)
       end
       for id, e in pairs(r.loot or {}) do
         local x = out.loot[id] or { 0, 0 }
         x[1], x[2] = x[1] + e[1], x[2] + e[2]
         out.loot[id] = x
+      end
+      for id, e in pairs(r.used or {}) do
+        local x = out.used[id] or { 0, 0 }
+        x[1], x[2] = x[1] + e[1], x[2] + e[2]
+        out.used[id] = x
       end
     end
   end
@@ -246,9 +261,9 @@ end
 
 function ns.Farm.Zones() return store().zones end
 
--- earned, gold an hour
+-- earned after the consumables used, gold an hour
 function ns.Farm.Earned(r)
-  local total = (r.cash or 0) + (r.items or 0) + (r.quests or 0)
+  local total = (r.cash or 0) + (r.items or 0) + (r.quests or 0) - (r.spent or 0)
   local dur = r.dur or 0
   return total, dur >= 60 and math.floor(total * 3600 / dur) or nil
 end
@@ -582,6 +597,74 @@ local function onCurrency(id, change)
   o().s.reals = (o().s.reals or 0) + change
 end
 
+-- ------------------------------------------------------------------ consumables used (1.60.0)
+-- Owner's ask: consumables used while a session counts are a cost at their price then. The bags are counted after
+-- every change; fewer of a consumable = used, unless a vendor, mailbox, bank, auction house, trade or profession
+-- window is open (or just closed), or something was just deleted or handed in for a quest. An item with charges
+-- counts when its last charge goes.
+local held                        -- { [item id] = { how many, link } } at the last count; nil = not known
+local quiet, crafting = 0, false  -- GetTime() until which fewer items aren't "used"; a profession window is open
+local isUsable = {}
+local GetSpell = C_Item and C_Item.GetItemSpell or GetItemSpell
+
+-- Consumable (potions, elixirs, flasks, food, scrolls, bandages, oils, stones, explosives); and Demonic Runes (Trade
+-- Goods, Other) and Jujus (Quest), which are used too
+local function usable(id)
+  if isUsable[id] ~= nil then return isUsable[id] end
+  local _, _, _, _, _, cls, subc = (C_Item and C_Item.GetItemInfoInstant or GetItemInfoInstant)(id)
+  if cls == 0 then isUsable[id] = true
+  elseif (cls == 7 and subc == 11) or cls == 12 then
+    if not GetInfo(id) then return false end            -- the game hasn't loaded it yet: ask again next time
+    isUsable[id] = GetSpell ~= nil and GetSpell(id) ~= nil
+  else isUsable[id] = false end
+  return isUsable[id]
+end
+
+local function countBags()
+  local out = {}
+  for _, bag in ipairs((ns.Containers())) do
+    local ok, slots = pcall(C_Container.GetContainerNumSlots, bag)
+    for slot = 1, ok and slots or 0 do
+      local info = C_Container.GetContainerItemInfo(bag, slot)
+      if info and info.itemID and usable(info.itemID) then
+        local e = out[info.itemID]
+        if not e then e = { 0, info.hyperlink }; out[info.itemID] = e end
+        e[1] = e[1] + (info.stackCount or 1)
+      end
+    end
+  end
+  return out
+end
+
+function ns.Farm.CountBags() held = countBags() end
+
+local function hush(seconds) quiet = math.max(quiet, GetTime() + seconds) end
+
+local function spend(id, link, n)
+  local each, vendor = ns.ItemValue(id)
+  if each <= 0 or not activity() then return end        -- conjured food and the like cost nothing
+  for _, r in ipairs(recs()) do
+    r.spent = (r.spent or 0) + each * n
+    r.used = r.used or {}
+    local e = r.used[id]
+    if not e then e = { 0, 0 }; r.used[id] = e end
+    e[1], e[2] = e[1] + n, e[2] + each * n
+  end
+  if link then noteItem(id, link, vendor) end
+  refresh()
+end
+
+local function onBags()
+  if not o().on then held = nil; return end
+  local was = held
+  held = countBags()
+  if not was or isBusy() or crafting or GetTime() < quiet then return end
+  for id, e in pairs(was) do
+    local left = held[id] and held[id][1] or 0
+    if left < e[1] then spend(id, e[2], e[1] - left) end
+  end
+end
+
 local function onBoss(id, name)
   id, name = plain(id), plain(name)
   if not (o().on and id) then return end
@@ -649,7 +732,8 @@ for _, e in ipairs({ "PLAYER_LOGIN", "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_
                      "TRADE_CLOSED", "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE",
                      "UNIT_SPELLCAST_SUCCEEDED", "UNIT_SPELLCAST_SENT", "LOOT_READY", "LOOT_OPENED",
                      "PLAYER_TARGET_CHANGED", "UPDATE_MOUSEOVER_UNIT",
-                     "CURRENCY_DISPLAY_UPDATE", "LOOT_HISTORY_UPDATE_DROP", "ENCOUNTER_END", "BOSS_KILL" }) do
+                     "CURRENCY_DISPLAY_UPDATE", "LOOT_HISTORY_UPDATE_DROP", "ENCOUNTER_END", "BOSS_KILL",
+                     "BAG_UPDATE_DELAYED", "TRADE_SKILL_SHOW", "TRADE_SKILL_CLOSE" }) do
   pcall(ev.RegisterEvent, ev, e)
 end
 local logout = false
@@ -657,6 +741,7 @@ if hooksecurefunc then
   pcall(hooksecurefunc, "Logout", function() logout = true end)
   pcall(hooksecurefunc, "Quit", function() logout = true end)
   pcall(hooksecurefunc, "CancelLogout", function() logout = false end)
+  pcall(hooksecurefunc, "DeleteCursorItem", function() hush(2) end)
 end
 
 ev:SetScript("OnEvent", function(_, event, a1, a2, a3, _, a5)
@@ -665,6 +750,9 @@ ev:SetScript("OnEvent", function(_, event, a1, a2, a3, _, a5)
     elseif event == "LOOT_READY" or event == "LOOT_OPENED" then onLootWindow()
     elseif event == "LOOT_HISTORY_UPDATE_DROP" then onRoll(a1, a2)
     elseif event == "CURRENCY_DISPLAY_UPDATE" then onCurrency(a1, a3)
+    elseif event == "BAG_UPDATE_DELAYED" then onBags()
+    elseif event == "TRADE_SKILL_SHOW" then crafting = true
+    elseif event == "TRADE_SKILL_CLOSE" then crafting = false; hush(2)
     elseif event == "BOSS_KILL" then onBoss(a1, a2)
     elseif event == "ENCOUNTER_END" then if plain(a5) == 1 then onBoss(a1, a2) end
     elseif event == "PLAYER_TARGET_CHANGED" then if o().on then learnUnit("target") end
@@ -674,6 +762,7 @@ ev:SetScript("OnEvent", function(_, event, a1, a2, a3, _, a5)
       if a1 == "player" then castTarget = plain(a2); if castTarget == "" then castTarget = nil end end
     elseif event == "CHAT_MSG_MONEY" then onMoney(a1)
     elseif event == "QUEST_TURNED_IN" then
+      hush(2)
       if a3 and not issecret(a3) and a3 > 0 then add("quests", a3) end
     elseif event == "CHAT_MSG_SYSTEM" then
       if issecret(a1) or not canaccess(a1) then return end
@@ -734,12 +823,13 @@ ev:SetScript("OnEvent", function(_, event, a1, a2, a3, _, a5)
     elseif event == "PLAYER_LEVEL_UP" then
       refresh()
     elseif event == "MERCHANT_SHOW" then busy.merchant = true
-    elseif event == "MERCHANT_CLOSED" then busy.merchant = nil
+    elseif event == "MERCHANT_CLOSED" then busy.merchant = nil; hush(2)
     elseif event == "TRADE_SHOW" then busy.trade = true
-    elseif event == "TRADE_CLOSED" then busy.trade = nil
+    elseif event == "TRADE_CLOSED" then busy.trade = nil; hush(2)
     elseif event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW" then
       if BUSY[a1] then busy[a1] = true end
     elseif event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" then
+      if busy[a1] then hush(2) end
       busy[a1] = nil
     elseif event == "PLAYER_LOGIN" then
       xpWas, o().xpMax = UnitXP("player"), UnitXPMax("player")
@@ -751,6 +841,11 @@ ev:SetScript("OnEvent", function(_, event, a1, a2, a3, _, a5)
       if ns.ShowMeter then C_Timer.After(1, function() pcall(ns.ShowMeter) end) end
     elseif event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" then
       wipe(busy)
+      if event == "PLAYER_ENTERING_WORLD" then           -- the bags fill in over the first moments
+        crafting = false
+        hush(4)
+        C_Timer.After(4, function() held = o().on and countBags() or nil end)
+      end
       onZone()
     elseif event == "PLAYER_LOGOUT" then
       credit()
@@ -769,7 +864,7 @@ end
 ns.Farm.hms = hms
 
 local LINES = { "Session", "Instances", "Mobs killed", "Items looted", "Gold cash", "Gold items", "Gold quests",
-                "Total", "Gold / hour", "XP / hour" }
+                "Consumables", "Total", "Gold / hour", "XP / hour" }
 
 local function buildMeter()
   local UI = ns.UI
@@ -838,7 +933,7 @@ local function buildMeter()
     GameTooltip:SetOwner(self, "ANCHOR_LEFT")
     GameTooltip:AddLine("ForgeLedger farming")
     GameTooltip:AddLine("Shift-click: reset instances. Right-click: details. Drag to move.", 0.8, 0.8, 0.8, true)
-    GameTooltip:AddLine("Counts only between Start and End.", 0.6, 0.6, 0.6, true)
+    GameTooltip:AddLine("Counts only between Start and End. Consumables you use are taken off the total and gold an hour.", 0.6, 0.6, 0.6, true)
     GameTooltip:Show()
   end)
   M:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -871,13 +966,14 @@ function ns.RefreshMeter()
     UI.smoney(s.cash or 0),
     UI.smoney(s.items or 0),
     UI.smoney(s.quests or 0),
+    UI.smoney(-(s.spent or 0)),
     UI.smoney(earned),
     perHour and UI.smoney(perHour) or "-",
     xpLine,
   }
   for i, r in ipairs(M.rows) do
     r.b:SetText(vals[i])
-    UI.paint(r.b, (i == 8 or i == 9) and C.gold or C.text)
+    UI.paint(r.b, (i == 9 or i == 10) and C.gold or (i == 8 and (s.spent or 0) > 0 and C.bad) or C.text)
   end
 end
 

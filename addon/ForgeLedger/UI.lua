@@ -2273,8 +2273,8 @@ function ns.RefreshFarmPage()
   fm.tiles[3]:Set(smoney(bags), C.text, "Bags are worth (now)")
   fm.tiles[4]:Set(bankT and smoney(bank) or "-", bankT and C.text or C.dim,
     bankT and ("Bank, as of " .. ago(bankT)) or "Bank: open it once")
-  fm.sum1:SetText(string.format("Gold looted %s   ·   Items %s   ·   Quests %s   ·   Items at the vendor %s",
-    smoney(r.cash or 0), smoney(r.items or 0), smoney(r.quests or 0), smoney(r.vendor or 0)))
+  fm.sum1:SetText(string.format("Gold looted %s   ·   Items %s   ·   Quests %s   ·   Consumables used %s   ·   Items at the vendor %s",
+    smoney(r.cash or 0), smoney(r.items or 0), smoney(r.quests or 0), smoney(-(r.spent or 0)), smoney(r.vendor or 0)))
   local xph = (r.dur or 0) >= 60 and (r.xp or 0) > 0 and math.floor(r.xp * 3600 / r.dur) or nil
   fm.sum2:SetText(string.format("%s mobs killed   ·   %s items looted%s", ns.num(r.mobs or 0), ns.num(r.n or 0),
     xph and ("   ·   " .. ns.num(xph) .. " XP an hour") or ""))
@@ -2282,6 +2282,11 @@ function ns.RefreshFarmPage()
   for id, e in pairs(r.loot or {}) do list[#list + 1] = { id = id, n = e[1], v = e[2] } end
   table.sort(list, function(a, b) if a.v ~= b.v then return a.v > b.v end return a.n > b.n end)
   fm.sec.sub:SetText(#list .. " kinds of item")
+  -- what was used up, as costs under the loot (1.60.0)
+  local costs = {}
+  for id, e in pairs(r.used or {}) do costs[#costs + 1] = { id = id, n = e[1], v = -e[2], used = true } end
+  table.sort(costs, function(a, b) return a.v < b.v end)
+  for _, e in ipairs(costs) do list[#list + 1] = e end
   fm.offset = math.max(0, math.min(fm.offset, #list - FROWS))
   for i, row in ipairs(fm.rows) do
     local e = list[fm.offset + i]
@@ -2291,16 +2296,16 @@ function ns.RefreshFarmPage()
       row:Show()
       row.icon:SetTexture(C_Item.GetItemIconByID and C_Item.GetItemIconByID(e.id) or 134400)
       local name = C_Item.GetItemNameByID and C_Item.GetItemNameByID(e.id) or ns.ItemName(e.id) or ("Item " .. e.id)
-      row.cells[1]:SetText(name); row.cells[1]:SetTextColor(itemColor(e.id))
+      row.cells[1]:SetText(name .. (e.used and "  |cff8b8b93used|r" or "")); row.cells[1]:SetTextColor(itemColor(e.id))
       row.cells[2]:SetText(ns.num(e.n))
       row.cells[3]:SetText(e.n > 0 and smoney(math.floor(e.v / e.n + 0.5)) or "-")
-      row.cells[4]:SetText(smoney(e.v)); paint(row.cells[4], C.gold)
+      row.cells[4]:SetText(smoney(e.v)); paint(row.cells[4], e.used and C.bad or C.gold)
     else
       row:Hide()
     end
   end
   fm.foot:SetText("Items are worth the higher of the vendor price and ForgeLedger's auction price (gray items: the vendor's), "
-    .. "as Kiwi Farm valued them. Bags and bank use the same prices. Shift-click a row to link it; /forgeledger farm for options.")
+    .. "as Kiwi Farm valued them. Consumables used while counting are taken off at the same prices. Bags and bank use the same prices. Shift-click a row to link it; /forgeledger farm for options.")
   renderFarmLeft()
 end
 

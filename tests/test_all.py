@@ -1183,6 +1183,31 @@ class GrindTests(unittest.TestCase):
         self.assertEqual({r["id"] for r in grind.stats([a, b], {}.get)["items"]}, {226404, 2589, 888})
         self.assertEqual([r["id"] for r in grind.sources([a], {}.get)[0]["items"]], [2589])
 
+    def test_consumables(self):
+        """Used up during the session: a cost at its price then, off the totals and gold an hour (now and then)."""
+        from fl import grind
+        price = {5001: 3000, 3928: 99999}.get                        # today's potion price doesn't matter
+        base = grind.stats([self.session()], price)
+        s = self.session(used={3928: "4:10000:250:0:1:1:0", 8932: "10:2000:50:0:5:1:0", 1: "0:5:0"}, names={3928: "Potion"})
+        self.assertEqual([(u["id"], u["name"], u["n"], u["cost"]) for u in s["used"]], [(3928, "Potion", 4, 10000), (8932, "", 10, 2000)])
+        st = grind.stats([s], price)
+        self.assertEqual((st["spent"], st["now"], st["then"]), (12000, base["now"] - 12000, base["then"] - 12000))
+        self.assertEqual(st["gph_now"], base["gph_now"] - 12000)      # one hour
+        self.assertEqual(st["gph_then"], base["gph_then"] - 12000)
+        self.assertEqual([r["share"] for r in st["items"]], [r["share"] for r in base["items"]])
+        two = self.session(t0=9000, t1=12600, used={3928: "2:6000:250"})
+        old = self.session(t0=20000, t1=23600)
+        t = grind.runs([s, two, old], price)
+        self.assertEqual([r["spent"] for r in t["rows"]], [0, 6000, 12000])
+        self.assertEqual((t["avg"]["spent"], t["avg"]["now"]), (6000, base["now"] - 6000))
+        self.assertEqual([(u["n"], u["cost"]) for u in grind.used_rows([s, two, old])], [(6, 16000), (10, 2000)])
+        self.assertEqual((self.session(used={})["used"], old["used"]), ([], None))
+        o = grind.overview([s, two, old], price, 30000)
+        self.assertEqual((o["total"], o["spent"], o["line"][-1][1]), (3 * base["now"] - 18000, 18000, o["total"]))
+        self.assertEqual(grind.spot_trend([s], price)["gph"], st["gph_now"])
+        broke = self.session(cash=0, loot={}, used={3928: "4:10000:250"})        # a loss, drawn and counted as one
+        self.assertEqual(grind.overview([broke], price, 5000)["total"], -10000)
+
     def test_overview(self):
         from fl import grind, farmview
         import datetime as dt
