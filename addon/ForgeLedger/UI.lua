@@ -2515,3 +2515,288 @@ ev:SetScript("OnEvent", function(_, event)
     ns.Refresh()
   end
 end)
+
+-- ---------------------------------------------------------------- the Skill up panel in the profession window
+-- (owner's ask, 1.64.0) In place of EllesmereUI's: a frame on Blizzard's own recipe page, redrawn after the page's Init
+-- (hooksecurefunc: it runs whenever a recipe is shown), as EllesmereUI does it. Theirs keeps the skill and the recipe's
+-- colour from when the list was built (100% shown on a yellow recipe) and leaves Working Overtime out; here both are read
+-- afresh. Their panel is made invisible while this one shows, and the percentages on their recipe rows are rewritten.
+-- Levels and cost per craft: Data.lua's ForgeLedgerLevels ("spell:yellow:gray:copper;..."). /forgeledger skillup = off.
+do
+  local PAD_X, BOTTOM, FULL, COMPACT = 28, 52, 106, 46      -- from the page's sides and bottom ("Track Recipe" sits there)
+  local SEG = { C.orange, "#ffd100", C.green, C.gray }
+  local form, box, current, listBox
+  local levels
+  local rowText = setmetatable({}, { __mode = "k" })        -- [recipe row] = EllesmereUI's percentage on it
+  local writing = false
+
+  local function levelsOf(spell)
+    if not levels then
+      levels = {}
+      for id, y, x, each in (ForgeLedgerLevels or ""):gmatch("(%d+):(%d+):(%d+):(%d*)") do
+        levels[tonumber(id)] = { y = tonumber(y), x = tonumber(x), each = tonumber(each) }
+      end
+    end
+    return levels[spell]
+  end
+
+  local function own()                                      -- the character's own window, not a link or the guild's
+    for _, f in ipairs({ "IsTradeSkillLinked", "IsTradeSkillGuild", "IsNPCCrafting" }) do
+      local fn = C_TradeSkillUI[f]
+      if fn then
+        local ok, yes = pcall(fn)
+        if ok and yes then return false end
+      end
+    end
+    return true
+  end
+
+  -- a recipe of the open profession: { skill, max, y, g, x, p = chance, base = without the talent, ot, each, info }
+  local function chanceOf(spell)
+    local lv = spell and levelsOf(spell)
+    local line = lv and ns.OpenLine()
+    local mine = line and ns.MyProfessions()[line]
+    if not mine or not own() then return nil end
+    local info = C_TradeSkillUI.GetRecipeInfo(spell)
+    local r = { skill = mine.skill, max = mine.max, y = lv.y, x = lv.x, each = lv.each, info = info }
+    r.g = math.floor((r.y + r.x) / 2)
+    -- a racial bonus counts towards some recipes' colours: used only where the game's colour needs it
+    local d = info and info.relativeDifficulty
+    local function fits(s)
+      if d == 0 then return s < r.y elseif d == 3 then return s >= r.x end
+      return s >= r.y and s < r.x
+    end
+    local at = r.skill
+    if d and (mine.bonus or 0) ~= 0 and not fits(at) and fits(at + mine.bonus) then at = at + mine.bonus end
+    r.at, r.agrees = at, d == nil or fits(at)
+    r.ot = ns.ReadOvertime() or 0
+    r.base, r.p = ns.Chance(at, r, 0), ns.Chance(at, r, r.ot)
+    if r.max > 0 and r.skill >= r.max then r.capped, r.base, r.p = true, 0, 0 end
+    return r
+  end
+
+  local function colorOf(r)
+    if r.p <= 0 then return SEG[4] end
+    return r.at < r.y and SEG[1] or r.at < r.g and SEG[2] or SEG[3]
+  end
+
+  local function percent(p)                                 -- never 100% for a craft that can miss
+    local n = math.floor(p * 100 + 0.5)
+    return (p < 1 and math.min(n, 99) or n) .. "%"
+  end
+
+  -- EllesmereUI's panel and its one-line version on the page, known by their parts
+  local function theirs(k)
+    local s = type(k) == "table" and k ~= box and k.skill
+    if type(s) ~= "table" then return false end
+    return (s.segs and s.marks and s.you and true) or (s.GetText and s.GetParent and s:GetParent() == k and not k.Init) or false
+  end
+
+  local function hideTheirs(hide)
+    for _, k in ipairs({ form:GetChildren() }) do
+      if not k:IsForbidden() and theirs(k) then k:SetAlpha(hide and 0 or 1) end
+    end
+  end
+
+  -- the room above the panel's place: down to the lowest reagent or text over it (other addons' lines too)
+  local function room()
+    local es, base = form:GetEffectiveScale(), form:GetBottom()
+    if not (base and es and es > 0) then return 0 end
+    local edge, low = base + BOTTOM, nil
+    local function take(region)
+      local b, t = region:GetBottom(), region:GetTop()
+      if not (b and t) then return end
+      local s = region:GetEffectiveScale() / es
+      if t * s > edge and (not low or b * s < low) then low = b * s end
+    end
+    local function look(f, depth)
+      if f == box or f:IsForbidden() or not f:IsVisible() or theirs(f) then return end
+      for _, r in ipairs({ f:GetRegions() }) do
+        if r.GetText and r:IsVisible() and (r:GetText() or "") ~= "" then take(r) end
+      end
+      if depth < 3 then
+        for _, k in ipairs({ f:GetChildren() }) do look(k, depth + 1) end
+      end
+    end
+    look(form, 0)
+    if form.reagentSlotPool and form.reagentSlotPool.EnumerateActive then
+      for slot in form.reagentSlotPool:EnumerateActive() do if slot:IsVisible() then take(slot) end end
+    end
+    return low and (low - 10 - edge) or FULL
+  end
+
+  local function build()
+    box = panel(form)
+    box:SetBackdropColor(0, 0, 0, 0.25)
+    box:SetPoint("BOTTOMLEFT", PAD_X, BOTTOM); box:SetPoint("BOTTOMRIGHT", -PAD_X, BOTTOM)
+    box.head = text(box, "GameFontHighlightSmall", C.muted, 10)
+    box.head:SetPoint("TOPLEFT", 12, -10); box.head:SetText("SKILL UP")
+    box.from = text(box, "GameFontHighlightSmall", C.dim, 10)
+    box.from:SetPoint("TOPRIGHT", -12, -10); box.from:SetText("ForgeLedger")
+    box.you = text(box, "GameFontHighlight", C.text, 12)
+    box.chance = text(box, "GameFontHighlight", C.text, 12)
+    box.bar = CreateFrame("Frame", nil, box); box.bar:SetHeight(8)
+    box.segs, box.marks = {}, {}
+    for i = 1, 4 do
+      box.segs[i] = tex(box.bar, SEG[i], "ARTWORK"); box.segs[i]:SetAlpha(0.85); box.segs[i]:SetHeight(8)
+      if i > 1 then box.marks[i] = text(box, "GameFontHighlightSmall", C.muted, 10) end
+    end
+    box.here = tex(box.bar, "#ffffff", "OVERLAY"); box.here:SetSize(2, 14)
+    box.foot = text(box, "GameFontHighlightSmall", C.muted, 10)
+    box.foot:SetPoint("BOTTOMLEFT", 12, 9); box.foot:SetPoint("BOTTOMRIGHT", -12, 9)
+    box:EnableMouse(true)
+    box:SetScript("OnEnter", function(self)
+      local r = self.r
+      if not r then return end
+      GameTooltip:SetOwner(self, "ANCHOR_TOP")
+      GameTooltip:AddLine("Skill-up chance", 1, 0.82, 0)
+      local function two(a, b) GameTooltip:AddDoubleLine(a, b, 0.8, 0.8, 0.8, 1, 1, 1) end
+      two("From the levels at skill " .. r.at, percent(r.base))
+      if r.ot > 0 then
+        two("Working Overtime " .. r.ot .. "/5", ForgeLedgerData and ForgeLedgerData.otWorks
+          and string.format("counted, x%.2f", 1 + 0.04 * r.ot) or "not counted")
+      end
+      if r.p > 0 then two("Crafts for the next point, on average", string.format("%.2f", 1 / r.p)) end
+      if (r.each or 0) > 0 then two("Reagents per craft", ns.Money(r.each)) end
+      if not r.agrees and not r.capped then
+        GameTooltip:AddLine("The game's colour for this recipe doesn't match its levels at your skill. The chance shown "
+          .. "goes by the levels.", 1, 0.5, 0.25, true)
+      end
+      GameTooltip:AddLine("Levels: Zephras. /forgeledger skillup turns this off.", 0.5, 0.5, 0.5, true)
+      GameTooltip:Show()
+    end)
+    box:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  end
+
+  local function draw(r, compact)
+    box.r = r
+    box:SetHeight(compact and COMPACT or FULL)
+    box.head:SetShown(not compact); box.from:SetShown(not compact); box.foot:SetShown(not compact)
+    local y = compact and -8 or -27
+    box.you:ClearAllPoints(); box.you:SetPoint("TOPLEFT", 12, y)
+    box.chance:ClearAllPoints(); box.chance:SetPoint("TOPRIGHT", -12, y)
+    box.you:SetText("You: " .. r.skill .. (r.at ~= r.skill and (" (" .. r.at .. " with your bonus)") or ""))
+    box.chance:SetText(r.capped and "at the skill cap" or (percent(r.p) .. " chance"))
+    paint(box.chance, colorOf(r))
+    -- the bar: as much orange as yellow and green together, a little gray at the end
+    local w = form:GetWidth() - 2 * PAD_X - 24
+    box.bar:ClearAllPoints(); box.bar:SetPoint("TOPLEFT", 12, y - 21); box.bar:SetWidth(w)
+    local lo = math.max(1, r.y - (r.x - r.y))
+    local hi = r.x + math.max(5, math.floor((r.x - lo) * 0.1))
+    local function at(v) return (math.max(lo, math.min(hi, v)) - lo) / (hi - lo) * w end
+    local edges = { lo, r.y, r.g, r.x, hi }
+    for i = 1, 4 do
+      box.segs[i]:ClearAllPoints()
+      box.segs[i]:SetPoint("LEFT", at(edges[i]), 0)
+      box.segs[i]:SetWidth(math.max(1, at(edges[i + 1]) - at(edges[i])))
+      if i > 1 then
+        box.marks[i]:SetShown(not compact)
+        box.marks[i]:SetText(edges[i])
+        box.marks[i]:ClearAllPoints(); box.marks[i]:SetPoint("TOP", box.bar, "BOTTOMLEFT", at(edges[i]), -4)
+      end
+    end
+    box.here:ClearAllPoints(); box.here:SetPoint("CENTER", box.bar, "LEFT", at(r.at), 0)
+    local foot
+    if r.capped then foot = "Train the next rank to gain points again"
+    elseif r.p <= 0 then foot = "Gray: no more points from this recipe"
+    else
+      foot = string.format("%.2f crafts a point", 1 / r.p)
+      if (r.each or 0) > 0 then foot = foot .. " · about " .. ns.Money(r.each / r.p) end
+      if r.p > r.base then foot = percent(r.base) .. " + Working Overtime " .. r.ot .. "/5 · " .. foot end
+    end
+    box.foot:SetText(foot)
+    box:Show()
+  end
+
+  -- EllesmereUI's percentages on the recipe rows, with the same numbers as the panel
+  local function fixRow(btn, fs)
+    local node = btn.GetElementData and btn:GetElementData()
+    local data = node and node.GetData and node:GetData()
+    local info = data and data.recipeInfo
+    if not info or ns.opts().skillup == false then return end
+    if Professions and Professions.GetHighestLearnedRecipe then info = Professions.GetHighestLearnedRecipe(info) or info end
+    local r = chanceOf(info.recipeID)
+    if not r then return end
+    writing = true
+    fs:SetText(percent(r.p))
+    writing = false
+    paint(fs, colorOf(r))
+  end
+
+  local function fixRows()
+    if not (listBox and listBox:IsVisible() and listBox.ForEachFrame) then return end
+    listBox:ForEachFrame(function(btn)
+      if btn:IsForbidden() or not btn.Label then return end
+      if not rowText[btn] then
+        for _, fs in ipairs({ btn:GetRegions() }) do
+          if fs.GetText and fs ~= btn.Label and fs ~= btn.Count and (fs:GetText() or ""):match("^%d+%%$") then
+            rowText[btn] = fs
+            hooksecurefunc(fs, "SetText", function(self, t)
+              if not writing and type(t) == "string" and t:match("^%d+%%$") then pcall(fixRow, btn, self) end
+            end)
+          end
+        end
+      end
+      local fs = rowText[btn]
+      if fs and (fs:GetText() or "") ~= "" then fixRow(btn, fs) end
+    end)
+  end
+
+  local function refresh()
+    if not form then return end
+    local ok, err = pcall(function()
+      local r = form:IsVisible() and current and ns.opts().skillup ~= false and chanceOf(current) or nil
+      if r then
+        if not box then build() end
+        local free = room()
+        if free >= COMPACT then draw(r, free < FULL) else box:Hide() end
+      elseif box then box:Hide() end
+      hideTheirs(r ~= nil)            -- a recipe we have no levels for keeps theirs
+      fixRows()
+    end)
+    if not ok then
+      if box then box:Hide() end
+      pcall(hideTheirs, false)
+      if ns.debug then ns.say("skill up: " .. tostring(err)) end
+    end
+  end
+
+  -- once a frame at most, and again a moment later: other addons add their lines after the recipe shows
+  local queued = false
+  local function soon()
+    if queued then return end
+    queued = true
+    C_Timer.After(0, function() refresh() end)
+    C_Timer.After(0.15, function() queued = false; refresh() end)
+  end
+  ns.RefreshSkillUp = soon
+
+  local events = CreateFrame("Frame")
+  local function install()
+    local page = ProfessionsFrame and ProfessionsFrame.CraftingPage
+    if form or not (page and page.SchematicForm and page.SchematicForm.Init) then return end
+    form = page.SchematicForm
+    listBox = page.RecipeList and page.RecipeList.ScrollBox
+    hooksecurefunc(form, "Init", function(_, info)
+      current = type(info) == "table" and info.recipeID or nil
+      soon()
+    end)
+    form:HookScript("OnShow", soon)
+    form:HookScript("OnSizeChanged", soon)
+    if listBox and ScrollUtil and ScrollUtil.AddInitializedFrameCallback then
+      ScrollUtil.AddInitializedFrameCallback(listBox, soon, nil, false)
+    end
+    for _, e in ipairs({ "SKILL_LINES_CHANGED", "TRADE_SKILL_LIST_UPDATE", "TRAIT_CONFIG_UPDATED" }) do
+      pcall(events.RegisterEvent, events, e)
+    end
+  end
+  events:RegisterEvent("ADDON_LOADED")
+  events:SetScript("OnEvent", function(self, event, name)
+    if event ~= "ADDON_LOADED" then
+      if form:IsVisible() then soon() end
+    elseif name == "Blizzard_Professions" or name == "ForgeLedger" then
+      pcall(install)
+      if form then self:UnregisterEvent("ADDON_LOADED") end
+    end
+  end)
+end

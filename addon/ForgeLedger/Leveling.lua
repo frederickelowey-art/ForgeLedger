@@ -370,8 +370,8 @@ function ns.MyProfessions()
   for i = 1, 6 do
     local id = slots[i]
     if id then
-      local name, _, level, maxLevel, _, _, line = GetProfessionInfo(id)
-      if line then out[line] = { name = name, skill = level or 0, max = maxLevel or 0 } end
+      local name, _, level, maxLevel, _, _, line, bonus = GetProfessionInfo(id)
+      if line then out[line] = { name = name, skill = level or 0, max = maxLevel or 0, bonus = bonus or 0 } end
     end
   end
   return out, open

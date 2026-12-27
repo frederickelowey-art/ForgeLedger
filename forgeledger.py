@@ -250,7 +250,7 @@ class App(tk.Tk):
             known = set(self.settings.get("known", []))
             cds = frozenset(r["item_id"] for r in recs if r.get("cooldown"))
             faction = self.settings.get("faction", "Horde")
-            profs = []
+            profs, levels = [], []
             for prof, rows in rows_by_prof.items():
                 if prof not in store.PROFESSIONS:
                     continue
@@ -258,6 +258,7 @@ class App(tk.Tk):
                 cands, skipped = leveling.candidates(
                     prof, rows, self.wt, pricer, items, self.priced, known, names, faction,
                     trainer_only, cds)
+                levels += [r for r, _ in skipped] + cands
                 profs.append({"name": prof, "line": store.PROFESSIONS[prof], "recipes": cands,
                               "ranks": self.wt.get("ranks", {}).get(store.PROFESSIONS[prof], []),
                               "left": len(skipped)})
@@ -271,6 +272,7 @@ class App(tk.Tk):
             text += addon_mod.prices_lua(self._addon_prices(), time.time(),
                                          self.prices.get("updated"),
                                          self.settings.get("price_field", "smart"), bool(self.tsm))
+            text += addon_mod.levels_lua(levels)
             text += addon_mod.refine_lua(self._addon_refine_rows())
             text += addon_mod.history_lua(self._addon_history())
             text += addon_mod.names_lua({iid: self.known_name(iid) for iid in (self.priced or {})})

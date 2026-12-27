@@ -135,6 +135,8 @@ local function openLine()
   return ok and type(info) == "table" and info.professionID or nil
 end
 
+ns.OpenLine = openLine
+
 local function windowShown()
   for _, name in ipairs({ "ProfessionsFrame", "TradeSkillFrame" }) do
     local w = _G[name]

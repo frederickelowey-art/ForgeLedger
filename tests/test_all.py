@@ -1798,6 +1798,9 @@ class AddonDataTests(unittest.TestCase):
                 merged.append((n, x, y))
         self.assertEqual(merged, want)
         self.assertEqual(p["routes"][0][75].split(",")[0].split(":")[0], "1")
+        rows = [{"spell": 9, "yellow": 120, "gray": 145, "each": 1897.4}, {"spell": 5, "yellow": 10, "gray": 30},
+                {"spell": None, "yellow": 1, "gray": 5}, {"spell": 6, "yellow": 40, "gray": 40}]
+        self.assertEqual(addon.parse_saved(addon.levels_lua(rows))["ForgeLedgerLevels"], "5:10:30:;9:120:145:1897")
         # the talent counted: the ranks asked for plus 0, each its own best chain
         text = addon.leveling_lua([{"name": "Alchemy", "line": 171, "recipes": [dict(r, spell=77) for r in recs]}],
                                   {}, 1000, 900, 0, "Horde", {5, 2}, True)

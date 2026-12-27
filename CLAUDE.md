@@ -130,6 +130,13 @@ that context.
   Clicking a recipe's name on the in-game Leveling page (owner's ask, 1.62.0) opens it in the profession window:
   ns.OpenRecipe (Queue.lua) = OpenTradeSkill(line) if needed, then C_TradeSkillUI.OpenRecipe(spell; recipes' `s` in
   Data.lua), else its name in the window's search box. Not run in game yet.
+  Skill up panel (owner's ask, 1.64.0: replace EllesmereUI's with accurate numbers; end of UI.lua): a frame on
+  ProfessionsFrame.CraftingPage.SchematicForm, redrawn after its Init (hooksecurefunc, as EllesmereUI's
+  EUI_BlizzardSkin_ProfessionTabs.lua does), with the chance from the levels, Working Overtime while otWorks, crafts and
+  cost a point; levels from Data.lua `ForgeLedgerLevels` (addon.levels_lua, 1,931 of 2,195 recipes; others keep theirs).
+  EllesmereUI caches the skill and the recipe's colour (showed 100% at 125 on a 120-145 recipe) and ignores the talent; its
+  panel gets alpha 0 while ours shows and its row percentages are rewritten through a SetText hook. Its files aren't
+  touched. `/forgeledger skillup` toggles. Not run in game yet.
 - `fl/gathering.py`: the Gathering tab (owner's ask): refine or sell raw, for Mining (recipes
   making a "... Bar", plus any craft made only from mined materials: ore, uncrafted stone, Coal,
   Pitchblende, e.g. sharpening stones and blasting powder) and Skinning (Leatherworking recipes curing hides or combining leather).

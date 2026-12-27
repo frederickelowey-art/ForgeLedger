@@ -735,6 +735,17 @@ def prices_lua(items: dict, made: float, prices_at: float | None, basis: str, um
     return "\n".join(out) + "\n"
 
 
+def levels_lua(rows: list[dict]) -> str:
+    """ForgeLedgerLevels for the Skill up panel in the profession window (UI.lua): "spell:yellow:gray:copper per
+    craft;..." for every recipe with a known spell (rows from leveling.candidates, usable or left out)."""
+    cells = {}
+    for r in rows:
+        if r.get("spell") and r.get("yellow") is not None and (r.get("gray") or 0) > r["yellow"]:
+            each = int(round(r["each"])) if r.get("each") else ""
+            cells[int(r["spell"])] = f"{int(r['spell'])}:{int(r['yellow'])}:{int(r['gray'])}:{each}"
+    return "ForgeLedgerLevels = " + _lua_str(";".join(cells[k] for k in sorted(cells))) + "\n"
+
+
 def refine_lua(rows: list[dict]) -> str:
     """ForgeLedgerRefine for raw materials' tooltips: the Gathering tab's refine-or-sell-raw rows,
     keyed by raw item (`raw`), with product names (`names`). Per raw item a list of "product:qty:gain:per craft of this raw:liquidity:

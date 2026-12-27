@@ -563,11 +563,15 @@ SlashCmdList.FORGELEDGER = function(msg)
     if ns.SellCheck then ns.SellCheck(strtrim(msg:sub(10))) end
   elseif msg == "ahtrace" then
     ns.TraceAH(not ns.ahTrace)
+  elseif msg == "skillup" then
+    opts().skillup = opts().skillup == false
+    say("the Skill up panel in the profession window is " .. (opts().skillup and "on" or "off") .. ".")
+    if ns.RefreshSkillUp then ns.RefreshSkillUp() end
   elseif msg == "tooltip" then
     opts().tooltip = opts().tooltip == false
     say("item tooltips are " .. (opts().tooltip and "on" or "off") .. ".")
   else
-    say("/forgeledger (window) | scan | send | auto on | auto off | tooltip | helper | overtime | sell | sellcheck | farm | ahtrace." .. waiting())
+    say("/forgeledger (window) | scan | send | auto on | auto off | tooltip | skillup | helper | overtime | sell | sellcheck | farm | ahtrace." .. waiting())
   end
 end
 
