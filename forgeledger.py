@@ -226,12 +226,12 @@ class App(tk.Tk):
         rows_by_prof = self.leveling_data.get("recipes") or {}
         if not rows_by_prof:
             return
-        overtime = int(self.settings.get("working_overtime") or 0)
+        works, ranks = self._overtime()["use"], self._talent_ranks()
+        ot_ranks = {5, *(rank for rank, _ in ranks.values())}
         trainer_only = bool(self.settings.get("level_trainer_only"))
-        key = (self.prices.get("updated"), self.leveling_data.get("updated"), overtime,
+        key = (self.prices.get("updated"), self.leveling_data.get("updated"), works, tuple(sorted(ot_ranks)),
                trainer_only, len(self.settings.get("known", [])),
-               addon_mod.addon_version(), getattr(self, "_rows_gen", 0), self._neutral_mtime(),
-               self._overtime_status())
+               addon_mod.addon_version(), getattr(self, "_rows_gen", 0), self._neutral_mtime())
         if key == getattr(self, "_addon_export_key", None):
             return
         try:
@@ -263,7 +263,7 @@ class App(tk.Tk):
                               "left": len(skipped)})
             names = {int(k): v.get("name") for k, v in items.items() if v.get("name")}
             text = addon_mod.leveling_lua(profs, names, time.time(), self.prices.get("updated"),
-                                          overtime, faction, self._overtime_status())
+                                          0, faction, ot_ranks, works)
             text += addon_mod.crafts_lua(self._addon_craft_rows(), time.time(),
                                          self.prices.get("updated"),
                                          float(self.settings.get("sales_share", 0.5)),
@@ -1422,8 +1422,25 @@ class App(tk.Tk):
             self._ot_key = key
         return self._ot
 
-    def _overtime_status(self):
-        return craftlog.short(self._overtime())
+    def _talent_ranks(self):
+        """{profession: (Working Overtime rank, who)}: the rank of your character with the most skill in it, as last
+        seen in game; from the last recorded craft while the addon hasn't told (before 1.47.0)."""
+        paths = [store.data_dir() / n for n in ("ledger.json", addon_mod.CRAFTS)]
+        key = tuple(p.stat().st_mtime if p.exists() else 0 for p in paths)
+        if key != getattr(self, "_ranks_key", None):
+            crafted = {c["line"]: c["overtime"] for c in store._load(addon_mod.CRAFTS, []) if c["overtime"] >= 0}
+            chars = ((ledger_mod.load() or {}).get("chars") or {}).values()
+            self._ranks = {}
+            for prof, line in store.PROFESSIONS.items():
+                has = [c for c in chars if (c.get("profs") or {}).get(str(line)) is not None]
+                best = max(has, key=lambda c: c["profs"][str(line)], default=None)
+                rank = best.get("ot") if best else None
+                name = best["name"] if best else ""
+                if best and rank is None and line not in crafted:
+                    name += "; points not read yet, log in once with the new addon"
+                self._ranks[prof] = (crafted.get(line, 0) if rank is None else rank, name)
+            self._ranks_key = key
+        return self._ranks
 
     def _overtime_button(self):
         """The Leveling tab's button; the header says so once when the answer changes."""
@@ -1431,10 +1448,12 @@ class App(tk.Tk):
         news = craftlog.fixed(t) or craftlog.lean(t) and t["state"]
         self.ot_btn.configure(text=f"Working Overtime: {craftlog.short(t)}",
                               fg=GOLD if self.ot_open else GOOD if news else TEXT)
-        if t["state"] and t["state"] != self.settings.get("overtime_state"):
-            self.settings["overtime_state"] = t["state"]
+        now = [t["state"], t["use"]]
+        if t["n"] and now != self.settings.get("overtime_said"):
+            self.settings["overtime_said"] = now
             store.save_settings(self.settings)
-            self.progress.configure(text=f"Working Overtime: {craftlog.short(t)} (see Leveling)", fg=GOOD)
+            self.progress.configure(text=f"Working Overtime: {craftlog.short(t)}; the leveling routes "
+                                         f"{'count it' if t['use'] else 'leave it out'}", fg=GOOD)
             self.after(60_000, lambda: self.progress.configure(text="", fg=GOLD_SOFT))
 
     def _overtime_toggle(self):
@@ -1467,6 +1486,8 @@ class App(tk.Tk):
              self.f.head, (0, 4))
         para("The talent promises 4% more skill-up chance a point (×1.2 at 5/5). Every craft you make is recorded in "
              "game and compared with that.")
+        para("The leveling routes " + ("count the bonus" if t["use"] else "leave the bonus out")
+             + ", and switch by themselves when the evidence does.", TEXT)
         if not t["crafts"]:
             para("No crafts with the talent recorded yet. Yellow and green crafts on a character with points in it "
                  "are what counts.", GOLD_SOFT)
@@ -1509,6 +1530,11 @@ class App(tk.Tk):
                     build = r["build"]
                     para(f"Game build {build}", DIM, pady=(4, 0))
                 line(f"{day(r['t'])} · {r['crafts']}", f"{r['points']} · {r['works']:.0f} / {r['none']:.0f}")
+        chars = [c for c in ((ledger_mod.load() or {}).get("chars") or {}).values() if c.get("ot") is not None]
+        if chars:
+            ui.Section(d, "Your characters", self.f, "points in the talent").pack(fill="x", padx=14, pady=(10, 4))
+            for c in sorted(chars, key=lambda c: (-c["ot"], c["name"])):
+                line(c["name"], f"{c['ot']}/5", TEXT, GOLD_SOFT if c["ot"] else MUTED)
         if t["plain"]["crafts"]:
             p = t["plain"]
             ui.Section(d, "Without the talent", self.f, "checks the usual chance").pack(
@@ -1536,7 +1562,9 @@ class App(tk.Tk):
         start, target = self._spin(self.lv_from, 1), self._spin(self.lv_to, 300)
         self.settings["level_target"] = target
         self.settings["level_trainer_only"] = self.lv_trainer.get()
-        overtime = 0   # not counted (engine.OVERTIME_EFFECT)
+        works = self._overtime()["use"]        # the routes follow what the recorded crafts say (owner's ask)
+        rank, who = self._talent_ranks().get(prof, (0, ""))
+        overtime = rank if works else 0
         self._overtime_button()
         rows = (self.leveling_data.get("recipes") or {}).get(prof)
         self.level = None
@@ -1584,7 +1612,9 @@ class App(tk.Tk):
             f"with a profession you have. Learning a recipe: known ones are free, else "
             f"trainer fee or plan price (AH or vendor; Horde). Cooldown recipes are left out. "
             f"{wt_note} Click a step for its reagents; the left panel shows the shopping list."
-            f" Working Overtime's bonus isn't counted."))
+            f" Working Overtime: "
+            + (f"counted at {rank}/5{f' ({who})' if who else ''}." if works else
+               "not counted, your crafts don't show it working.")))
         self.lv_tiles[0].set(engine.gold_short(lv["total"]), GOLD_SOFT,
                              f"{prof} {start}–{route['steps'][-1]['to'] if route['steps'] else start}")
         self.lv_tiles[1].set(engine.gold_short(lv["reagents"]), TEXT,

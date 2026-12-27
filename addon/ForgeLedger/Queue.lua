@@ -127,6 +127,96 @@ local function readWindow()
   end
 end
 
+-- ------------------------------------------------------------------ opening a recipe (owner's ask, 1.62.0)
+-- Clicking a recipe on the Leveling page selects it in the profession window, opening the right profession first.
+-- C_TradeSkillUI.OpenRecipe is the game's own request (Blizzard's code does the selecting, so its list isn't tainted).
+local function openLine()
+  local ok, info = pcall(C_TradeSkillUI.GetBaseProfessionInfo)
+  return ok and type(info) == "table" and info.professionID or nil
+end
+
+local function windowShown()
+  for _, name in ipairs({ "ProfessionsFrame", "TradeSkillFrame" }) do
+    local w = _G[name]
+    if w and w:IsVisible() then
+      return not (w.BookPage and w.BookPage:IsShown())      -- Forever's overview page shows no recipes
+    end
+  end
+  return false
+end
+
+-- the recipe's spell in the open window: by its spell, what it makes, or its name
+local function findRecipe(rec)
+  local ok, ids = pcall(C_TradeSkillUI.GetAllRecipeIDs)
+  if not ok or type(ids) ~= "table" then return rec.s, nil end
+  local named, namedInfo
+  for _, spell in ipairs(ids) do
+    local info = C_TradeSkillUI.GetRecipeInfo(spell)
+    if spell == rec.s then return spell, info end
+    if info and info.name == rec.n and not named then named, namedInfo = spell, info end
+  end
+  if named then return named, namedInfo end
+  local made = rec.i and rec.i > 0 and recipeFor[rec.i]
+  return made or rec.s, made and C_TradeSkillUI.GetRecipeInfo(made) or nil
+end
+
+local function selectRecipe(rec)
+  local api = C_TradeSkillUI
+  local spell, info = findRecipe(rec)
+  if info and not info.learned and ns.say then
+    ns.say(rec.n .. ": not learned yet" .. ((rec.h or "") ~= "" and (" (" .. rec.h .. ")") or "") .. ".")
+  end
+  if spell and api.OpenRecipe then
+    -- Forever's window sits on no expansion line, and the game then holds the answer back until the next list
+    -- update (found by EllesmereUI); choosing the recipe's own line first opens it at once
+    pcall(function()
+      if api.GetProfessionChildSkillLineID and api.SetProfessionChildSkillLineID and api.GetProfessionInfoByRecipeID
+         and api.GetProfessionChildSkillLineID() == 0 then
+        local own = api.GetProfessionInfoByRecipeID(spell)
+        local line = own and own.parentProfessionID and own.professionID
+        if line and line ~= 0 then api.SetProfessionChildSkillLineID(line) end
+      end
+    end)
+    if pcall(api.OpenRecipe, spell) then return end
+  end
+  -- no such request, or an unknown recipe: type its name in the window's search box
+  local w = ProfessionsFrame
+  local box = w and w.CraftingPage and w.CraftingPage.RecipeList and w.CraftingPage.RecipeList.SearchBox
+  if box and pcall(box.SetText, box, rec.n) then return end
+  if ns.say then ns.say("couldn't find " .. rec.n .. " in the profession window.") end
+end
+
+local opening = 0
+function ns.OpenRecipe(line, rec)
+  if not (rec and C_TradeSkillUI) then return end
+  local mine = ns.MyProfessions()[line]
+  if not mine then
+    if ns.say then ns.say("this character doesn't have the profession for " .. rec.n .. ".") end
+    return
+  end
+  opening = opening + 1
+  if windowShown() and openLine() == line then return selectRecipe(rec) end
+  if InCombatLockdown and InCombatLockdown() then
+    if ns.say then ns.say("can't open the profession window in combat.") end
+    return
+  end
+  if not C_TradeSkillUI.OpenTradeSkill or not pcall(C_TradeSkillUI.OpenTradeSkill, line) then
+    if ns.say then ns.say("open " .. (mine.name or "the profession") .. " first, then click " .. rec.n .. " again.") end
+    return
+  end
+  -- the recipes arrive a moment after the window
+  local this, tries = opening, 0
+  local function wait()
+    if this ~= opening then return end        -- another recipe was clicked meanwhile
+    tries = tries + 1
+    local ok, ids = pcall(C_TradeSkillUI.GetAllRecipeIDs)
+    if windowShown() and openLine() == line and ok and type(ids) == "table" and #ids > 0 then return selectRecipe(rec) end
+    if tries < 15 then C_Timer.After(0.2, wait)
+    elseif ns.say then ns.say("open " .. (mine.name or "the profession") .. " first, then click " .. rec.n .. " again.") end
+  end
+  C_Timer.After(0.2, wait)
+end
+
 function ns.WindowOpen()
   return next(recipeFor) ~= nil
 end

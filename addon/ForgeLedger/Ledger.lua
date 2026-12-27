@@ -710,6 +710,8 @@ local function scanProfessions()
   local out = {}
   for line, p in pairs(ns.MyProfessions()) do out[line] = p.skill end
   me().profs = out
+  local rank = ns.ReadOvertime and ns.ReadOvertime()     -- Working Overtime, for the app's leveling routes
+  if rank then me().ot = rank end
 end
 
 -- ------------------------------------------------------------------ events
@@ -717,7 +719,7 @@ local f = CreateFrame("Frame")
 for _, e in ipairs({ "PLAYER_LOGIN", "PLAYER_ENTERING_WORLD", "BAG_UPDATE_DELAYED", "BANKFRAME_OPENED",
                      "BANKFRAME_CLOSED", "PLAYERBANKSLOTS_CHANGED", "MAIL_INBOX_UPDATE", "MERCHANT_SHOW",
                      "MERCHANT_CLOSED", "AUCTION_HOUSE_SHOW", "OWNED_AUCTIONS_UPDATED", "AUCTION_CANCELED", "PLAYER_MONEY",
-                     "PLAYER_LOGOUT", "SKILL_LINES_CHANGED", "PLAYER_INTERACTION_MANAGER_FRAME_SHOW",
+                     "PLAYER_LOGOUT", "SKILL_LINES_CHANGED", "TRAIT_CONFIG_UPDATED", "PLAYER_INTERACTION_MANAGER_FRAME_SHOW",
                      "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" }) do
   pcall(f.RegisterEvent, f, e)
 end
@@ -742,6 +744,8 @@ f:SetScript("OnEvent", function(_, event, arg)
       pcall(fixBuys)
     elseif event == "SKILL_LINES_CHANGED" then
       scanProfessions()
+    elseif event == "TRAIT_CONFIG_UPDATED" then
+      C_Timer.After(1, function() pcall(scanProfessions) end)
     elseif event == "PLAYER_ENTERING_WORLD" or event == "BAG_UPDATE_DELAYED" then
       scanBags()
       if bankOpen then scanBank() end

@@ -36,6 +36,7 @@ def normalize(account: dict) -> dict:
             **{k: {str(i): int(n) for i, n in (c.get(k) or {}).items()}
                for k in ("bags", "bank", "mail", "ah")},
             "profs": {str(l): int(s) for l, s in (c.get("profs") or {}).items()},
+            "ot": int(c["ot"]) if isinstance(c.get("ot"), (int, float)) else None,   # Working Overtime's rank
             # what the bags and the bank were worth when last seen (Farm.lua's prices, 1.43.0)
             "worth": {k: int(v) for k, v in (c.get("worth") or {}).items()
                       if k in ("bags", "bagsT", "bank", "bankT") and isinstance(v, (int, float))},

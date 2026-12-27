@@ -20,7 +20,8 @@ READINGS = ("works", "none")
 PER_POINT = 0.04          # the tooltip's 4% a point
 SETTLED = math.log(1000)  # evidence that settles it
 TURNED = math.log(100_000)  # evidence that turns a settled answer over
-LEANING = math.log(20)
+LEANING = math.log(20)    # a settled answer may be changing
+SWITCH = math.log(3)      # unsettled: the routes follow the evidence once it's 3 to 1 (not 1:1: that flips to and fro)
 LATE_OLD, LATE_NEW = 0.8, 0.05  # how often a craft's point shows only at the next craft's reading
 FLOOR = 0.02              # no single craft is impossible: recipe levels and readings can be off a little
 BATCH = 60                # seconds between crafts of one batch
@@ -55,11 +56,12 @@ def batches(crafts: list[dict], levels: dict) -> list[list[dict]]:
             continue
         last = out[-1][-1] if out else None
         if last and last["line"] == c["line"] and last["overtime"] == c["overtime"] \
-                and c["t"] - last["t"] <= BATCH and last["after"] == c["before"]:
+                and last.get("char") == c.get("char") and c["t"] - last["t"] <= BATCH and last["after"] == c["before"]:
             out[-1].append(dict(c))
         else:
             # a point that arrived just after the batch before was closed
-            if last and last["line"] == c["line"] and c["t"] - last["t"] <= 600 and c["before"] - last["after"] == 1:
+            if last and last["line"] == c["line"] and last.get("char") == c.get("char") \
+                    and c["t"] - last["t"] <= 600 and c["before"] - last["after"] == 1:
                 last["after"] += 1
             out.append([dict(c)])
     return out
@@ -94,9 +96,10 @@ def track(crafts: list[dict], leveling_recipes: dict) -> dict:
     """-> {"state": "works" / "none" / None (not settled), "changes": [{"state", "since", "t"}], "up", "down": the
     running evidence for each, "llr": all of it together (+ = works), "n": crafts where the readings differ, "crafts",
     "points", "works", "none" (points expected), "need": about how many more yellow / green crafts at 5/5 settle it,
-    "days": rows newest first, "plain": the same without the talent (checks the base chance), "last": time}."""
+    "days": rows newest first, "plain": the same without the talent (checks the base chance), "last": time, "use": count the talent in the
+    routes (owner's ask, 1.62.0: whatever the evidence points to)}."""
     levels = spells(leveling_recipes)
-    state, changes = None, []
+    state, changes, use = None, [], False
     up = down = llr = info = 0.0
     up_from = down_from = None
     n = 0
@@ -134,12 +137,16 @@ def track(crafts: list[dict], leveling_recipes: dict) -> dict:
                     state = name
                     changes.append({"state": name, "since": since, "t": c["t"]})
                     up = down = 0.0
+            if state:
+                use = state == "works"
+            elif abs(llr) >= SWITCH:
+                use = llr > 0
             # evidence for what's already settled isn't needed, and mustn't pile up
             up, down = (0.0 if state == "works" else up), (0.0 if state == "none" else down)
     rows = sorted(days.values(), key=lambda d: d["t"], reverse=True)
     lead = up if state == "none" else down if state == "works" else max(up, down)
     each = info / n if info > 0 else 0.035
-    return {"state": state, "changes": changes, "up": up, "down": down, "llr": llr, "n": n,
+    return {"state": state, "use": use, "changes": changes, "up": up, "down": down, "llr": llr, "n": n,
             **{k: sum(d[k] for d in rows) for k in ("crafts", "points", "works", "none")},
             "need": math.ceil(max(0.0, (TURNED if state else SETTLED) - lead) / each), "days": rows, "plain": plain,
             "last": rows[0]["t"] if rows else None}
@@ -150,7 +157,7 @@ def lean(t: dict) -> str | None:
     if t["state"]:
         other = "works" if t["state"] == "none" else "none"
         return other if (t["up"] if other == "works" else t["down"]) >= LEANING else None
-    if abs(t["llr"]) < LEANING:        # not up / down: each is the best stretch, so it flatters its side
+    if abs(t["llr"]) < SWITCH:        # not up / down: each is the best stretch, so it flatters its side
         return None
     return "works" if t["llr"] > 0 else "none"
 
@@ -171,4 +178,4 @@ def short(t: dict) -> str:
         return "no effect" + (", may be fixed" if side else "")
     if not t["n"]:
         return "not measured yet"
-    return {"works": "probably works", "none": "probably no effect"}.get(side, "not settled yet")
+    return {"works": "looks like it works", "none": "looks like no effect"}.get(side, "not settled yet")

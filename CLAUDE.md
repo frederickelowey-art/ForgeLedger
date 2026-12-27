@@ -109,8 +109,13 @@ that context.
   and plans). Chance per craft = 1 below yellow, (gray − skill)/(gray − yellow) after. DP over skill
   points; one-time cost per recipe (known 0, trainer fee, plan on AH or vendor buy_price; Horde).
   Transmutes and cooldown recipes are excluded (Iron to Gold has a 1 h cooldown per Zephras).
-  Working Overtime (legacy talent, "4% a point") isn't counted (`engine.OVERTIME_EFFECT = 0`; Data.lua has routes only
-  for rank 0). 1.27.0 called it "no effect (measured)": wrong. The addon read the skill as the next cast started, ~80%
+  Working Overtime (legacy talent, "4% a point"): since 1.62.0 (owner's ask) the routes follow the evidence by
+  themselves: craftlog.track's "use" (settled answer, else 3:1 either way, SWITCH) decides whether the rank is passed to
+  engine.skillup_chance (x1.04 a point). The app uses the rank of the character with the most skill in the profession
+  (ledger chars "ot", from Ledger.lua scanProfessions; else the last recorded craft's), the addon its own
+  (`ForgeLedgerData.otWorks`; routes written for ranks 0, 5 and your characters', others use the next lower). ReadOvertime
+  is nil (such crafts aren't evidence) while points are staged or the tree and spell book disagree, or when it changed
+  during the cast; crafts carry the character's name (10th field). 1.27.0 called it "no effect (measured)": wrong. The addon read the skill as the next cast started, ~80%
   of the time before the last craft's point arrived, so points sat one craft late, and scoring that craft by craft says
   "no effect" even for simulated crafts where it works. 1.61.0 (owner's ask: a permanent tracker, to see if it ever gets
   fixed): `fl/craftlog.py` follows the late point as a hidden state and runs two CUSUM sums (works x1.2 / none; 1000:1
@@ -122,6 +127,9 @@ that context.
   "t:spell:line:before:after:difficulty:overtime:cap:build" (7 fields before), moved to crafts.json by collect(). Crafts
   only: fishing and gathering skill-ups aren't recorded. The rank comes from ranksPurchased and the spell being known;
   /forgeledger overtime prints every field. New recorder not run in game yet.
+  Clicking a recipe's name on the in-game Leveling page (owner's ask, 1.62.0) opens it in the profession window:
+  ns.OpenRecipe (Queue.lua) = OpenTradeSkill(line) if needed, then C_TradeSkillUI.OpenRecipe(spell; recipes' `s` in
+  Data.lua), else its name in the window's search box. Not run in game yet.
 - `fl/gathering.py`: the Gathering tab (owner's ask): refine or sell raw, for Mining (recipes
   making a "... Bar", plus any craft made only from mined materials: ore, uncrafted stone, Coal,
   Pitchblende, e.g. sharpening stones and blasting powder) and Skinning (Leatherworking recipes curing hides or combining leather).

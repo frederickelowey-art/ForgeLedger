@@ -671,18 +671,16 @@ class LevelingTests(unittest.TestCase):
         self.assertEqual(engine.level_route(recs, 1, 70)["stuck_at"], 65)
 
     def test_working_overtime(self):
-        # Working Overtime isn't counted in the routes (not settled that it works): the chance is the plain
-        # (gray - skill) / (gray - yellow) at any rank, and routes don't change with it
-        self.assertEqual(engine.OVERTIME_EFFECT, 0.0)
+        # 4% more a point, multiplying the chance (used while craftlog says the talent works)
         self.assertAlmostEqual(engine.skillup_chance(76, 70, 100, 0), 0.8)
-        self.assertAlmostEqual(engine.skillup_chance(76, 70, 100, 5), 0.8)
-        self.assertEqual(engine.skillup_chance(74, 70, 100, 5), 26 / 30)
+        self.assertAlmostEqual(engine.skillup_chance(76, 70, 100, 5), 0.96)
+        self.assertEqual(engine.skillup_chance(74, 70, 100, 5), 1.0)
         self.assertEqual(engine.skillup_chance(110, 70, 110, 5), 0.0)
         recs = [{"key": "a", "learn_at": 1, "orange": None, "yellow": 10, "gray": 30, "each": 10,
                  "learn": 0}]
         plain = engine.level_route(recs, 1, 25)
         ot = engine.level_route(recs, 1, 25, overtime=5)
-        self.assertAlmostEqual(ot["crafts"], plain["crafts"])
+        self.assertAlmostEqual(ot["crafts"], 9 + sum(1 / min(1, 1.2 * (30 - s) / 20) for s in range(10, 25)))
         self.assertAlmostEqual(plain["crafts"], 9 + sum(1 / ((30 - s) / 20) for s in range(10, 25)))
 
     def test_ranks_needed(self):
@@ -1630,6 +1628,7 @@ class CraftLogTests(unittest.TestCase):
                 self.assertEqual(t["state"], truth, (late, t["llr"]))
                 self.assertEqual([c["state"] for c in t["changes"]], [truth])
                 self.assertFalse(craftlog.fixed(t))
+                self.assertEqual(t["use"], truth == "works")
 
     def test_overtime_notices_a_fix(self):
         from fl import craftlog
@@ -1639,7 +1638,11 @@ class CraftLogTests(unittest.TestCase):
         self.assertEqual(craftlog.short(craftlog.track(old, self.RECIPES)), "no effect")
         t = craftlog.track(old + new, self.RECIPES)
         self.assertEqual([c["state"] for c in t["changes"]], ["none", "works"])
-        self.assertTrue(craftlog.fixed(t))
+        self.assertTrue(craftlog.fixed(t) and t["use"])
+        self.assertFalse(craftlog.track(old, self.RECIPES)["use"])
+        # two characters in turn: never one batch
+        two = [{**c, "char": "AB"[i % 2]} for i, c in enumerate(old[:10])]
+        self.assertEqual(len(craftlog.batches(two, craftlog.spells(self.RECIPES))), 10)
         self.assertEqual(craftlog.short(t), "fixed, works now")
         self.assertGreater(t["changes"][1]["t"], new[0]["t"])
         self.assertEqual({d["build"] for d in t["days"]}, {"1.60.1.7", "1.61.0.8"})
@@ -1659,9 +1662,10 @@ class CraftLogTests(unittest.TestCase):
 
     def test_craft_rows_old_and_new(self):
         from fl import addon
-        rows = addon.craft_rows(["5:1:197:20:21:1:5", "9:1:197:21:21:1:5:75:1.60.1.70425", "9:1:197:21:21:1:5:75"])
-        self.assertEqual([(r["t"], r.get("max"), r.get("build")) for r in rows],
-                         [(5, None, None), (9, 75, "1.60.1.70425")])
+        rows = addon.craft_rows(["5:1:197:20:21:1:5", "9:1:197:21:21:1:5:75:1.60.1.70425",
+                                 "9:1:197:21:21:1:0:75:1.60.1.7:Orc Strange", "9:1:197:21:21:1:5:75"])
+        self.assertEqual([(r["t"], r.get("max"), r.get("build"), r.get("char")) for r in rows],
+                         [(5, None, None, None), (9, 75, "1.60.1.70425", None), (9, 75, "1.60.1.7", "Orc Strange")])
 
 
 class LevelChoicesTests(unittest.TestCase):
@@ -1744,7 +1748,7 @@ class AddonDataTests(unittest.TestCase):
               "ranks": [{"rank": "Journeyman", "at": 50, "cap": 150, "cost": 500}]}],
             {}, 1000, 900, 2, "Horde")
         d = addon.parse_saved(text)["ForgeLedgerData"]
-        self.assertEqual(d["otStatus"], "")
+        self.assertFalse(d["otWorks"])
         self.assertEqual((d["overtime"], d["faction"], d["prices"]), (2, "Horde", 900))
         p = d["profs"][171]
         self.assertEqual(p["ranks"][0]["cap"], 150)
@@ -1752,10 +1756,10 @@ class AddonDataTests(unittest.TestCase):
         by_name = {r["n"]: r for r in p["recipes"]}
         self.assertEqual(by_name['Minor "Healing" Potion']["p"], "2447:1:20:AH;3371:1:10:vendor")
         # following the exported chain gives level_choices' route
-        self.assertEqual(sorted(p["routes"]), [0])   # one set: Overtime changes nothing
+        self.assertEqual(sorted(p["routes"]), [0])   # one set while the talent isn't counted
         cells = p["routes"][0][150].split(",")
         self.assertEqual(len(cells), 149)
-        ch = engine.level_choices(recs, 150, 2)
+        ch = engine.level_choices(recs, 150)
         a, got = 1, []
         while a < 150 and cells[a - 1]:
             ri, b = map(int, cells[a - 1].split(":"))
@@ -1770,6 +1774,13 @@ class AddonDataTests(unittest.TestCase):
                 merged.append((n, x, y))
         self.assertEqual(merged, want)
         self.assertEqual(p["routes"][0][75].split(",")[0].split(":")[0], "1")
+        # the talent counted: the ranks asked for plus 0, each its own best chain
+        text = addon.leveling_lua([{"name": "Alchemy", "line": 171, "recipes": [dict(r, spell=77) for r in recs]}],
+                                  {}, 1000, 900, 0, "Horde", {5, 2}, True)
+        d = addon.parse_saved(text)["ForgeLedgerData"]
+        self.assertTrue(d["otWorks"])
+        self.assertEqual(sorted(d["profs"][171]["routes"]), [0, 2, 5])
+        self.assertEqual({r["s"] for r in d["profs"][171]["recipes"]}, {77})
 
 
 class ItemIndexTest(unittest.TestCase):

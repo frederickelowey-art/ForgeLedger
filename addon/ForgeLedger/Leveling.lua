@@ -3,8 +3,8 @@
 -- For every rank cap (75, 150, 225, 300) the app worked out, at today's prices, the best next step from every
 -- skill below it: "craft recipe r from skill a to b". Following that chain from the character's own skill gives
 -- the same route as the app's Leveling tab. Crafts count the expected misses: orange always gives a point, from
--- yellow to gray the chance falls, (gray - skill) / (gray - yellow). Working Overtime isn't counted: the app's tracker
--- (fl/craftlog.py) hasn't settled whether it works.
+-- yellow to gray the chance falls, (gray - skill) / (gray - yellow). Working Overtime counts while the app's
+-- tracker (fl/craftlog.py) finds that it works (ForgeLedgerData.otWorks), at the character's own rank.
 
 local _, ns = ...
 
@@ -17,8 +17,11 @@ local function chain(line, target, ot)
   local key = line .. ":" .. ot .. ":" .. target
   if parsed[key] then return parsed[key] end
   local p = ForgeLedgerData and ForgeLedgerData.profs and ForgeLedgerData.profs[line]
-  -- the app writes only rank 0 now (Overtime isn't counted), so any rank uses it
-  local byOt = p and p.routes and (p.routes[ot] or p.routes[0])
+  -- the app writes the ranks your characters have, 0 and 5: another rank follows the next lower one's
+  local byOt
+  for r = ot, 0, -1 do
+    byOt = byOt or (p and p.routes and p.routes[r])
+  end
   local text = type(byOt) == "table" and byOt[target] or nil
   if not text then return nil end
   local out, a = {}, 1
@@ -36,8 +39,8 @@ function ns.Chance(skill, rec, overtime)
   if not (y and x) then return 1 end
   if skill >= x then return 0 end
   if skill < y or x <= y then return 1 end
-  -- Working Overtime isn't counted (not settled whether it works; the app tracks it)
-  return math.min(1, (x - skill) / (x - y))
+  local bonus = ForgeLedgerData and ForgeLedgerData.otWorks and 0.04 * (overtime or 0) or 0
+  return math.min(1, (x - skill) / (x - y) * (1 + bonus))
 end
 
 -- "id:n:unit:src;..." -> { { id, n, unit, src } }
@@ -315,14 +318,19 @@ end
 
 -- Working Overtime's rank 0-5, or nil when the game doesn't say. The ranks bought (not the node's
 -- activeRank alone, which once read 5 on a character whose tooltip said 0/5 "Click to learn"),
--- and 0 when the game says the perk's spell isn't known.
+-- and 0 when the game says the perk's spell isn't known. nil too while points are moved around but
+-- not applied, or when the tree and the spell book disagree: such crafts aren't used as evidence.
 function ns.ReadOvertime()
   local ok, rank = pcall(function()
-    local info = overtimeNode()
+    local info, configID = overtimeNode()
     if info == nil then return nil end
-    if info == false then return 0 end
-    if overtimeKnown() == false then return 0 end
-    return info.ranksPurchased or info.currentRank or info.activeRank
+    local known = overtimeKnown()
+    if info == false then if known then return nil end return 0 end
+    if C_Traits.ConfigHasStagedChanges and C_Traits.ConfigHasStagedChanges(configID) then return nil end
+    if known == false then return 0 end
+    local n = info.ranksPurchased or info.currentRank or info.activeRank
+    if known and n == 0 then return nil end
+    return n
   end)
   if ok and type(rank) == "number" then return math.max(0, math.min(5, rank)) end
   return nil
@@ -506,8 +514,8 @@ end)
 -- ------------------------------------------------------------------ recording crafts
 -- Each craft and what it did to the skill, so the app can measure how Working Overtime works
 -- (multiplying the chance, or adding to it): ForgeLedgerDB.crafts gets
--- "time:spell:skill line:skill before:skill after:difficulty:overtime rank:skill cap:game build" (difficulty: the
--- game's 0 orange, 1 yellow, 2 green, 3 gray, -1 unknown; overtime -1 when unreadable). The app
+-- "time:spell:skill line:skill before:skill after:difficulty:overtime rank:skill cap:game build:character" (difficulty: the
+-- game's 0 orange, 1 yellow, 2 green, 3 gray, -1 unknown; overtime -1 when unreadable or changed during the cast). The app
 -- takes them with the scans and deletes the file, as it does with scans.
 -- A craft's skill point arrives a moment after it finishes, usually after the next cast has started (up to addon 1.45
 -- the skill was read right then, so points were counted one craft late). So the skill is read SETTLE seconds into each
@@ -574,8 +582,9 @@ local function finish(c, after)
   local d = ns.db and ns.db()
   if not d then return end
   if type(d.crafts) ~= "table" then d.crafts = {} end
-  d.crafts[#d.crafts + 1] = string.format("%d:%d:%d:%d:%d:%d:%d:%d:%s", c.t, c.spell, line, c.before[line],
-    after[line], c.d, c.ot, (ns.MyProfessions()[line] or {}).max or 0, (build()))
+  d.crafts[#d.crafts + 1] = string.format("%d:%d:%d:%d:%d:%d:%d:%d:%s:%s", c.t, c.spell, line, c.before[line],
+    after[line], c.d, c.ot, (ns.MyProfessions()[line] or {}).max or 0, (build()),
+    (tostring(ns.FullName and ns.FullName() or UnitName("player") or ""):gsub("[:%c]", "")))
   while #d.crafts > MAX_CRAFTS do table.remove(d.crafts, 1) end
 end
 
@@ -607,6 +616,7 @@ recorder:SetScript("OnEvent", function(_, event, unit, guid, spellID)
       if casting and casting.guid == guid then
         local c = casting
         settle(c)                 -- a cast shorter than SETTLE
+        if ns.ReadOvertime() ~= c.ot then c.ot = -1 end
         finished, casting = c, nil
         C_Timer.After(3, function() if finished == c then finished = nil; pcall(finish, c) end end)
       end

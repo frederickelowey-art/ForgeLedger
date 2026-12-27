@@ -352,22 +352,23 @@ CRAFTS = "crafts.json"  # the addon's recorded crafts, in the app's data folder
 
 def craft_rows(raw) -> list[dict]:
     """The addon's "time:spell:line:before:after:difficulty:overtime" strings, since addon 1.46.0 with
-    ":skill cap:game build" (kept as "max" and "build"), -> dicts (bad ones are skipped). difficulty: the game's 0 orange, 1 yellow, 2 green, 3 gray, -1 unknown;
+    ":skill cap:game build" (kept as "max" and "build") and since 1.47.0 ":character" ("char"), -> dicts (bad ones are skipped). difficulty: the game's 0 orange, 1 yellow, 2 green, 3 gray, -1 unknown;
     overtime -1 when the addon couldn't read it."""
     if isinstance(raw, dict):
         raw = list(raw.values())
     out = []
     for c in raw:
         bits = str(c).split(":")
-        if len(bits) not in (7, 9):
+        if len(bits) not in (7, 9, 10):
             continue
         try:
             t, spell, line, before, after, d, ot = (int(b) for b in bits[:7])
-            cap = int(bits[7]) if len(bits) == 9 else 0
+            cap = int(bits[7]) if len(bits) > 7 else 0
         except ValueError:
             continue
         out.append({"t": t, "spell": spell, "line": line, "before": before, "after": after,
-                    "difficulty": d, "overtime": ot, **({"max": cap, "build": bits[8]} if cap else {})})
+                    "difficulty": d, "overtime": ot, **({"max": cap, "build": bits[8]} if cap else {}),
+                    **({"char": bits[9]} if len(bits) == 10 else {})})
     return out
 
 
@@ -557,8 +558,6 @@ def _take(scan, prices, tracked, faction, state, progress) -> str | None:
 # ------------------------------------------------------------------ data for the in-game window
 DATA = "Data.lua"
 TARGETS = (75, 150, 225, 300)  # the rank caps: the window levels to one of these
-OVERTIMES = range(1)  # Working Overtime ranks written: only 0: the bonus isn't counted
-                      # (engine.OVERTIME_EFFECT); the addon falls back to routes[0] for any rank
 
 
 def _lua_str(s) -> str:
@@ -567,7 +566,7 @@ def _lua_str(s) -> str:
 
 
 def leveling_lua(profs: list[dict], names: dict, made: float, prices_at: float | None,
-                 overtime: int, faction: str, ot_status: str = "") -> str:
+                 overtime: int, faction: str, ot_ranks=(0,), works: bool = False) -> str:
     """Data.lua for the addon's Leveling window.
 
     profs: [{"name", "line": skill line id, "recipes": candidates from leveling.candidates (each
@@ -575,18 +574,20 @@ def leveling_lua(profs: list[dict], names: dict, made: float, prices_at: float |
     out}]. Per profession, Working Overtime rank and target cap, routes[ot][target][a] =
     "recipe index:b" for every skill a below the target (engine.level_choices), so the addon
     follows the chain from the character's skill with the character's own Overtime rank.
-    `overtime` is the app's setting, used when the addon can't read the rank."""
+    `overtime`: the rank used when the addon can't read it. `ot_ranks`: the ranks to write (the addon
+    uses the next lower one for others); `works`: whether the talent counts (craftlog.track's "use")."""
+    ot_ranks = sorted({0, *ot_ranks}) if works else (0,)
     out = ["-- Written by the ForgeLedger app; it's rewritten when prices change. Don't edit.",
            "ForgeLedgerData = {",
            f"made = {int(made)},", f"prices = {int(prices_at or 0)},",
-           f"overtime = {int(overtime)},", f"otStatus = {_lua_str(ot_status)},", f"faction = {_lua_str(faction)},", "profs = {"]
+           f"overtime = {int(overtime)},", f"otWorks = {str(bool(works)).lower()},", f"faction = {_lua_str(faction)},", "profs = {"]
     used_items: dict = {}
     for p in profs:
         recs = p["recipes"]
         routes = {}
         used = []
         index = {}
-        for ot in OVERTIMES:
+        for ot in ot_ranks:
             for t in TARGETS:
                 ch = engine.level_choices(recs, t, ot)
                 cells = []
@@ -619,10 +620,12 @@ def leveling_lua(profs: list[dict], names: dict, made: float, prices_at: float |
             out.append(f"{{n = {_lua_str(r['name'])}, i = {int(r.get('item') or 0)}, "
                        f"l = {int(engine.learn_level(r))}, {cols}, "
                        f"e = {int(round(r['each']))}, c = {int(round(r.get('learn') or 0))}, "
-                       f"h = {_lua_str(r.get('how') or '')}, p = {_lua_str(';'.join(parts))}}},")
+                       f"h = {_lua_str(r.get('how') or '')}, "
+                       + (f"s = {int(r['spell'])}, " if r.get("spell") else "") +
+                       f"p = {_lua_str(';'.join(parts))}}},")
         out.append("},")
         out.append("routes = {")
-        for ot in OVERTIMES:
+        for ot in ot_ranks:
             out.append(f"[{ot}] = {{")
             for t in TARGETS:
                 out.append(f"[{t}] = {_lua_str(routes[(ot, t)])},")

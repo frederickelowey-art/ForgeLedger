@@ -621,6 +621,30 @@ local function buildLeveling(parent)
       end
     end)
     r:SetScript("OnLeave", function() GameTooltip:Hide(); ns.RefreshTable() end)
+    -- the recipe's name (owner's ask, 1.62.0): opens it in the profession window
+    local b = CreateFrame("Button", nil, r)
+    b:SetPoint("TOPLEFT", r.cells[2], "TOPLEFT", 0, 4)
+    b:SetPoint("BOTTOMRIGHT", r.cells[2], "BOTTOMRIGHT", 0, -4)
+    b:SetScript("OnClick", function()
+      local st = r.step and route and route.steps[r.step]
+      if not st then return end
+      state.sel, state.shopOffset = r.step, 0
+      ns.RefreshTable(); ns.RefreshLeft()
+      ns.OpenRecipe(state.line, st.rec)
+    end)
+    b:SetScript("OnEnter", function()
+      if not r.step then return end
+      r:GetScript("OnEnter")(r)
+      paint(r.cells[2], C.gold)
+      if not GameTooltip:IsOwned(r) then
+        GameTooltip:SetOwner(r, "ANCHOR_RIGHT")
+        GameTooltip:SetText(route.steps[r.step].rec.n)
+      end
+      GameTooltip:AddLine("Click to open it in your crafting window.", 0.6, 0.6, 0.6)
+      GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function() GameTooltip:Hide(); ns.RefreshTable() end)
+    r.open = b
     lv.rows[i] = r
   end
   p:EnableMouseWheel(true)
@@ -660,6 +684,7 @@ function ns.RefreshTable()
   for i, r in ipairs(lv.rows) do
     local item = rows[i + state.offset]
     r.step = nil
+    r.open:SetShown(item ~= nil and item.step ~= nil)
     for _, c in ipairs(r.cells) do c:SetText("") end
     r.section:SetText(""); r.sub:SetText("")
     r.bar:Hide()
@@ -788,8 +813,8 @@ function ns.RefreshLeveling()
   lv.keep.label:SetText(route and route.locked and "Unlock route" or "Keep this route")
   lv.keep:SetBackdropBorderColor(hex(route and route.locked and C.gold or C.border))
   lv.ot:SetText(ot .. "/5")
-  -- the chance is multiplied: x1.20 at 5/5
-  lv.otWhere:SetText(data and data.otStatus or "")
+  -- the chance is multiplied: x1.20 at 5/5, while the app's tracker finds that the talent works
+  lv.otWhere:SetText(data and data.otWorks and string.format("counted, x%.2f", 1 + 0.04 * ot) or "not counted")
   if not route then
     lv.note:SetText(why or "")
     for _, t in ipairs(lv.tiles) do t:Set("-", C.muted) end
@@ -805,7 +830,7 @@ function ns.RefreshLeveling()
         route.locked.why or "kept", route.locked.t and ago(route.locked.t) or "", cmp))
     else
       lv.note:SetText(string.format("From %d to %d at the app's prices (%s). Orange always gives a point; from yellow "
-        .. "to gray the chance falls, so Crafts counts the expected misses (+ spares). Click a step for its reagents.",
+        .. "to gray the chance falls, so Crafts counts the expected misses (+ spares). Click a step for its reagents, its name to open it in your crafting window.",
         from, state.target, data.prices and data.prices > 0 and ("prices " .. ago(data.prices)) or "no prices"))
     end
     local name = data.profs[state.line].name
