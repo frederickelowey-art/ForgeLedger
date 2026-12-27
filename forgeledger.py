@@ -6,6 +6,7 @@ Needs Python 3.10+ (tkinter comes with the python.org installer on Windows).
 from __future__ import annotations
 
 import csv
+import math
 import queue
 import re
 import threading
@@ -229,7 +230,8 @@ class App(tk.Tk):
         trainer_only = bool(self.settings.get("level_trainer_only"))
         key = (self.prices.get("updated"), self.leveling_data.get("updated"), overtime,
                trainer_only, len(self.settings.get("known", [])),
-               addon_mod.addon_version(), getattr(self, "_rows_gen", 0), self._neutral_mtime())
+               addon_mod.addon_version(), getattr(self, "_rows_gen", 0), self._neutral_mtime(),
+               self._overtime_status())
         if key == getattr(self, "_addon_export_key", None):
             return
         try:
@@ -261,7 +263,7 @@ class App(tk.Tk):
                               "left": len(skipped)})
             names = {int(k): v.get("name") for k, v in items.items() if v.get("name")}
             text = addon_mod.leveling_lua(profs, names, time.time(), self.prices.get("updated"),
-                                          overtime, faction)
+                                          overtime, faction, self._overtime_status())
             text += addon_mod.crafts_lua(self._addon_craft_rows(), time.time(),
                                          self.prices.get("updated"),
                                          float(self.settings.get("sales_share", 0.5)),
@@ -1061,9 +1063,9 @@ class App(tk.Tk):
             sb.pack(side="left", padx=(0, 12))
             sb.bind("<Return>", lambda e: self.fill_leveling())
             sb.bind("<FocusOut>", lambda e: self.fill_leveling())
-        # Working Overtime measured as doing nothing for crafting (1.27.0): no setting any more
-        tk.Label(bar, text="Working Overtime: no effect (measured)", bg=PANEL, fg=DIM,
-                 font=self.f.small).pack(side="left", padx=(6, 12))
+        self.ot_open = False       # the Working Overtime tracker in the left panel, in place of the shopping list
+        self.ot_btn = ui.Button(bar, "Working Overtime", self._overtime_toggle, self.f)
+        self.ot_btn.pack(side="left", padx=(6, 6))
         self.lv_trainer = tk.BooleanVar(value=self.settings.get("level_trainer_only", False))
         ui.Chip(bar, "Trainer recipes only", ui.CHIP.get("known", GOLD), self.lv_trainer, self.f,
                 self.fill_leveling).pack(side="left", padx=(6, 0))
@@ -1406,14 +1408,113 @@ class App(tk.Tk):
                      font=self.f.small, anchor="w", wraplength=DETAIL_WRAP,
                      justify="left").pack(fill="x", padx=16, pady=(8, 0))
 
-    def _overtime_measured(self):
-        """How the crafts recorded in game compare with the readings of Working Overtime."""
-        try:
-            crafts = store._load(addon_mod.CRAFTS, [])
-            return craftlog.summary(craftlog.measure(crafts, self.leveling_data.get("recipes")))
-        except Exception:
-            store.log_error("Measuring Working Overtime", traceback.format_exc())
-            return ""
+    # ------------------------------------------------------------ Working Overtime tracker (owner's ask, 1.61.0)
+    def _overtime(self):
+        """craftlog.track over every recorded craft (kept until a craft is added or the recipes change)."""
+        path = store.data_dir() / addon_mod.CRAFTS
+        key = (path.stat().st_mtime if path.exists() else 0, self.leveling_data.get("updated"))
+        if key != getattr(self, "_ot_key", None):
+            try:
+                self._ot = craftlog.track(store._load(addon_mod.CRAFTS, []), self.leveling_data.get("recipes"))
+            except Exception:
+                store.log_error("Working Overtime tracker", traceback.format_exc())
+                self._ot = craftlog.track([], {})
+            self._ot_key = key
+        return self._ot
+
+    def _overtime_status(self):
+        return craftlog.short(self._overtime())
+
+    def _overtime_button(self):
+        """The Leveling tab's button; the header says so once when the answer changes."""
+        t = self._overtime()
+        news = craftlog.fixed(t) or craftlog.lean(t) and t["state"]
+        self.ot_btn.configure(text=f"Working Overtime: {craftlog.short(t)}",
+                              fg=GOLD if self.ot_open else GOOD if news else TEXT)
+        if t["state"] and t["state"] != self.settings.get("overtime_state"):
+            self.settings["overtime_state"] = t["state"]
+            store.save_settings(self.settings)
+            self.progress.configure(text=f"Working Overtime: {craftlog.short(t)} (see Leveling)", fg=GOOD)
+            self.after(60_000, lambda: self.progress.configure(text="", fg=GOLD_SOFT))
+
+    def _overtime_toggle(self):
+        self.ot_open = not self.ot_open
+        self._level_detail(None)
+
+    def _overtime_detail(self):
+        for w in self.detail.winfo_children():
+            w.destroy()
+        t = self._overtime()
+        side, state = craftlog.lean(t), t["state"]
+        d = self._scrolling(self.detail)
+
+        def para(text, color=MUTED, font=None, pady=(0, 4)):
+            tk.Label(d, text=text, bg=PANEL, fg=color, font=font or self.f.small, anchor="w", justify="left",
+                     wraplength=DETAIL_WRAP).pack(fill="x", padx=14, pady=pady)
+
+        def line(text, right, color=MUTED, right_color=TEXT):
+            row = tk.Frame(d, bg=PANEL_2)
+            row.pack(fill="x", padx=14, pady=1)
+            tk.Label(row, text=text, bg=PANEL_2, fg=color, font=self.f.body, anchor="w").pack(
+                side="left", padx=6, pady=2)
+            tk.Label(row, text=right, bg=PANEL_2, fg=right_color, font=self.f.body).pack(side="right", padx=6)
+
+        def day(ts):
+            return time.strftime("%d %b %Y", time.localtime(ts))
+        para("Working Overtime", TITLE, self.f.title, (14, 0))
+        short = craftlog.short(t)
+        para(short[0].upper() + short[1:], GOOD if "works" in short else BAD if "no effect" in short else GOLD_SOFT,
+             self.f.head, (0, 4))
+        para("The talent promises 4% more skill-up chance a point (×1.2 at 5/5). Every craft you make is recorded in "
+             "game and compared with that.")
+        if not t["crafts"]:
+            para("No crafts with the talent recorded yet. Yellow and green crafts on a character with points in it "
+                 "are what counts.", GOLD_SOFT)
+        else:
+            ui.Section(d, "Skill points", self.f, f"{t['crafts']:,} crafts with the talent").pack(
+                fill="x", padx=14, pady=(8, 4))
+            line("You got", f"{t['points']:,}", TEXT, GOLD_SOFT)
+            line("Expected if it works", f"{t['works']:,.0f}")
+            line("Expected if it does nothing", f"{t['none']:,.0f}")
+            para(f"{t['n']:,} were yellow or green, the only ones the talent can change.", DIM, pady=(3, 0))
+            ui.Section(d, "Evidence", self.f).pack(fill="x", padx=14, pady=(10, 4))
+            for name, label, sum_ in (("works", "It works", t["up"]), ("none", "No effect", t["down"])):
+                if state == name:
+                    line(label, "settled", TEXT, GOOD if name == "works" else BAD)
+                    continue
+                share = min(1.0, sum_ / (craftlog.TURNED if state else craftlog.SETTLED))
+                line(label, f"{share:.0%}", TEXT)
+                bar = tk.Frame(d, bg=PANEL_2, height=4)
+                bar.pack(fill="x", padx=14, pady=(0, 3))
+                if share > 0:
+                    tk.Frame(bar, bg=GOOD if name == "works" else BAD).place(relwidth=share, relheight=1)
+            odds = math.exp(min(20, abs(t["llr"])))
+            if odds >= 1.5 and not state:
+                para(f"All crafts together fit \"{'works' if t['llr'] > 0 else 'no effect'}\" {odds:,.0f} times better."
+                     , pady=(2, 0))
+            if state:
+                para("Only newer crafts can turn this over, so a change shows even after years of the same.", DIM)
+            else:
+                para(f"100% is 1,000 to 1. About {t['need']:,} more yellow or green crafts at 5/5 would settle it.",
+                     DIM)
+            if t["changes"]:
+                ui.Section(d, "History", self.f).pack(fill="x", padx=14, pady=(10, 4))
+                for c in reversed(t["changes"]):
+                    line("Works" if c["state"] == "works" else "No effect", f"from about {day(c['since'])}",
+                         GOOD if c["state"] == "works" else BAD)
+            ui.Section(d, "By day", self.f, "got · if works / if not").pack(fill="x", padx=14, pady=(10, 4))
+            build = None
+            for r in t["days"][:40]:
+                if r["build"] and r["build"] != build:
+                    build = r["build"]
+                    para(f"Game build {build}", DIM, pady=(4, 0))
+                line(f"{day(r['t'])} · {r['crafts']}", f"{r['points']} · {r['works']:.0f} / {r['none']:.0f}")
+        if t["plain"]["crafts"]:
+            p = t["plain"]
+            ui.Section(d, "Without the talent", self.f, "checks the usual chance").pack(
+                fill="x", padx=14, pady=(10, 4))
+            line(f"{p['crafts']:,} crafts", f"{p['points']:,} · expected {p['none']:,.0f}")
+        ui.Button(d, "Back to the shopping list", self._overtime_toggle, self.f).pack(anchor="w", padx=14, pady=12)
 
     def _level_start(self, prof):
         v = self.settings["skills"].get(prof)
@@ -1435,7 +1536,8 @@ class App(tk.Tk):
         start, target = self._spin(self.lv_from, 1), self._spin(self.lv_to, 300)
         self.settings["level_target"] = target
         self.settings["level_trainer_only"] = self.lv_trainer.get()
-        overtime = 0   # measured to do nothing for crafting (engine.OVERTIME_EFFECT)
+        overtime = 0   # not counted (engine.OVERTIME_EFFECT)
+        self._overtime_button()
         rows = (self.leveling_data.get("recipes") or {}).get(prof)
         self.level = None
         if not rows or not getattr(self, "priced", None):
@@ -1482,7 +1584,7 @@ class App(tk.Tk):
             f"with a profession you have. Learning a recipe: known ones are free, else "
             f"trainer fee or plan price (AH or vendor; Horde). Cooldown recipes are left out. "
             f"{wt_note} Click a step for its reagents; the left panel shows the shopping list."
-            f"\n{self._overtime_measured()}"))
+            f" Working Overtime's bonus isn't counted."))
         self.lv_tiles[0].set(engine.gold_short(lv["total"]), GOLD_SOFT,
                              f"{prof} {start}–{route['steps'][-1]['to'] if route['steps'] else start}")
         self.lv_tiles[1].set(engine.gold_short(lv["reagents"]), TEXT,
@@ -1533,6 +1635,11 @@ class App(tk.Tk):
 
     def _level_detail(self, iid):
         """Left panel on the Leveling page: a step's reagents, or the whole shopping list."""
+        if iid:
+            self.ot_open = False
+        self._overtime_button()
+        if self.ot_open:
+            return self._overtime_detail()
         for w in self.detail.winfo_children():
             w.destroy()
         lv = self.level

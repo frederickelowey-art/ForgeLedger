@@ -789,7 +789,7 @@ function ns.RefreshLeveling()
   lv.keep:SetBackdropBorderColor(hex(route and route.locked and C.gold or C.border))
   lv.ot:SetText(ot .. "/5")
   -- the chance is multiplied: x1.20 at 5/5
-  lv.otWhere:SetText("no effect (measured)")
+  lv.otWhere:SetText(data and data.otStatus or "")
   if not route then
     lv.note:SetText(why or "")
     for _, t in ipairs(lv.tiles) do t:Set("-", C.muted) end

@@ -109,17 +109,19 @@ that context.
   and plans). Chance per craft = 1 below yellow, (gray − skill)/(gray − yellow) after. DP over skill
   points; one-time cost per recipe (known 0, trainer fee, plan on AH or vendor buy_price; Horde).
   Transmutes and cooldown recipes are excluded (Iron to Gold has a 1 h cooldown per Zephras).
-  Working Overtime (legacy talent, "4% a point") was multiplied in (1.21.0) until measured: 166
-  Engineering crafts by Orc Strange at 5/5 (owner confirmed 5/5) fit "no effect" ~10^10 times
-  better than x1.2, at every chance level. Since 1.27.0 `engine.OVERTIME_EFFECT = 0`, the Leveling
-  bar has no Overtime setting, Data.lua has routes only for rank 0 (the addon falls back to
-  routes[0]) and the in-game window shows the rank with "no effect (measured)".
-  The addon records every craft (ForgeLedgerDB.crafts, "t:spell:line:before:after:
-  difficulty:overtime"; the rank from ranksPurchased and the spell being known, 1.26.0;
-  /forgeledger overtime prints every field); skill before read at cast start, after at the next cast start or 3 s
-  after), collect() moves them to crafts.json, and `fl/craftlog.py` scores multiply / add /
-  none against them (log-likelihood, decided at 100+ yellow/green crafts with Overtime and a
-  20x margin); the Leveling tab note shows the result.
+  Working Overtime (legacy talent, "4% a point") isn't counted (`engine.OVERTIME_EFFECT = 0`; Data.lua has routes only
+  for rank 0). 1.27.0 called it "no effect (measured)": wrong. The addon read the skill as the next cast started, ~80%
+  of the time before the last craft's point arrived, so points sat one craft late, and scoring that craft by craft says
+  "no effect" even for simulated crafts where it works. 1.61.0 (owner's ask: a permanent tracker, to see if it ever gets
+  fixed): `fl/craftlog.py` follows the late point as a hidden state and runs two CUSUM sums (works x1.2 / none; 1000:1
+  settles, 100,000:1 turns it over, so old crafts can't hide a fix; ~165 yellow / green crafts to see a change). On the
+  real 235 crafts at 5/5 (151 yellow / green): 171 points, 176 expected if it works, 163 if not; 19:1 for "works", not
+  settled. Leveling tab: the "Working Overtime: ..." button opens the tracker in the left panel; the header says so when
+  the settled answer changes (settings overtime_state); the in-game window shows `ForgeLedgerData.otStatus`. Addon
+  1.46.0 reads the skill 1 s into each cast (SETTLE) and adds the skill cap and game build: ForgeLedgerDB.crafts
+  "t:spell:line:before:after:difficulty:overtime:cap:build" (7 fields before), moved to crafts.json by collect(). Crafts
+  only: fishing and gathering skill-ups aren't recorded. The rank comes from ranksPurchased and the spell being known;
+  /forgeledger overtime prints every field. New recorder not run in game yet.
 - `fl/gathering.py`: the Gathering tab (owner's ask): refine or sell raw, for Mining (recipes
   making a "... Bar", plus any craft made only from mined materials: ore, uncrafted stone, Coal,
   Pitchblende, e.g. sharpening stones and blasting powder) and Skinning (Leatherworking recipes curing hides or combining leather).

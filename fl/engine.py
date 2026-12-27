@@ -630,11 +630,9 @@ def hours_to_sell(per_day):
 
 
 # ---------------------------------------------------------------- profession leveling
-OVERTIME_PER_POINT = 0.04  # Working Overtime legacy talent: "4% more skill-up chance" a point, 5 max
-# What a point actually does to the chance in the routes. Measured, 1.27.0: 166 Engineering crafts
-# at 5/5 (122 yellow/green) gave 60 points against 61 expected with no effect and 71 multiplying;
-# "no effect" fits ~10^10 times better, and at every chance level. The owner confirmed the
-# character had 5/5. fl/craftlog keeps scoring new crafts against all three readings.
+# Working Overtime ("4% more skill-up chance" a point): what a point adds to the chance in the routes. 0 while the
+# tracker (fl/craftlog.py) hasn't settled that it works: a route then buys a few reagents too many, never too few.
+# (1.27.0's "measured as doing nothing" was wrong: points were recorded one craft late, see craftlog.)
 OVERTIME_EFFECT = 0.0
 
 
@@ -642,7 +640,7 @@ def skillup_chance(skill: int, yellow: int, gray: int, overtime: int = 0) -> flo
     """Chance one craft raises the skill: certain while orange (below yellow), then falling in
     a straight line to nothing at gray, (gray - skill) / (gray - yellow), the formula players
     measured in Classic. Working Overtime would multiply it by 1 + OVERTIME_EFFECT a point, which
-    is 0: measured to do nothing for crafting (1.27.0, see OVERTIME_EFFECT)."""
+    is 0 (see OVERTIME_EFFECT)."""
     if skill >= gray:
         return 0.0
     if skill < yellow or gray <= yellow:

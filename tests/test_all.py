@@ -671,7 +671,7 @@ class LevelingTests(unittest.TestCase):
         self.assertEqual(engine.level_route(recs, 1, 70)["stuck_at"], 65)
 
     def test_working_overtime(self):
-        # Working Overtime measured as doing nothing for crafting (1.27.0): the chance is the plain
+        # Working Overtime isn't counted in the routes (not settled that it works): the chance is the plain
         # (gray - skill) / (gray - yellow) at any rank, and routes don't change with it
         self.assertEqual(engine.OVERTIME_EFFECT, 0.0)
         self.assertAlmostEqual(engine.skillup_chance(76, 70, 100, 0), 0.8)
@@ -1603,35 +1603,65 @@ class AddonPricesTests(unittest.TestCase):
 
 
 class CraftLogTests(unittest.TestCase):
-    def test_measure_finds_the_reading_that_made_the_crafts(self):
+    RECIPES = {"Tailoring": [{"spell": 1, "yellow": 20, "gray": 60}]}
+
+    def crafts(self, truth, n, seed=1, t=0, late=0.0, **kw):
+        """n crafts in batches of 20 from skill 20; late: how often a point shows only at the next craft."""
         import random
         from fl import craftlog
-        recipes = {"Engineering": [{"spell": 1, "yellow": 20, "gray": 40},
-                                   {"spell": 2, "yellow": 50, "gray": 70}]}
+        rnd, out = random.Random(seed), []
+        for i in range(n):
+            if i % 20 == 0:
+                s = seen = 20
+                t += 1000
+            before, was = seen, s
+            s += rnd.random() < craftlog.chance(truth, s, 20, 60, 5)
+            seen = was if i % 20 != 19 and rnd.random() < late else s
+            t += 5
+            out.append({"t": t, "spell": 1, "line": 197, "before": before, "after": seen, "difficulty": 1,
+                        "overtime": 5, **kw})
+        return out
+
+    def test_overtime_settles_on_the_truth(self):
+        from fl import craftlog
         for truth in craftlog.READINGS:
-            rnd = random.Random(3)
-            crafts = []
-            for i in range(1000):
-                spell = rnd.choice((1, 2))
-                y, g = (20, 40) if spell == 1 else (50, 70)
-                s = rnd.randint(y, g - 1)
-                up = rnd.random() < craftlog.chance(truth, s, y, g, 5)
-                crafts.append({"t": i, "spell": spell, "line": 202, "before": s,
-                               "after": s + up, "difficulty": 1, "overtime": 5})
-            m = craftlog.measure(crafts, recipes)
-            self.assertEqual(m["n"], 1000)
-            self.assertEqual(m["best"], truth)
-            self.assertIn("points to", craftlog.summary(m))
-        # orange, gray, no Overtime and unknown recipes don't count; too few to decide
-        few = [{"t": 1, "spell": 1, "before": 25, "after": 26, "difficulty": 1, "overtime": 5},
-               {"t": 2, "spell": 1, "before": 10, "after": 11, "difficulty": 0, "overtime": 5},
-               {"t": 3, "spell": 1, "before": 25, "after": 26, "difficulty": 1, "overtime": 0},
-               {"t": 4, "spell": 9, "before": 25, "after": 26, "difficulty": 1, "overtime": 5},
-               {"t": 5, "spell": 1, "before": 25, "after": 25, "difficulty": 3, "overtime": 5}]
-        m = craftlog.measure(few, recipes)
-        self.assertEqual((m["n"], m["gains"], m["best"]), (1, 1, None))
-        self.assertIn("Too few", craftlog.summary(m))
-        self.assertIn("no yellow or green", craftlog.summary(craftlog.measure([], recipes)))
+            for late, kw in ((0.8, {}), (0.0, {"max": 75, "build": "1.60.1.7"})):   # the old recorder and the new
+                t = craftlog.track(self.crafts(truth, 1500, late=late, **kw), self.RECIPES)
+                self.assertEqual(t["state"], truth, (late, t["llr"]))
+                self.assertEqual([c["state"] for c in t["changes"]], [truth])
+                self.assertFalse(craftlog.fixed(t))
+
+    def test_overtime_notices_a_fix(self):
+        from fl import craftlog
+        kw = {"max": 75, "build": "1.60.1.7"}
+        old = self.crafts("none", 6000, **kw)
+        new = self.crafts("works", 1500, seed=2, t=old[-1]["t"], **{**kw, "build": "1.61.0.8"})
+        self.assertEqual(craftlog.short(craftlog.track(old, self.RECIPES)), "no effect")
+        t = craftlog.track(old + new, self.RECIPES)
+        self.assertEqual([c["state"] for c in t["changes"]], ["none", "works"])
+        self.assertTrue(craftlog.fixed(t))
+        self.assertEqual(craftlog.short(t), "fixed, works now")
+        self.assertGreater(t["changes"][1]["t"], new[0]["t"])
+        self.assertEqual({d["build"] for d in t["days"]}, {"1.60.1.7", "1.61.0.8"})
+
+    def test_overtime_leaves_out(self):
+        from fl import craftlog
+        c = {"t": 1, "spell": 1, "line": 197, "before": 25, "after": 26, "difficulty": 1, "overtime": 5}
+        few = [c, {**c, "t": 1000, "before": 10, "after": 11},                    # orange: counted, says nothing
+               {**c, "t": 2000, "overtime": 0}, {**c, "t": 3000, "spell": 9},      # without the talent; unknown recipe
+               {**c, "t": 4000, "overtime": -1},                                   # rank unreadable
+               {**c, "t": 5000, "before": 50, "after": 50, "max": 50}]             # at the skill cap
+        t = craftlog.track(few, self.RECIPES)
+        self.assertEqual((t["crafts"], t["n"], t["points"], t["state"], t["plain"]["crafts"]), (2, 1, 2, None, 1))
+        self.assertEqual(craftlog.short(t), "not settled yet")
+        self.assertGreater(t["need"], 50)
+        self.assertEqual(craftlog.short(craftlog.track([], {})), "not measured yet")
+
+    def test_craft_rows_old_and_new(self):
+        from fl import addon
+        rows = addon.craft_rows(["5:1:197:20:21:1:5", "9:1:197:21:21:1:5:75:1.60.1.70425", "9:1:197:21:21:1:5:75"])
+        self.assertEqual([(r["t"], r.get("max"), r.get("build")) for r in rows],
+                         [(5, None, None), (9, 75, "1.60.1.70425")])
 
 
 class LevelChoicesTests(unittest.TestCase):
@@ -1714,6 +1744,7 @@ class AddonDataTests(unittest.TestCase):
               "ranks": [{"rank": "Journeyman", "at": 50, "cap": 150, "cost": 500}]}],
             {}, 1000, 900, 2, "Horde")
         d = addon.parse_saved(text)["ForgeLedgerData"]
+        self.assertEqual(d["otStatus"], "")
         self.assertEqual((d["overtime"], d["faction"], d["prices"]), (2, "Horde", 900))
         p = d["profs"][171]
         self.assertEqual(p["ranks"][0]["cap"], 150)

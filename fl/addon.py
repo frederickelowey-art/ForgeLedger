@@ -351,22 +351,23 @@ CRAFTS = "crafts.json"  # the addon's recorded crafts, in the app's data folder
 
 
 def craft_rows(raw) -> list[dict]:
-    """The addon's "time:spell:line:before:after:difficulty:overtime" strings -> dicts (bad ones
-    are skipped). difficulty: the game's 0 orange, 1 yellow, 2 green, 3 gray, -1 unknown;
+    """The addon's "time:spell:line:before:after:difficulty:overtime" strings, since addon 1.46.0 with
+    ":skill cap:game build" (kept as "max" and "build"), -> dicts (bad ones are skipped). difficulty: the game's 0 orange, 1 yellow, 2 green, 3 gray, -1 unknown;
     overtime -1 when the addon couldn't read it."""
     if isinstance(raw, dict):
         raw = list(raw.values())
     out = []
     for c in raw:
         bits = str(c).split(":")
-        if len(bits) != 7:
+        if len(bits) not in (7, 9):
             continue
         try:
-            t, spell, line, before, after, d, ot = (int(b) for b in bits)
+            t, spell, line, before, after, d, ot = (int(b) for b in bits[:7])
+            cap = int(bits[7]) if len(bits) == 9 else 0
         except ValueError:
             continue
         out.append({"t": t, "spell": spell, "line": line, "before": before, "after": after,
-                    "difficulty": d, "overtime": ot})
+                    "difficulty": d, "overtime": ot, **({"max": cap, "build": bits[8]} if cap else {})})
     return out
 
 
@@ -556,7 +557,7 @@ def _take(scan, prices, tracked, faction, state, progress) -> str | None:
 # ------------------------------------------------------------------ data for the in-game window
 DATA = "Data.lua"
 TARGETS = (75, 150, 225, 300)  # the rank caps: the window levels to one of these
-OVERTIMES = range(1)  # Working Overtime ranks written: only 0, since it measured as doing nothing
+OVERTIMES = range(1)  # Working Overtime ranks written: only 0: the bonus isn't counted
                       # (engine.OVERTIME_EFFECT); the addon falls back to routes[0] for any rank
 
 
@@ -566,7 +567,7 @@ def _lua_str(s) -> str:
 
 
 def leveling_lua(profs: list[dict], names: dict, made: float, prices_at: float | None,
-                 overtime: int, faction: str) -> str:
+                 overtime: int, faction: str, ot_status: str = "") -> str:
     """Data.lua for the addon's Leveling window.
 
     profs: [{"name", "line": skill line id, "recipes": candidates from leveling.candidates (each
@@ -578,7 +579,7 @@ def leveling_lua(profs: list[dict], names: dict, made: float, prices_at: float |
     out = ["-- Written by the ForgeLedger app; it's rewritten when prices change. Don't edit.",
            "ForgeLedgerData = {",
            f"made = {int(made)},", f"prices = {int(prices_at or 0)},",
-           f"overtime = {int(overtime)},", f"faction = {_lua_str(faction)},", "profs = {"]
+           f"overtime = {int(overtime)},", f"otStatus = {_lua_str(ot_status)},", f"faction = {_lua_str(faction)},", "profs = {"]
     used_items: dict = {}
     for p in profs:
         recs = p["recipes"]

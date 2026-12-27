@@ -3,7 +3,8 @@
 -- For every rank cap (75, 150, 225, 300) the app worked out, at today's prices, the best next step from every
 -- skill below it: "craft recipe r from skill a to b". Following that chain from the character's own skill gives
 -- the same route as the app's Leveling tab. Crafts count the expected misses: orange always gives a point, from
--- yellow to gray the chance falls, (gray - skill) / (gray - yellow). Working Overtime measured as doing nothing.
+-- yellow to gray the chance falls, (gray - skill) / (gray - yellow). Working Overtime isn't counted: the app's tracker
+-- (fl/craftlog.py) hasn't settled whether it works.
 
 local _, ns = ...
 
@@ -16,7 +17,7 @@ local function chain(line, target, ot)
   local key = line .. ":" .. ot .. ":" .. target
   if parsed[key] then return parsed[key] end
   local p = ForgeLedgerData and ForgeLedgerData.profs and ForgeLedgerData.profs[line]
-  -- the app writes only rank 0 now (Overtime measured as doing nothing), so any rank uses it
+  -- the app writes only rank 0 now (Overtime isn't counted), so any rank uses it
   local byOt = p and p.routes and (p.routes[ot] or p.routes[0])
   local text = type(byOt) == "table" and byOt[target] or nil
   if not text then return nil end
@@ -35,7 +36,7 @@ function ns.Chance(skill, rec, overtime)
   if not (y and x) then return 1 end
   if skill >= x then return 0 end
   if skill < y or x <= y then return 1 end
-  -- Working Overtime: measured to do nothing for crafting (app 1.27.0), so no bonus
+  -- Working Overtime isn't counted (not settled whether it works; the app tracks it)
   return math.min(1, (x - skill) / (x - y))
 end
 
@@ -505,18 +506,27 @@ end)
 -- ------------------------------------------------------------------ recording crafts
 -- Each craft and what it did to the skill, so the app can measure how Working Overtime works
 -- (multiplying the chance, or adding to it): ForgeLedgerDB.crafts gets
--- "time:spell:skill line:skill before:skill after:difficulty:overtime rank" (difficulty: the
+-- "time:spell:skill line:skill before:skill after:difficulty:overtime rank:skill cap:game build" (difficulty: the
 -- game's 0 orange, 1 yellow, 2 green, 3 gray, -1 unknown; overtime -1 when unreadable). The app
 -- takes them with the scans and deletes the file, as it does with scans.
--- The skill before is read when the cast starts; the skill after when the next craft starts (the
--- last one's skill point has arrived by then) or 3 seconds after it finishes.
+-- A craft's skill point arrives a moment after it finishes, usually after the next cast has started (up to addon 1.45
+-- the skill was read right then, so points were counted one craft late). So the skill is read SETTLE seconds into each
+-- cast: that's the skill after the craft before it and before this one. The last craft's is read 3 seconds after it.
 local MAX_CRAFTS = 3000
+local SETTLE = 1
 local casting, finished = nil, nil
 
 local function skills()
   local out = {}
   for line, p in pairs(ns.MyProfessions()) do out[line] = p.skill end
   return out
+end
+
+-- "1.60.1.70425": tells crafts before and after a patch apart
+local function build()
+  if not GetBuildInfo then return "" end
+  local version, number = GetBuildInfo()
+  return (tostring(version or "") .. "." .. tostring(number or "")):gsub("[^%w%.]", "")
 end
 
 local function recipeInfo(spellID)
@@ -552,9 +562,9 @@ local function recipeLine(spellID)
   return nil
 end
 
-local function finish(c)
-  if not c then return end
-  local after = skills()
+local function finish(c, after)
+  if not c or not c.before then return end
+  after = after or skills()
   local line = nil
   for l, s in pairs(after) do
     if c.before[l] and s ~= c.before[l] then line = l end   -- the skill that moved
@@ -564,9 +574,18 @@ local function finish(c)
   local d = ns.db and ns.db()
   if not d then return end
   if type(d.crafts) ~= "table" then d.crafts = {} end
-  d.crafts[#d.crafts + 1] = string.format("%d:%d:%d:%d:%d:%d:%d", c.t, c.spell, line, c.before[line],
-    after[line], c.d, c.ot)
+  d.crafts[#d.crafts + 1] = string.format("%d:%d:%d:%d:%d:%d:%d:%d:%s", c.t, c.spell, line, c.before[line],
+    after[line], c.d, c.ot, (ns.MyProfessions()[line] or {}).max or 0, (build()))
   while #d.crafts > MAX_CRAFTS do table.remove(d.crafts, 1) end
+end
+
+-- the last craft's point is in and this cast isn't done: close that one, start this one
+local function settle(c)
+  if c.before then return end
+  c.before = skills()
+  if finished then local last = finished; finished = nil; finish(last, c.before) end
+  local info = recipeInfo(c.spell)
+  c.d = info and tonumber(info.relativeDifficulty) or c.d
 end
 
 local recorder = CreateFrame("Frame")
@@ -580,12 +599,14 @@ recorder:SetScript("OnEvent", function(_, event, unit, guid, spellID)
     if event == "UNIT_SPELLCAST_START" then
       local info = recipeInfo(spellID)
       if not info then return end
-      if finished then finish(finished); finished = nil end
-      casting = { guid = guid, spell = spellID, t = time(), before = skills(), line = recipeLine(spellID),
+      local c = { guid = guid, spell = spellID, t = time(), line = recipeLine(spellID),
                   d = tonumber(info.relativeDifficulty) or -1, ot = ns.ReadOvertime() or -1 }
+      casting = c
+      C_Timer.After(SETTLE, function() if casting == c then pcall(settle, c) end end)
     elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
       if casting and casting.guid == guid then
         local c = casting
+        settle(c)                 -- a cast shorter than SETTLE
         finished, casting = c, nil
         C_Timer.After(3, function() if finished == c then finished = nil; pcall(finish, c) end end)
       end
