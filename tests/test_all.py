@@ -1,5 +1,6 @@
 """Offline tests: fake Blizzard API + SeeMeta-shaped HTML. Run: python -m unittest discover tests"""
 import json
+import math
 import os
 import re
 import tempfile
@@ -682,6 +683,29 @@ class LevelingTests(unittest.TestCase):
         ot = engine.level_route(recs, 1, 25, overtime=5)
         self.assertAlmostEqual(ot["crafts"], 9 + sum(1 / min(1, 1.2 * (30 - s) / 20) for s in range(10, 25)))
         self.assertAlmostEqual(plain["crafts"], 9 + sum(1 / ((30 - s) / 20) for s in range(10, 25)))
+
+    def test_spares(self):
+        """The average plus half the usual swing, checked against simulated luck; none on orange steps."""
+        import random
+        from fl import leveling
+        rec = {"yellow": 10, "gray": 50}
+        st = {"rec": rec, "from": 10, "to": 30, "crafts": sum(40 / (50 - s) for s in range(10, 30))}
+        extra = leveling.spare(st)
+        rnd, tries = random.Random(4), []
+        for _ in range(4000):
+            n = 0
+            for s in range(10, 30):
+                n += 1
+                while rnd.random() >= engine.skillup_chance(s, 10, 50):
+                    n += 1
+            tries.append(n)
+        self.assertAlmostEqual(sum(tries) / 4000, st["crafts"], delta=0.2)       # the average is right
+        buy = math.ceil(st["crafts"]) + extra
+        self.assertGreater(extra, 0)
+        self.assertTrue(0.65 < sum(t <= buy for t in tries) / 4000 < 0.85)
+        self.assertLessEqual(leveling.spare({**st, "crafts": sum(1 / engine.skillup_chance(s, 10, 50, 5)
+                                                                 for s in range(10, 30))}, 5), extra)
+        self.assertEqual(leveling.spare({"rec": rec, "from": 1, "to": 10, "crafts": 9.0}), 0)
 
     def test_ranks_needed(self):
         from fl import leveling

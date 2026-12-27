@@ -1079,7 +1079,7 @@ class App(tk.Tk):
             tiles.columnconfigure(i, weight=1)
 
         cols = [("skill", "Skill", 74, "w", False), ("item", "Recipe", 200, "w", True),
-                ("n", "Crafts", 56, "e", False),
+                ("n", "Crafts", 84, "e", False),
                 ("orange", "Or.", 38, "e", False), ("yellow", "Ye.", 38, "e", False),
                 ("green", "Gr.", 38, "e", False), ("gray", "Gy.", 38, "e", False),
                 ("learn", "Learn from", 190, "w", False), ("cost", "Reagents", 84, "e", False),
@@ -1608,7 +1608,7 @@ class App(tk.Tk):
             f"The cheapest route from {start} to {target} at today's prices: each step crafts "
             f"one recipe for a run of skill points. Orange always gives a point; from yellow "
             f"to gray the chance falls, (gray − skill) ÷ (gray − yellow)"
-            f", so Crafts counts the expected misses. Reagents use the cheapest of AH, vendor, or making them "
+            f", so Crafts counts the expected misses (+ a few spares for bad luck). Reagents use the cheapest of AH, vendor, or making them "
             f"with a profession you have. Learning a recipe: known ones are free, else "
             f"trainer fee or plan price (AH or vendor; Horde). Cooldown recipes are left out. "
             f"{wt_note} Click a step for its reagents; the left panel shows the shopping list."
@@ -1641,7 +1641,7 @@ class App(tk.Tk):
                 (f"{st['from']}–{st['to']}", TEXT),
                 (rec["name"], self.quality_color(rec["item"]) if rec.get("item") else
                  QUALITY.get("UNCOMMON", TEXT) if rec["name"].startswith("Enchant") else TEXT),
-                (f"×{st['n']}", TEXT)] + [
+                (f"×{st['n']}" + (f" +{st['spare']}" if st["spare"] else ""), TEXT)] + [
                 (str(rec[k]) if rec.get(k) is not None else "—", c) for k, c in colors] + [
                 (learn, GOOD if st["learn"] == 0 else MUTED),
                 (engine.gold_short(st["reagents_cost"]), TEXT),
@@ -1701,12 +1701,12 @@ class App(tk.Tk):
                                                   lv.get("overtime", 0)))
             tk.Label(top, text=(f"Skill-up chance {per[0]:.0%} at {step['from']}, "
                                 f"{per[-1]:.0%} at {step['to'] - 1}. Expected "
-                                f"{step['crafts']:.1f} crafts; buy for {step['n']}."),
+                                f"{step['crafts']:.1f} crafts; buy for {step['n'] + step['spare']}."),
                      bg=PANEL, fg=DIM, font=self.f.small, anchor="w", wraplength=DETAIL_WRAP,
                      justify="left").pack(fill="x", pady=(4, 0))
-            lines = [(rid, name, per_ * step["n"], unit, how)
+            lines = [(rid, name, per_ * (step["n"] + step["spare"]), unit, how)
                      for rid, name, per_, unit, how in rec["parts"]]
-            title, sub = "Reagents", f"for {step['n']} crafts"
+            title, sub = "Reagents", f"for {step['n'] + step['spare']} crafts"
         else:
             tk.Label(top, text="Shopping list", bg=PANEL, fg=TITLE, font=self.f.title,
                      anchor="w").pack(fill="x")

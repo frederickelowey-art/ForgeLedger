@@ -415,7 +415,10 @@ that context.
   route" button; dropped at the target or with Unlock, and the note compares today's route. The
   shopping list buys for mean + z·sd crafts per step (sum of geometric tries; `spare` = 0/75/90/98%,
   default 90; simulated coverage 91-95% at 90, against 61-73% for the plain expected count).
-  In game only; the app's Leveling tab still shows expected crafts.
+  1.63.0 (owner's ask: the mathematical average plus a slight buffer as the default): "auto" = mean + 0.5 sd per step
+  (Leveling.lua Z.auto; app: leveling.BUFFER / leveling.spare, so the app's list has spares too, "×12 +1"). Exact
+  distributions over 172 luck steps of real routes: enough for 86% of steps at +8% gold over the average (plain average
+  rounded up 77% / +3%, the old "90" 94% / +15%). A choice stored before is reset to auto once (`spareV`).
 - Item tooltips (owner's ask, 1.23.0, replacing TSM's): Tooltip.lua adds the app's price
   (`ForgeLedgerPrices` in Data.lua, `addon.prices_lua`: value / min / sold per day / avg sale per
   item; 1.30.0 adds recent as a fifth field), headed by "Price: cheapest listing" from the newer of

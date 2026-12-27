@@ -219,8 +219,9 @@ local function buildLeft(parent)
     self:SetBackdropColor(hex(C.hover))
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
     GameTooltip:AddLine("Spare reagents", 1, 0.82, 0)
-    GameTooltip:AddLine("From yellow up a craft can miss, so the number of crafts is luck. The list buys enough "
-      .. "for each step to finish this often; orange steps never need spares. Click to change.", 0.8, 0.8, 0.8, true)
+    GameTooltip:AddLine("From yellow up a craft can miss, so the number of crafts is luck. Auto buys the "
+      .. "average each step takes plus a slight buffer (half the usual swing), enough for about 86% of steps. A percentage "
+      .. "buys enough to finish that often. Orange steps never need spares. Click to change.", 0.8, 0.8, 0.8, true)
     GameTooltip:Show()
   end)
   left.spare:HookScript("OnLeave", function() GameTooltip:Hide() end)
@@ -368,7 +369,7 @@ function ns.RefreshLeft()
     list, title, sub, cfoot = ns.QueueLeft()
   end
   local spare = ns.Spare()
-  left.spare.label:SetText(spare > 0 and string.format("Spare: %d%%", spare) or "Spare: none")
+  left.spare.label:SetText(spare == "auto" and "Spare: auto" or spare > 0 and string.format("Spare: %d%%", spare) or "Spare: none")
   if state.page == "crafts" or state.page == "queue" then
     -- the Crafts or Queue page's list, from above
   elseif route then

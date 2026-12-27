@@ -118,6 +118,19 @@ def ranks_needed(ranks: list[dict], start: int, target: int) -> list[dict]:
     return out
 
 
+BUFFER = 0.5  # spares: the average crafts plus half the usual swing (sd), as the addon's "auto" (Leveling.lua)
+
+
+def spare(step: dict, overtime: int = 0) -> int:
+    """Crafts to buy for beyond the average (rounded up) of a route step: a slight buffer for bad luck. A point at
+    chance p takes 1/p crafts on average, with variance (1 - p) / p^2; orange steps need none."""
+    rec, var = step["rec"], 0.0
+    for s in range(step["from"], step["to"]):
+        p = engine.skillup_chance(s, rec["yellow"], rec["gray"], overtime)
+        var += (1 - p) / (p * p)
+    return max(0, math.ceil(step["crafts"] + BUFFER * math.sqrt(var) - 1e-9) - math.ceil(step["crafts"] - 1e-9))
+
+
 def plan(prof, rows, wt, pricer, items, prices, known_items, known_names, start, target,
          faction="Horde", trainer_only=False, cooldown_items=frozenset(), overtime=0) -> dict:
     """Route, rank training and shopping list for one profession."""
@@ -129,10 +142,11 @@ def plan(prof, rows, wt, pricer, items, prices, known_items, known_names, start,
     for st in route["steps"]:
         n = math.ceil(st["crafts"] - 1e-9)
         st["n"] = n
+        st["spare"] = spare(st, overtime)
         for rid, name, per, unit, src in st["rec"]["parts"]:
             s = shopping.setdefault(rid, {"id": rid, "name": name, "qty": 0, "unit": unit,
                                           "how": src})
-            s["qty"] += per * n
+            s["qty"] += per * (n + st["spare"])
     reagents = sum(s["qty"] * s["unit"] for s in shopping.values())
     learn = sum(st["learn"] for st in route["steps"])
     rank_fees = sum(r["cost"] or 0 for r in ranks)
