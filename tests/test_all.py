@@ -1069,7 +1069,7 @@ class AddonCraftsTests(unittest.TestCase):
                  "cost": None, "sell": None, "profit": -150, "margin": None, "gph": None,
                  "make": None, "pday": None, "sold": None, "hours": None, "startup": 5000,
                  "breakeven": 12.5, "listed": 0, "known": False, "quick": False, "grind": False,
-                 "plan_on_ah": True, "parts": [(2840, "Copper Bar", 2, 900, "craft")]}]
+                 "plan_on_ah": True, "plan": 12717, "parts": [(2840, "Copper Bar", 2, 900, "craft")]}]
         text = addon.crafts_lua(rows, 1000, 900, 0.5, 8, True)
         got = addon.parse_saved(text)["ForgeLedgerCrafts"]
         self.assertEqual((got["made"], got["prices"], got["share"], got["tradeHours"], got["umbral"]),
@@ -1083,6 +1083,8 @@ class AddonCraftsTests(unittest.TestCase):
         self.assertEqual(a["p"], "2835:1:312:ah;3470:2:0:none")
         self.assertEqual((b["pr"], b["su"], b["be"], b["pa"]), (-150, 5000, 12.5, 1))
         self.assertNotIn("c", b)
+        self.assertEqual(b["pl"], 12717)
+        self.assertNotIn("pl", a)
         self.assertEqual(b["p"], "2840:2:900:craft")
         self.assertEqual(got["items"], {2835: "Rough Stone", 3470: "Grinding Stone",
                                         2840: "Copper Bar"})

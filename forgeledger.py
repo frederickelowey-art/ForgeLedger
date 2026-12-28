@@ -352,7 +352,7 @@ class App(tk.Tk):
                 "breakeven": r["breakeven"], "listed": r["listed"],
                 "known": rec["item_id"] in known, "quick": self._quick(r),
                 "grind": self._grindable(r), "plan_on_ah": r["plan_on_ah"],
-                "parts": r["parts"]})
+                "plan": rec.get("plan_item_id"), "parts": r["parts"]})
         return out
 
     def _addon_poll(self):

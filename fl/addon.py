@@ -660,7 +660,7 @@ def write_data(text: str, settings=None) -> list[Path]:
 CRAFT_FIELDS = {  # app row key -> Lua key; numbers, nil when the app has none
     "line": "L", "item": "i", "qty": "q", "req": "r", "cost": "c", "sell": "s",
     "profit": "pr", "margin": "m", "gph": "gh", "make": "mk", "pday": "pd", "sold": "sd",
-    "hours": "h", "startup": "su", "breakeven": "be", "listed": "ls"}
+    "hours": "h", "startup": "su", "breakeven": "be", "listed": "ls", "plan": "pl"}
 CRAFT_FLAGS = {"known": "k", "quick": "qk", "grind": "gr", "plan_on_ah": "pa"}
 _SRC = {"AH": "ah", "vendor": "vendor", "craft": "craft"}
 

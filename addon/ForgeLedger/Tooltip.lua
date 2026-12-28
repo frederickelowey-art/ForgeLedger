@@ -30,7 +30,7 @@ local function appPrice(id)
 end
 
 -- the craft that makes an item (the most profitable, when several do)
-local crafts
+local crafts, plans
 local function craftOf(id)
   if not crafts then
     crafts = {}
@@ -40,6 +40,15 @@ local function craftOf(id)
     end
   end
   return crafts[id]
+end
+
+-- the craft a plan, pattern or recipe teaches (owner's ask, 1.79.0)
+local function taughtBy(id)
+  if not plans then
+    plans = {}
+    for _, r in ipairs(ForgeLedgerCrafts and ForgeLedgerCrafts.rows or {}) do if r.pl then plans[r.pl] = r end end
+  end
+  return plans[id]
 end
 
 -- quantity, and min / average / max unit price, of a list of records
@@ -140,7 +149,7 @@ local function addLines(tt, id)
   local live, liveUnits, liveT, lastRead
   if ns.LiveMin then live, liveUnits, liveT, lastRead = ns.LiveMin(id) end
   local sell = select(11, (C_Item and C_Item.GetItemInfo or GetItemInfo)(id))
-  local craft = craftOf(id)
+  local craft, taught = craftOf(id), taughtBy(id)
   local hist = ns.History and ns.History(id)
   local chars = ns.Characters and ns.Characters() or {}
   local held, holders = 0, {}
@@ -153,7 +162,7 @@ local function addLines(tt, id)
     end
   end
   local refines = refinesOf(id)
-  if not (v or live or (sell and sell > 0) or craft or refines or hist or held > 0) then return end
+  if not (v or live or (sell and sell > 0) or craft or taught or refines or hist or held > 0) then return end
 
   tt:AddLine(" ")
   if stack > 1 then
@@ -209,7 +218,29 @@ local function addLines(tt, id)
     else
       local per = q > 1 and (" (" .. q .. " a craft)") or ""
       line(tt, "Crafting cost" .. per, money(craft.c / q) .. (craft.pr and
-        ("  profit " .. (craft.pr < 0 and "-" or "") .. money(math.abs(craft.pr))) or ""), true)
+        ("  profit " .. (craft.pr < 0 and "-" or "") .. money(math.abs(craft.pr) / q)) or ""), true)
+    end
+  end
+  if taught then                                 -- per item made; Shift counts plans, so it doesn't multiply these
+    local q = taught.q or 1
+    line(tt, "Makes " .. (taught.n or "?") .. (q > 1 and (" (" .. q .. " a craft)") or ""), "", false, GOLD)
+    local each = q > 1 and " each" or ""
+    if taught.c then
+      line(tt, "Crafting cost" .. each, money(taught.c / q), true)
+    else
+      local missing = {}
+      for part in (taught.p or ""):gmatch("[^;]+") do
+        local rid, src = part:match("^(%d+):.*:(%a+)$")
+        rid = tonumber(rid)
+        if src == "none" then missing[#missing + 1] = ForgeLedgerCrafts.items and ForgeLedgerCrafts.items[rid] or ("item " .. rid) end
+      end
+      line(tt, "Crafting cost" .. each, "unknown", true)
+      if #missing > 0 then line(tt, "no price for " .. table.concat(missing, ", "), "", true, MUTED) end
+    end
+    if taught.s then line(tt, "Sells for" .. each, money(taught.s), true) end
+    if taught.pr then
+      tt:AddDoubleLine("  Profit after cut and deposits" .. each, (taught.pr < 0 and "-" or "+") .. money(math.abs(taught.pr) / q),
+        TEXT[1], TEXT[2], TEXT[3], unpack(taught.pr >= 0 and GOOD or BAD))
     end
   end
   if refines then

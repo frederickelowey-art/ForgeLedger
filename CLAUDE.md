@@ -497,7 +497,9 @@ that context.
   (owner's ask 1.29.0: kept across reloads in ForgeLedgerAccount `cheapest` = {t, items = {id =
   "unit:units:time"}}, 30 days; an exception to "scans only in the app folder" the owner chose; "Not
   listed at the last scan" when a later read lacked it; ledger.normalize ignores it), vendor price, crafting cost and
-  profit (ForgeLedgerCrafts), inventory per character and buy/sell history (Sold shows the count and the latest unit price only, owner's ask 1.28.2). Ledger.lua keeps
+  profit (ForgeLedgerCrafts; both per item since 1.79.0, the profit used to be per craft), on a plan / pattern / recipe
+  (owner's ask, 1.79.0; rows' `pl` = plan item id) the item it makes with crafting cost, selling price and profit,
+  inventory per character and buy/sell history (Sold shows the count and the latest unit price only, owner's ask 1.28.2). Ledger.lua keeps
   those in `ForgeLedgerAccount` (account-wide): bags always, bank / mail / own auctions when
   open; buys from the AH purchase hooks (price from the commodity results or the buyout) and
   BuyMerchantItem; sales from mailbox "seller" invoices (once each, keyed by item, count, bid
