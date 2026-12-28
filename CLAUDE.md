@@ -153,11 +153,14 @@ that context.
   `range <yards>` / `range reset` set it, `range` toggles. The circle works in game; 185 not confirmed there yet.
   Ore routes (owner's ask, 1.67.0; Minimap.lua, window page "Ore routes", `/forgeledger routes`): per zone the player picks, a
   loop on the minimap (pink, arrows for the direction, an arrow by the character to the nearest part when none is on the map)
-  that keeps every recorded spot within 80% of the Find Minerals range of the line: a tour of the spots (nearest next, 2-opt,
-  or-opt), then the stop that saves the most is dropped while all stay in sight. Burning Steppes: 57 spots, 16 stops, 7,123
-  yd instead of 9,139. Worked out in game, spread over frames; kept in ForgeLedgerAccount.oreRoutes[map] {on, pts, len,
+  that keeps every recorded spot within 180 yd of the line (owner's figure, 1.68.0; 148 was "far too low"): a tour of the spots (nearest next, 2-opt,
+  or-opt), then the stop that saves the most is dropped while all stay in sight. The shortest of 8 starting points
+  and the previous route wins (one start gave a longer loop with spots ignored). Burning Steppes: 57 spots, 9,139 yd
+  to visit each, 7,123 at 148 yd. Worked out in game, spread over frames; kept in ForgeLedgerAccount.oreRoutes[map] {on, pts, len,
   spots, within} and changed only by Rebuild (never swap a route under the player). Straight lines, no terrain. The page
-  previews the loop over the zone's map art. Not run in game yet; run here with stubbed game calls.
+  previews the loop over the zone's map art. Ignoring (owner's ask, 1.68.0): a button per vein type (all zones) and a click on
+  a spot in the preview, ForgeLedgerAccount.oreIgnore {types, spots["map:x:y"]}; ignored spots leave the routes and the
+  minimap, the chosen zone's route is redone at once, others offer Rebuild (`sig`). Run here with stubbed game calls.
 - `fl/gathering.py`: the Gathering tab (owner's ask): refine or sell raw, for Mining (recipes
   making a "... Bar", plus any craft made only from mined materials: ore, uncrafted stone, Coal,
   Pitchblende, e.g. sharpening stones and blasting powder) and Skinning (Leatherworking recipes curing hides or combining leather).

@@ -214,6 +214,24 @@ do
     return shared[map]
   end
 
+  -- spots the player chose to leave out (owner's ask, 1.68.0): off the routes and off the minimap.
+  -- ForgeLedgerAccount.oreIgnore = { types = {[vein name] = true}, spots = {["map:x:y"] = true} }
+  local function ignores()
+    ForgeLedgerAccount = ForgeLedgerAccount or {}
+    local g = ForgeLedgerAccount.oreIgnore
+    if not g then g = {}; ForgeLedgerAccount.oreIgnore = g end
+    g.types, g.spots = g.types or {}, g.spots or {}
+    return g
+  end
+  local function keyOf(s)
+    s.key = s.key or string.format("%d:%.5f:%.5f", s.map, s.x, s.y)
+    return s.key
+  end
+  local function ignored(s)
+    local g = ignores()
+    return g.types[s.name] or g.spots[keyOf(s)] or false
+  end
+
   function ns.OreCount() return #mySpots() end
 
   local function where()
@@ -309,7 +327,7 @@ do
     local function look(list, extra)
       for _, s in ipairs(list or {}) do
         local e, n = offset(s)
-        if e and e * e + n * n < reach then
+        if e and e * e + n * n < reach and not ignored(s) then
           local known = false
           if extra then                        -- the package's copy of one of your own
             for _, o in ipairs(near) do
@@ -483,12 +501,12 @@ do
   end
 
   -- ---------------------------------------------------------------- farming routes (owner's ask, 1.67.0)
-  -- A loop per zone you pick that passes within sight of every recorded spot: Find Minerals shows a vein from rangeYards()
-  -- away, so the loop only has to come within 80% of that. First a short tour of all the spots (nearest next, then 2-opt
+  -- A loop per zone you pick that passes within sight of every recorded spot you haven't ignored: Find Minerals shows veins
+  -- from afar, so the loop only has to come within WITHIN yards (the owner's figure, 1.68.0). First a short tour of all the spots (nearest next, then 2-opt
   -- and moving single stops), then stops are dropped, the biggest saving first, as long as every spot stays within
   -- sight of the line. Straight lines: the game gives addons no terrain. Kept in ForgeLedgerAccount.oreRoutes[map] =
-  -- { on, pts = "x:y;x:y...", len, spots, within }; a route only changes when you rebuild it.
-  local SIGHT, ROUTE = 0.8, { 1, 0.42, 0.80 }
+  -- { on, pts = "x:y;x:y...", len, spots, within, sig }; a route only changes when you rebuild it.
+  local WITHIN, ROUTE = 180, { 1, 0.42, 0.80 }
 
   local function routes()
     ForgeLedgerAccount = ForgeLedgerAccount or {}
@@ -499,9 +517,30 @@ do
   local function zoneSpots(map)
     local out = {}
     for _, s in ipairs(mySpots()) do if s.map == map then out[#out + 1] = s end end
-    local mine = #out
     for _, s in ipairs(packageSpots(map) or {}) do out[#out + 1] = s end
-    return out, mine
+    return out
+  end
+
+  -- the ones a route is for, and a mark that changes when they do
+  local function active(map)
+    local out, sum = {}, 0
+    for _, s in ipairs(zoneSpots(map)) do
+      if not ignored(s) then
+        out[#out + 1] = s
+        sum = sum + s.x * 7919 + s.y * 104729
+      end
+    end
+    return out, string.format("%d:%.2f", #out, sum)
+  end
+
+  -- twice the area inside a loop; the sign says which way round it goes
+  local function around(t)
+    local a = 0
+    for i = 1, #t do
+      local p, q = t[i], t[i % #t + 1]
+      a = a + p.x * q.y - q.x * p.y
+    end
+    return a
   end
 
   local function dist(a, b) return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2) end
@@ -612,33 +651,53 @@ do
     return true
   end
 
-  -- places in yards -> the loop's stops
-  local function plan(spotsHere, within)
-    local left = {}
-    for _, p in ipairs(spotsHere) do             -- spots within 30 yards of another need no stop of their own
-      local near30 = false
-      for _, q in ipairs(left) do if dist(p, q) <= 30 then near30 = true; break end end
-      if not near30 then left[#left + 1] = p end
-    end
-    local t = { table.remove(left, 1) }
-    while #left > 0 do
-      breathe()
-      local best, at
-      for i, p in ipairs(left) do
-        local d = dist(p, t[#t])
-        if not best or d < best then best, at = d, i end
-      end
-      t[#t + 1] = table.remove(left, at)
-    end
-    improve(t)
+  -- a tour made shorter: stops dropped and the rest put in a better order while every spot stays in sight
+  local function shorten(t, spotsHere, within)
     for _ = 1, 3 do
       while dropOne(t, spotsHere, within) do end
-      local again = {}
-      for i, p in ipairs(t) do again[i] = p end
-      improve(again)
-      if loopLength(again) < loopLength(t) - 1 and sees(again, spotsHere, within) then t = again else break end
+      local tidy = {}
+      for i, p in ipairs(t) do tidy[i] = p end
+      improve(tidy)
+      if loopLength(tidy) < loopLength(t) - 1 and sees(tidy, spotsHere, within) then t = tidy else break end
     end
     return t
+  end
+
+  -- places in yards -> the loop's stops: the shortest of loops begun at up to 8 places, and of the route there was
+  -- (`old`), so leaving spots out never makes it longer
+  local STARTS = 8
+  local function plan(spotsHere, within, old)
+    local all = {}
+    for _, p in ipairs(spotsHere) do             -- spots within 30 yards of another need no stop of their own
+      local near30 = false
+      for _, q in ipairs(all) do if dist(p, q) <= 30 then near30 = true; break end end
+      if not near30 then all[#all + 1] = p end
+    end
+    local short, shortest
+    local function try(t)
+      t = shorten(t, spotsHere, within)
+      local l = loopLength(t)
+      if #t >= 3 and (not shortest or l < shortest) then short, shortest = t, l end
+    end
+    if old and #old >= 3 and sees(old, spotsHere, within) then try(old) end
+    local starts = math.min(STARTS, #all)
+    for s = 1, starts do
+      local left = {}
+      for i, p in ipairs(all) do left[i] = p end
+      local t = { table.remove(left, math.floor((s - 1) * #all / starts) + 1) }
+      while #left > 0 do
+        breathe()
+        local best, at
+        for i, p in ipairs(left) do
+          local d = dist(p, t[#t])
+          if not best or d < best then best, at = d, i end
+        end
+        t[#t + 1] = table.remove(left, at)
+      end
+      improve(t)
+      try(t)
+    end
+    return short or all
   end
 
   local lines = {}                               -- [map] = the loop's stops as places, for drawing
@@ -656,22 +715,36 @@ do
     return out
   end
 
-  local working                                  -- the zone being worked out
+  local working, again                           -- the zone being worked out; one asked for meanwhile
   local worker = CreateFrame("Frame")
   worker:Hide()
-  local function buildRoute(map)
-    if working then return end
-    local list, mine = zoneSpots(map)
+  local buildRoute
+  function buildRoute(map)
+    if working then again = map; return end
+    local list, sig = active(map)
+    local before = routes()[map]
+    if #list < 3 then
+      routes()[map] = nil
+      if ns.RefreshRoutesPage then ns.RefreshRoutesPage() end
+      return
+    end
     local w, h = C_Map.GetMapWorldSize(map)
     if not w or not h or w <= 0 or h <= 0 then ns.say("the game gives no size for this map, so no route."); return end
     local places = {}
     for i, s in ipairs(list) do places[i] = { x = s.x * w, y = s.y * h } end
-    if #places < 3 then return end
-    local within = rangeYards() * SIGHT
     working = map
     local co = coroutine.create(function()
-      local t = plan(places, within)
+      local was = before and stops(map)
+      local old = was and {}
+      for i, p in ipairs(was or {}) do old[i] = { x = p.x * w, y = p.y * h } end
+      local t = plan(places, WITHIN, old)
       if #t < 3 then return nil end
+      -- keep going the same way round
+      if was and #was >= 3 and around(was) * around(t) < 0 then
+        local back = {}
+        for i = #t, 1, -1 do back[#back + 1] = t[i] end
+        t = back
+      end
       local pts = {}
       for i, p in ipairs(t) do pts[i] = string.format("%.5f:%.5f", p.x / w, p.y / h) end
       return table.concat(pts, ";"), loopLength(t)
@@ -683,11 +756,19 @@ do
       self:Hide()
       working = nil
       if ok and pts then
-        routes()[map] = { on = true, pts = pts, len = math.floor(len + 0.5), spots = mine, within = math.floor(within) }
+        local on = true
+        if before then on = before.on end
+        routes()[map] = { on = on, pts = pts, len = math.floor(len + 0.5), spots = #list, within = WITHIN, sig = sig }
       elseif ok then
         ns.say("the spots there are too close together for a loop.")
       else
         ns.say("the route couldn't be worked out: " .. tostring(pts))
+      end
+      if again then
+        local nextMap = again
+        again = nil
+        buildRoute(nextMap)
+        return
       end
       if ns.RefreshRoutesPage then ns.RefreshRoutesPage() end
     end)
@@ -816,7 +897,7 @@ do
   end
 
   -- the window's Routes page: the zones on the left, the chosen one's loop over its map on the right
-  local rp = { rows = {}, offset = 0, dots = {}, strokes = {}, tiles = {} }
+  local rp = { rows = {}, offset = 0, dots = {}, strokes = {}, tiles = {}, types = {} }
   local LISTED, PV = 17, 560
 
   local function zones()
@@ -824,10 +905,10 @@ do
     local function add(map)
       if not map or seen[map] then return end
       seen[map] = true
-      local list, mine = zoneSpots(map)
+      local list = zoneSpots(map)
       if #list == 0 then return end
       local info = C_Map.GetMapInfo(map)
-      out[#out + 1] = { map = map, name = info and info.name or ("Map " .. map), n = #list, mine = mine }
+      out[#out + 1] = { map = map, name = info and info.name or ("Map " .. map), n = #list, use = #(active(map)) }
     end
     for _, s in ipairs(mySpots()) do add(s.map) end
     local p = ForeverGatherCommunityData
@@ -839,6 +920,13 @@ do
   local function toggleRoute(map)
     local r = routes()[map]
     if r and r.pts then r.on = not r.on; ns.RefreshRoutesPage() else buildRoute(map) end
+  end
+
+  -- after leaving spots out or taking them back: the chosen zone's route follows at once (other zones offer Rebuild)
+  local function changed()
+    guard(gather)
+    if rp.sel and routes()[rp.sel] then buildRoute(rp.sel) end
+    ns.RefreshRoutesPage()
   end
 
   function ns.BuildRoutesPage(body, from, to)
@@ -885,11 +973,18 @@ do
       ns.RefreshRoutesPage()
     end)
     rp.turn:SetPoint("LEFT", rp.rebuild, "RIGHT", 8, 0)
+    rp.back2 = U.flatButton(p, "", 170, 24, function()
+      if not rp.sel then return end
+      for _, s in ipairs(zoneSpots(rp.sel)) do ignores().spots[keyOf(s)] = nil end
+      changed()
+    end)
+    rp.back2:SetPoint("TOPRIGHT", rp.back, "BOTTOMRIGHT", 0, -10)
     rp.foot = text(p, "GameFontHighlightSmall", C.dim)
     rp.foot:SetPoint("BOTTOMLEFT", 14, 10); rp.foot:SetPoint("BOTTOMRIGHT", -14, 10)
     rp.foot:SetWordWrap(true); rp.foot:SetHeight(28); rp.foot:SetJustifyV("BOTTOM")
-    rp.foot:SetText("The lines are straight: ride round cliffs, lava and water and join the loop again behind them. " ..
-      "A route stays as it is until you rebuild it. Shown on the minimap to characters with Mining.")
+    rp.foot:SetText("Click a dot to ignore that spot, a vein type to ignore all of its kind in every zone: both leave the route "
+      .. "and the minimap. The lines are straight: ride round cliffs, lava and water and join the loop again behind them. " ..
+      "Shown to characters with Mining.")
   end
 
   local function preview(map)
@@ -900,7 +995,7 @@ do
     rp.back:SetShown(map ~= nil)
     if not map then return end
     local w, h = C_Map.GetMapWorldSize(map)
-    local high = w and h and w > 0 and h > 0 and math.min(400, PV * h / w) or PV * 2 / 3
+    local high = w and h and w > 0 and h > 0 and math.min(374, PV * h / w) or PV * 2 / 3
     rp.back:SetHeight(high)
     pcall(function()                             -- the zone's own map behind it, when the game gives it
       local layer = C_Map.GetMapArtLayers(map)[1]
@@ -920,9 +1015,35 @@ do
     end)
     for i, s in ipairs((zoneSpots(map))) do
       local t = rp.dots[i]
-      if not t then t = U.tex(rp.over, "#ffffff", "OVERLAY"); t:SetSize(6, 6); rp.dots[i] = t end
-      local o = s.ore
-      t:SetColorTexture(o and o[3] or 1, o and o[4] or 1, o and o[5] or 1, 1)
+      if not t then
+        t = CreateFrame("Button", nil, rp.over)
+        t:SetSize(14, 14)
+        t:SetFrameLevel(rp.over:GetFrameLevel() + 2)
+        t.dot = U.tex(t, "#ffffff", "OVERLAY"); t.dot:SetPoint("CENTER")
+        t:SetScript("OnClick", function(self)
+          if ignores().types[self.spot.name] then return end      -- its type's button brings it back
+          local k = keyOf(self.spot)
+          ignores().spots[k] = not ignores().spots[k] or nil
+          changed()
+          if self:IsMouseOver() then self:GetScript("OnEnter")(self) end
+        end)
+        t:SetScript("OnEnter", function(self)
+          local q = self.spot
+          GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+          GameTooltip:SetText(q.name, q.ore and q.ore[3] or 1, q.ore and q.ore[4] or 1, q.ore and q.ore[5] or 1)
+          GameTooltip:AddLine(string.format("%.1f, %.1f", q.x * 100, q.y * 100), 0.7, 0.7, 0.7)
+          GameTooltip:AddLine(ignores().types[q.name] and "Ignored with its type (see the buttons below the map)"
+            or ignored(q) and "Ignored. Click to use it again" or "Click to ignore this spot", 1, 1, 1)
+          GameTooltip:Show()
+        end)
+        t:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        rp.dots[i] = t
+      end
+      local o, out = s.ore, ignored(s)
+      t.spot = s
+      t.dot:SetSize(out and 5 or 7, out and 5 or 7)
+      if out then t.dot:SetColorTexture(0.45, 0.45, 0.48, 0.8)
+      else t.dot:SetColorTexture(o and o[3] or 1, o and o[4] or 1, o and o[5] or 1, 1) end
       t:ClearAllPoints(); t:SetPoint("CENTER", rp.over, "TOPLEFT", s.x * PV, -s.y * high)
       t:Show()
     end
@@ -952,6 +1073,50 @@ do
     end
   end
 
+  -- a button per kind of vein in the zone
+  local function typeButtons(map)
+    local U = ns.UI
+    local C = U.C
+    local count, kinds = {}, {}
+    for _, s in ipairs(map and zoneSpots(map) or {}) do
+      if not count[s.name] then count[s.name] = 0; kinds[#kinds + 1] = s end
+      count[s.name] = count[s.name] + 1
+    end
+    table.sort(kinds, function(a, b)
+      if count[a.name] ~= count[b.name] then return count[a.name] > count[b.name] end
+      return a.name < b.name
+    end)
+    local x, y = 0, 0
+    for i, s in ipairs(kinds) do
+      local b = rp.types[i]
+      if not b then
+        b = U.flatButton(rp.frame, "", 100, 20, function(self)
+          ignores().types[self.kind] = not ignores().types[self.kind] or nil
+          changed()
+        end)
+        b.square = U.tex(b, C.gold, "ARTWORK"); b.square:SetSize(8, 8); b.square:SetPoint("LEFT", 7, 0)
+        b.label:ClearAllPoints(); b.label:SetPoint("LEFT", 21, 0)
+        rp.types[i] = b
+      end
+      local on = not ignores().types[s.name]
+      b.kind, b.on = s.name, on
+      b.label:SetText(s.name .. " (" .. count[s.name] .. ")" .. (on and "" or " ignored"))
+      U.paint(b.label, on and C.text or C.dim)
+      local o = s.ore
+      if on then b.square:SetColorTexture(o and o[3] or 1, o and o[4] or 1, o and o[5] or 1, 1)
+      else b.square:SetColorTexture(0.35, 0.35, 0.38, 1) end
+      b:SetBackdropColor(U.hex(on and C.sel or C.panel2))
+      b:SetBackdropBorderColor(U.hex(on and C.gold or C.border))
+      local w = b.label:GetStringWidth() + 30
+      if x > 0 and x + w > PV then x, y = 0, y + 23 end
+      b:SetWidth(w)
+      b:ClearAllPoints(); b:SetPoint("TOPLEFT", rp.back, "BOTTOMLEFT", x, -40 - y)
+      b:Show()
+      x = x + w + 5
+    end
+    for i = #kinds + 1, #rp.types do rp.types[i]:Hide() end
+  end
+
   function ns.RefreshRoutesPage()
     if not (rp.frame and rp.frame:IsVisible()) then return end
     local U = ns.UI
@@ -975,9 +1140,9 @@ do
         b.map, b.on.map = z.map, z.map
         b.bg:SetColorTexture(U.hex(z == sel and C.sel or i % 2 == 0 and C.stripe or C.panel2))
         b.name:SetText(z.name .. (z.map == here and "  |cff8b8b93(here)|r" or ""))
-        b.n:SetText(z.n .. (z.n == 1 and " spot" or " spots"))
+        b.n:SetText(z.use < z.n and z.use .. " of " .. z.n or z.n .. (z.n == 1 and " spot" or " spots"))
         local on = r and r.pts and r.on or false
-        b.on:SetShown(z.n >= 3)
+        b.on:SetShown(z.use >= 3 or on)
         b.on.on = on
         b.on.label:SetText(working == z.map and "Working..." or on and "On minimap" or "Show")
         U.paint(b.on.label, on and C.gold or C.text)
@@ -989,15 +1154,23 @@ do
     local has = r and r.pts
     rp.head:SetText(sel and sel.name or "")
     if not sel then rp.info:SetText("")
-    elseif sel.n < 3 then rp.info:SetText("A loop needs at least 3 recorded spots.")
+    elseif sel.use < 3 then rp.info:SetText("A loop needs at least 3 spots" .. (sel.use < sel.n and " that aren't ignored." or "."))
     elseif has then
       -- 14 yards a second: a 100% mount
       rp.info:SetText(string.format("%s yards round, about %d min on a 100%% mount without stops. Passes within %d yards of every spot.",
         ns.num(r.len or 0), math.max(1, math.floor((r.len or 0) / 14 / 60 + 0.5)), r.within or 0))
     else rp.info:SetText("No route yet: press Show.") end
-    local new = has and sel.mine - (r.spots or 0) or 0
+    local stale = has and (r.within ~= WITHIN or r.sig ~= select(2, active(sel.map)))
+    local new = has and r.sig and sel.use - (r.spots or 0) or 0
     rp.rebuild:SetShown(has and true or false); rp.turn:SetShown(has and true or false)
-    rp.rebuild.label:SetText(new > 0 and "Rebuild (+" .. new .. " new spots)" or "Rebuild")
+    rp.rebuild.label:SetText(not stale and "Rebuild" or r.within ~= WITHIN and "Rebuild at " .. WITHIN .. " yards"
+      or new > 0 and "Rebuild (+" .. new .. (new == 1 and " spot)" or " spots)") or "Rebuild (spots changed)")
+    U.paint(rp.rebuild.label, stale and C.gold or C.text)
+    local out = 0
+    for _, s in ipairs(sel and zoneSpots(sel.map) or {}) do if ignores().spots[keyOf(s)] then out = out + 1 end end
+    rp.back2:SetShown(out > 0)
+    rp.back2.label:SetText("Use " .. out .. " ignored spot" .. (out == 1 and "" or "s") .. " again")
+    typeButtons(sel and sel.map)
     preview(sel and sel.map)
   end
 
