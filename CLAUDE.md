@@ -177,7 +177,9 @@ that context.
   (few places that see every spot), and tighten() moves the line's corners in between the veins while all stay in sight;
   two stops (out and back) are allowed; straight() walks every cell crossed. 13-24% shorter in 7 zones (Searing Gorge
   3,606 -> 2,790 yd). Routes carry `v` = PLANNER; older ones offer "Rebuild (shorter)". The owner's ForeverGather_Data
-  package is installed now, so zones hold its spots too. Run here with stubbed game calls.
+  package is installed now, so zones hold its spots too. Run here with stubbed game calls. 1.76.0 (owner's ask): "Hide empty zones" (opts
+  routeHideEmpty) leaves zones without a spot in use out of the list, except the chosen one and those with a route on;
+  "Hide" on a zone hides it by hand (ForgeLedgerAccount.oreHidden, its route off the minimap), "Show hidden" lists those.
 - `fl/gathering.py`: the Gathering tab (owner's ask): refine or sell raw, for Mining (recipes
   making a "... Bar", plus any craft made only from mined materials: ore, uncrafted stone, Coal,
   Pitchblende, e.g. sharpening stones and blasting powder) and Skinning (Leatherworking recipes curing hides or combining leather).

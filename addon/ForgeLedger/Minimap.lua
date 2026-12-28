@@ -1401,6 +1401,12 @@ do
     ns.RefreshRoutesPage()
   end
 
+  local function hiddenZones()                   -- [map] = true: hidden by hand, for all characters (owner's ask, 1.76.0)
+    ForgeLedgerAccount = ForgeLedgerAccount or {}
+    ForgeLedgerAccount.oreHidden = ForgeLedgerAccount.oreHidden or {}
+    return ForgeLedgerAccount.oreHidden
+  end
+
   function ns.BuildRoutesPage(body, from, to)
     local U = ns.UI
     local C, text = U.C, U.text
@@ -1411,14 +1417,34 @@ do
     rp.frame = p
     local title = U.section(p, "Ore routes", "Pick zones: each gets a loop on the minimap that keeps every recorded spot in sight")
     title:SetPoint("TOPLEFT", 14, -12); title:SetPoint("RIGHT", -14, 0)
+    -- zones whose every spot is ignored, out of the list (owner's ask, 1.76.0)
+    rp.hide = U.flatButton(p, "", 150, 22, function()
+      opts().routeHideEmpty = not opts().routeHideEmpty or nil
+      if opts().routeHideEmpty and rp.sel and #(active(rp.sel)) == 0 then rp.sel = nil end
+      rp.offset = 0
+      ns.RefreshRoutesPage()
+    end)
+    rp.hide:SetPoint("TOPRIGHT", -14, -10)
+    rp.hidden = U.flatButton(p, "", 150, 22, function() rp.showHidden = not rp.showHidden; rp.offset = 0; ns.RefreshRoutesPage() end)
+    rp.hidden:SetPoint("RIGHT", rp.hide, "LEFT", -8, 0)
     for i = 1, LISTED do
       local b = CreateFrame("Button", nil, p)
       b:SetSize(370, 28); b:SetPoint("TOPLEFT", 14, -48 - (i - 1) * 29)
       b.bg = U.tex(b, C.stripe); b.bg:SetAllPoints()
       b.name = text(b, "GameFontHighlight", C.text, 12); b.name:SetPoint("LEFT", 10, 0); b.name:SetWidth(170)
-      b.n = text(b, "GameFontHighlightSmall", C.muted); b.n:SetPoint("LEFT", 186, 0); b.n:SetWidth(76)
-      b.on = U.flatButton(b, "", 92, 22, function(self) rp.sel = self.map; toggleRoute(self.map) end)
-      b.on:SetPoint("RIGHT", -4, 0)
+      b.n = text(b, "GameFontHighlightSmall", C.muted); b.n:SetPoint("LEFT", 182, 0); b.n:SetWidth(66)
+      b.on = U.flatButton(b, "", 74, 22, function(self) rp.sel = self.map; toggleRoute(self.map) end)
+      b.on:SetPoint("RIGHT", -47, 0)
+      b.off = U.flatButton(b, "", 42, 22, function(self)
+        local h = hiddenZones()
+        h[self.map] = not h[self.map] or nil
+        if h[self.map] then
+          if routes()[self.map] then routes()[self.map].on = false end      -- off the minimap too
+          if rp.sel == self.map then rp.sel = nil end
+        elseif not next(h) then rp.showHidden = nil end
+        ns.RefreshRoutesPage()
+      end)
+      b.off:SetPoint("RIGHT", -3, 0)
       b:SetScript("OnClick", function(self) rp.sel = self.map; ns.RefreshRoutesPage() end)
       rp.rows[i] = b
     end
@@ -1839,7 +1865,30 @@ do
     if not (rp.frame and rp.frame:IsVisible()) then return end
     local U = ns.UI
     local C = U.C
-    local list = zones()
+    local list, empty, byHand = {}, 0, 0
+    local hide = opts().routeHideEmpty or false
+    for _, z in ipairs(zones()) do
+      local r = routes()[z.map]
+      z.hidden = hiddenZones()[z.map] or false
+      if z.hidden then byHand = byHand + 1 elseif z.use == 0 then empty = empty + 1 end
+      -- the zone you're working on stays, and one whose route is on the minimap
+      local keep
+      if z.hidden then keep = rp.showHidden else keep = not hide or z.use > 0 or z.map == rp.sel or (r and r.on) end
+      if keep then list[#list + 1] = z end
+    end
+    rp.hide:SetShown(empty > 0)
+    rp.hide.on = hide
+    rp.hide.label:SetText(hide and "Show empty zones (" .. empty .. ")" or "Hide empty zones (" .. empty .. ")")
+    U.paint(rp.hide.label, hide and C.gold or C.text)
+    rp.hide:SetBackdropColor(U.hex(hide and C.sel or C.panel2))
+    rp.hide:SetBackdropBorderColor(U.hex(hide and C.gold or C.border))
+    rp.hidden:SetShown(byHand > 0)
+    rp.hidden.on = rp.showHidden or false
+    rp.hidden.label:SetText(rp.showHidden and "Put hidden away (" .. byHand .. ")" or "Show hidden (" .. byHand .. ")")
+    U.paint(rp.hidden.label, rp.showHidden and C.gold or C.text)
+    rp.hidden:SetBackdropColor(U.hex(rp.showHidden and C.sel or C.panel2))
+    rp.hidden:SetBackdropBorderColor(U.hex(rp.showHidden and C.gold or C.border))
+    rp.none:SetText(empty + byHand > 0 and "Every zone is hidden: the buttons at the top right bring them back." or "No ore spots recorded yet: mine a few veins first.")
     rp.offset = math.max(0, math.min(rp.offset, #list - LISTED))
     rp.none:SetShown(#list == 0)
     local here = C_Map.GetBestMapForUnit("player")
@@ -1855,12 +1904,15 @@ do
       b:SetShown(z ~= nil)
       if z then
         local r = routes()[z.map]
-        b.map, b.on.map = z.map, z.map
+        b.map, b.on.map, b.off.map = z.map, z.map, z.map
+        b.off.label:SetText(z.hidden and "Unhide" or "Hide")
+        U.paint(b.off.label, z.hidden and C.gold or C.muted)
+        b.name:SetAlpha(z.hidden and 0.5 or 1)
         b.bg:SetColorTexture(U.hex(z == sel and C.sel or i % 2 == 0 and C.stripe or C.panel2))
         b.name:SetText(z.name .. (z.map == here and "  |cff8b8b93(here)|r" or ""))
         b.n:SetText(z.use < z.n and z.use .. " of " .. z.n or z.n .. (z.n == 1 and " spot" or " spots"))
         local on = r and r.pts and r.on or false
-        b.on:SetShown(z.use >= 3 or on)
+        b.on:SetShown(not z.hidden and (z.use >= 3 or on))
         b.on.on = on
         b.on.label:SetText(working == z.map and "Working..." or on and "On minimap" or "Show")
         U.paint(b.on.label, on and C.gold or C.text)
