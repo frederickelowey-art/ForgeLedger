@@ -372,10 +372,11 @@ do
   end
 
   -- the range of Find Minerals as a circle round you (owner's ask, 1.66.0), while that tracking is on. Blizzard gives no
-  -- figure and players disagree (80 to 185 yards; two Forever addons use 100), so it can be measured:
+  -- figure: 185 yards is what GatherPath and Farm Route Planner use on Forever (100, the first try, was far too small for
+  -- the owner, 1.66.1). It can be measured:
   -- /forgeledger range here, with the mouse on a dot that has just appeared. Drawn from short lines, so it stays thin at
   -- any size and can be cut off at a square map's edge.
-  local RANGE, SEGMENTS, FIND_MINERALS = 100, 90, 2580
+  local RANGE, SEGMENTS, FIND_MINERALS = 185, 120, 2580
   local ring, drawn = {}, nil
 
   local function rangeYards()
@@ -462,7 +463,7 @@ do
     elseif arg == "reset" then
       set = RANGE
     elseif arg ~= "" and not set then
-      ns.say("/forgeledger range (on / off) | range 100 (yards) | range here (mouse on a dot) | range reset.")
+      ns.say("/forgeledger range (on / off) | range 185 (yards) | range here (mouse on a dot) | range reset.")
       return
     end
     if set then
