@@ -1172,6 +1172,20 @@ class GrindTests(unittest.TestCase):
         self.assertEqual((v["n"], v["o"], v["items"][0]["per"]), (3, 7, 2.0))
         self.assertEqual(grind.source_text(v), "3 veins, mined 7 times")
         self.assertEqual((v["count"], round(v["each"], 2)), (3, 233.33))          # per vein, not per swing
+        # rares and trash apart (1.71.0): by the game's or RareScanner's word, and by the share of the gold
+        few = grind.sources([self.session(kills={"Big": 9, "Spy": 1, "Balgarr": 1}, info={5001: "100:15:0:1"}, names={},
+                                          src=["mob|1|Big|9|9|0=9700=9", "mob|7036|Spy|1|1|0=70=1",
+                                               "mob|8978|Balgarr|1|1|0=1800=1", "vein|5|Tiny Vein|1|1|0=1=1"])], {}.get)
+        self.assertEqual(grind.mob_groups(few, {8978}), {"mob:Big": "main", "mob:Spy": "trash", "mob:Balgarr": "rare",
+                                                         "vein:Tiny Vein": "main"})
+        self.assertEqual(grind.mob_groups(few, set(), {"mob:Spy": "rare"})["mob:Spy"], "rare")
+        self.assertEqual(grind.mob_groups(few, set())["mob:Balgarr"], "main")
+        self.assertEqual(self.session(rares={1: 8978, 2: 8978})["rares"], [8978])
+        self.assertEqual(self.session()["rares"], [])
+        from fl import rares
+        self.assertEqual(rares.parse("X = {\n\t[8978] = { zoneID = 1, artID = { 2 } }; --Thauris Balgarr\n"
+                                     "\t[17075] = { zoneID = 0 };\n}"), {8978: "Thauris Balgarr", 17075: ""})
+        self.assertEqual(rares.known([]), {})
         # the Farm view's order (1.69.0): by average value, by count, by name; item-only columns keep the worth order
         gs = list(got.values())
         order = lambda key, desc: [(g["k"], g["name"]) for g in grind.sort_sources(gs, key, desc)]

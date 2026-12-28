@@ -172,6 +172,8 @@ def normalize(raw: dict) -> dict | None:
         "subs": _counts(raw.get("subs")), "zones": _counts(raw.get("zones")),
         "casts": _counts(raw.get("casts")), "inst": _counts(raw.get("inst")),
         "reals": reals, "used": _used(raw.get("used"), names), "rolls": _rolls(raw.get("rolls"), raw.get("info") if isinstance(raw.get("info"), dict) else {}, names),
+        "rares": sorted({int(_num(i)) for i in (raw["rares"].values() if isinstance(raw.get("rares"), dict)
+                                                else raw.get("rares") or [])} - {0}),       # 1.71.0
         "src": _sources(raw.get("src"), raw.get("info") if isinstance(raw.get("info"), dict) else {}, names),
     }
 
@@ -350,7 +352,8 @@ def sources(sessions: list[dict], price) -> list[dict]:
             # several creature ids can share a name (levels); kills are known by name only
             key = (e["k"], name or e["id"])
             g = out.setdefault(key, {"k": e["k"], "id": e["id"], "name": name, "n": 0, "o": 0, "killed": 0,
-                                     "base": 0, "items": {}, "_s": {}})
+                                     "base": 0, "items": {}, "ids": set(), "_s": {}})
+            g["ids"].add(e["id"])
             g["n"] += e["n"]
             g["o"] += e["o"]
             g["_s"].setdefault(s["id"], [0, (s.get("kills") or {}).get(name, 0) if e["k"] == "mob" else 0])[0] += \
@@ -407,6 +410,32 @@ def sort_sources(groups: list[dict], key: str, desc: bool) -> list[dict]:
             else g["now"]
     out = [{**g, "items": sorted(g["items"], key=item, reverse=desc)} for g in groups]
     return sorted(out, key=source, reverse=desc if key in ("item", "n", "each", "now", "share") else True)
+
+
+TRASH_SHARE = 0.03      # a mob bringing less of a spot's gold than this isn't why you go there
+
+
+def source_key(g: dict) -> str:
+    return f"{g['k']}:{g['label']}"
+
+
+def mob_groups(groups: list[dict], rares, moved: dict | None = None) -> dict[str, str]:
+    """{source key: "main" / "rare" / "trash"} for sources() of a whole spot. A rare is one whatever it dropped (a lucky
+    kill isn't a reason for the route); other mobs under TRASH_SHARE of the gold are trash; veins, chests and the
+    like are always "main". moved = the player's own choices, which win."""
+    total = sum(g["now"] for g in groups)
+    out = {}
+    for g in groups:
+        k = source_key(g)
+        kind = "main"
+        if g["k"] == "mob":
+            if g["ids"] & set(rares):
+                kind = "rare"
+            elif not total or g["now"] / total < TRASH_SHARE:
+                kind = "trash"
+            kind = (moved or {}).get(k, kind)
+        out[k] = kind
+    return out
 
 
 def chances(groups: list[dict]) -> dict[int, dict]:

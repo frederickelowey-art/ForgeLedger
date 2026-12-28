@@ -402,7 +402,12 @@ that context.
   out of kills by name, else corpses looted: UNIT_DIED's GUID is secret in instances (the Stratholme session had 426
   mobs, no names). Grind spots page: "By mob, vein or chest" chip (`grind_view`). Not run in game yet. 1.69.0 (owner's ask): in the Farm view each
   source is a row of its own, closed until clicked (settings grind_src_open, "Expand all"), with its average value (worth
-  now per kill, or per vein, not per swing) and share; sorting (grind.sort_sources) orders sources and their items. 1.56.0 (owner's ask, after a farm tracker they use in another game):
+  now per kill, or per vein, not per swing) and share; sorting (grind.sort_sources) orders sources and their items.
+  1.71.0 (owner's ask): rows "Rare mobs" and "Trash mobs" gather those mobs (grind.mob_groups: a mob under TRASH_SHARE 3% of
+  the whole spot's gold is trash, a rare is a rare whatever it dropped; veins and chests always stand alone); right-click
+  a mob to regroup it (settings grind_mob_groups). Rares: fl/rares.py reads RareScanner's local list (All Rights Reserved:
+  read, never copied; Thauris Balgarr is in it, Thaurissan Spy isn't a rare), plus session "rares" = ids Farm.lua saw
+  with UnitClassification rare / rareelite (addon 1.55.0, not run in game yet). 1.56.0 (owner's ask, after a farm tracker they use in another game):
   Grind spots' lower half has three views (`grind_show`): Items (ui.RunTable: a row per run, average row on top, a column per
   item headed by its icon; hover = price, total value, net after the cut, average per run, drop chance; gear combined into
   "boe" / "bop" by grind.gear_column), Farm (the 1.55.0 sources) and Item list. fl/icons.py: icons from Blizzard's item media

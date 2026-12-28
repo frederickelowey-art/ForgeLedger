@@ -28,6 +28,7 @@ from fl import grind as grind_mod
 from fl import farmview
 from fl import icons as icons_mod
 from fl import ledger as ledger_mod
+from fl import rares
 from fl import umbral as umbral_mod
 from fl import zephras as zephras_mod
 from fl.ui import (BAD, BG, BORDER, DIM, GOLD, GOLD_SOFT, GOOD, MUTED, PANEL, PANEL_2, QUALITY,
@@ -3154,6 +3155,7 @@ class App(tk.Tk):
         self.gs_all = ui.Button(self.gs_items_head, "Expand all", self._src_all, self.f)
         self.gis = ui.Table(page, scols, self.f, on_select=self._src_toggle,
                             on_sort=lambda k: self._sort_by("grind_src", k, self._fill_grind_items))
+        self.gis.c.bind("<Button-3>", self._src_menu)
         chips = ui.Flow(page)
         chips.pack(fill="x", padx=12, pady=(0, 4))
         # one row per run, a column per item (owner's ask, 1.56.0, after a farm tracker they use in another game)
@@ -3445,6 +3447,39 @@ class App(tk.Tk):
         opened = set(self.settings.get("grind_src_open") or [])
         self._src_open(opened ^ {iid[4:]})
 
+    def _rares(self):
+        """{creature id: name} of Forever's rares (RareScanner's list, when it's installed)."""
+        try:
+            return rares.known(addon_mod.wow_dirs(self.settings))
+        except Exception:
+            return {}
+
+    def _src_menu(self, e):
+        """Right-click on a mob in the Farm view: which group it belongs in."""
+        i = self.gis._row_at(e.y)
+        iid = str(self.gis.rows[i].get("iid") or "") if i is not None else ""
+        if not iid.startswith("src:mob:"):
+            return
+        key = iid[4:]
+        moved = self.settings.get("grind_mob_groups") or {}
+        menu = tk.Menu(self, tearoff=0, bg=PANEL, fg=TEXT, activebackground=ui.HOVER, activeforeground=GOLD)
+        for k, label in ((None, "Decide by itself"), ("main", "On its own"), ("rare", "Rare mob"), ("trash", "Trash mob")):
+            menu.add_command(label=("✓  " if moved.get(key) == k else "     ") + label,
+                             command=lambda k=k: self._src_move(key, k))
+        try:
+            menu.tk_popup(e.x_root, e.y_root)
+        finally:
+            menu.grab_release()
+
+    def _src_move(self, key, group):
+        moved = dict(self.settings.get("grind_mob_groups") or {})
+        moved.pop(key, None)
+        if group:
+            moved[key] = group
+        self.settings["grind_mob_groups"] = moved
+        store.save_settings(self.settings)
+        self._fill_grind_items()
+
     def _src_all(self):
         keys, opened = set(self._src_keys), set(self.settings.get("grind_src_open") or [])
         self._src_open(opened - keys if opened >= keys else opened | keys)
@@ -3463,26 +3498,42 @@ class App(tk.Tk):
         key, desc = self.sort["grind_src"]
         total = sum(src["now"] for src in groups)
         opened = set(self.settings.get("grind_src_open") or [])
-        self._src_keys = [f"{src['k']}:{src['label']}" for src in groups]
+        # rares and trash mobs in a group each (owner's ask, 1.71.0), judged by all of the spot's sessions
+        whole = groups if len(sessions) == len(g["sessions"]) else \
+            grind_mod.sources(g["sessions"], self._grind_price)
+        names = self._rares()
+        rare_ids = set(names) | {i for s in g["sessions"] for i in s.get("rares") or []}
+        self._src_group = grind_mod.mob_groups(whole, rare_ids, self.settings.get("grind_mob_groups"))
+        order = grind_mod.sort_sources(groups, key, desc)
+        part = {k: [x for x in order if self._src_group.get(grind_mod.source_key(x), "main") == k]
+                for k in ("main", "rare", "trash")}
+        self._src_keys = [grind_mod.source_key(x) for x in groups] + [f"grp:{k}" for k in ("rare", "trash") if part[k]]
         rows = []
-        for src in grind_mod.sort_sources(groups, key, desc):
-            kind = grind_mod.SOURCE_KINDS[src["k"]][0]
-            sid = f"{src['k']}:{src['label']}"
+
+        def head(sid, icon, label, note, n, now, level=0, color=TITLE):
             is_open = sid in opened
-            share = src["now"] / total if total else 0
-            rows.append({"iid": "src:" + sid, "icon": self._icon(src["k"]), "bold": True, "bg": ui.PANEL_2,
-                         "mark": GOLD if is_open else None,
-                         "note": (f"{kind} · " if src["k"] in ("mob", "skin") else "") + grind_mod.source_text(src),
-                         "cells": [(("▾  " if is_open else "▸  ") + src["label"], TITLE), (f"{src['count']:,}", TEXT),
-                                   ("", DIM), ("", DIM), ("", DIM), (engine.gold_short(src["each"]), GOLD),
-                                   (engine.gold_short(src["now"]), GOLD_SOFT),
+            share = now / total if total else 0
+            rows.append({"iid": "src:" + sid, "icon": self._icon(icon), "bold": True, "indent": 26 * level,
+                         "bg": ui.PANEL_2, "mark": GOLD if is_open else None, "note": note,
+                         "cells": [(("▾  " if is_open else "▸  ") + label, color), (f"{n:,}", TEXT),
+                                   ("", DIM), ("", DIM), ("", DIM), (engine.gold_short(now / n) if n else "—", GOLD),
+                                   (engine.gold_short(now), GOLD_SOFT),
                                    (f"{share * 100:.1f}%", GOOD if share >= 0.2 else TEXT)]})
-            if not is_open:
-                continue
+            return is_open
+
+        def source(src, level=0):
+            sid = grind_mod.source_key(src)
+            kind = grind_mod.SOURCE_KINDS[src["k"]][0]
+            label = src["label"]
+            if src["k"] == "mob" and not src["name"]:            # dungeons hide names; the list of rares has theirs
+                label = names.get(src["id"]) or label
+            if not head(sid, src["k"], label, (f"{kind} · " if src["k"] in ("mob", "skin") else "")
+                        + grind_mod.source_text(src), src["count"], src["now"], level):
+                return
             for i, r in enumerate(src["items"]):
                 money = r["money"]
                 ch, per = r["chance"], r["per"]
-                rows.append({"iid": f"gs:{sid}:{r['id']}", "indent": 26,
+                rows.append({"iid": f"gs:{sid}:{r['id']}", "indent": 26 * (level + 1),
                              "icon": self._icon("coin" if money else r["id"]), "stripe": i % 2 == 1, "cells": [
                     (r["name"] or self.item_name(r["id"]), GOLD_SOFT if money else self.quality_color(r["id"])),
                     ("—" if money else f"{r['n']:,}", TEXT),
@@ -3493,6 +3544,18 @@ class App(tk.Tk):
                     (engine.gold_short(r["now"] / src["count"]) if src["count"] else "—", TEXT),
                     (engine.gold_short(r["now"]), GOLD_SOFT),
                     (f"{r['share'] * 100:.1f}%", GOOD if r["share"] >= 0.2 else TEXT)]})
+
+        for src in part["main"]:
+            source(src)
+        for k, label, color in (("rare", "Rare mobs", "#6fb7ff"), ("trash", "Trash mobs", MUTED)):
+            if part[k]:
+                kinds = len(part[k])
+                note = f"{kinds} kind{'s' if kinds != 1 else ''}" + (
+                    f" · each under {grind_mod.TRASH_SHARE * 100:.0f}% of the gold" if k == "trash" else "")
+                if head(f"grp:{k}", "mob", label, note, sum(x["count"] for x in part[k]),
+                        sum(x["now"] for x in part[k]), color=color):
+                    for src in part[k]:
+                        source(src, 1)
         every = bool(groups) and opened.issuperset(self._src_keys)
         self.gs_all.configure(text="Collapse all" if every else "Expand all")
         if not rows:
@@ -3661,7 +3724,7 @@ class App(tk.Tk):
             self._fill_grind_runs(g)
             return
         if shown is self.gis:
-            self.gs_items_head.s.configure(text="click one to open it · average value = worth now per vein, or per kill (per corpse "
+            self.gs_items_head.s.configure(text="click to open, right-click a mob to regroup it · average value = worth now per vein, or per kill (per corpse "
                                                 "looted in dungeons)")
             self._fill_grind_sources(g)
             return
@@ -3806,7 +3869,7 @@ class App(tk.Tk):
         if found:
             ui.Section(d, "Looted and gathered", self.f, "worth each, now").pack(fill="x", padx=14, pady=(10, 4))
             for src in found[:20]:
-                line(src["label"], f"{grind_mod.source_text(src)} · {engine.gold_short(src['each'])}", MUTED)
+                line(src["label"], f"{src['count']:,} × {engine.gold_short(src['each'])}", MUTED)
 
     def _item_index_if_due(self):
         """Every item's name and type from Blizzard's item search, weekly (~18 requests, ~15 s)."""

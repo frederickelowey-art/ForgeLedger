@@ -202,6 +202,11 @@ local function saveSession(s)
     vendor = s.vendor or 0, mobs = s.mobs or 0, n = s.n or 0, xp = s.xp or 0, zone = s.zone,
     loot = loot, names = s.names or {}, kills = s.kills or {}, subs = s.subs or {}, zones = s.zones or {},
     casts = s.casts or {}, inst = s.inst or {},
+    rares = (function()
+      local out = {}
+      for id in pairs(s.rares or {}) do out[#out + 1] = id end
+      return out
+    end)(),
     src = ns.Farm.PackSources and ns.Farm.PackSources(s) or {}, info = s.meta or {},
     reals = s.reals or 0, used = used,
     rolls = ns.Farm.PackRolls and ns.Farm.PackRolls(s) or {},
@@ -450,6 +455,12 @@ local function learnUnit(unit)
   if not name or name == "" then return end
   local typ, id = guidParts(guid)
   if (typ == "Creature" or typ == "Vehicle") and id > 0 then srcNames[typ .. id] = name end
+  -- what the game calls a rare (the app groups them, owner's ask 1.71.0)
+  local class = UnitClassification and plain(UnitClassification(unit))
+  if typ == "Creature" and id > 0 and (class == "rare" or class == "rareelite") then
+    local s = o().s
+    if s then s.rares = s.rares or {}; s.rares[id] = true end
+  end
 end
 
 local function onLootWindow()
