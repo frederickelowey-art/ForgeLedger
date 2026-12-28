@@ -2409,7 +2409,8 @@ local function build()
   navButton(navP, "market", "Market", "Interface\\Icons\\INV_Misc_Coin_17", -212)
   navButton(navP, "farm", "Farm", "Interface\\Icons\\INV_Misc_Bag_10", -280)
   navButton(navP, "arbitrage", "Arbitrage", "Interface\\Icons\\INV_Misc_Coin_04", -348)
-  navButton(navP, "scans", "Scans", "Interface\\Icons\\INV_Misc_Coin_02", -416)
+  navButton(navP, "routes", "Ore routes", "Interface\\Icons\\INV_Pick_02", -416)
+  navButton(navP, "scans", "Scans", "Interface\\Icons\\INV_Misc_Coin_02", -484)
   local center = panel(body)
   center:SetPoint("TOPLEFT", l, "TOPRIGHT", PAD, 0)
   center:SetPoint("BOTTOMRIGHT", navP, "BOTTOMLEFT", -PAD, 0)
@@ -2423,6 +2424,7 @@ local function build()
   buildFarmLeft(body, l)
   buildArb(center)
   buildArbDetail(body, l)
+  if ns.BuildRoutesPage then ns.BuildRoutesPage(body, l, center) end      -- Minimap.lua, over the left panel and the page
   F:SetScript("OnShow", function() ns.Refresh() end)
 end
 
@@ -2449,7 +2451,9 @@ function ns.Refresh()
   fm.left:SetShown(state.page == "farm")
   ab.frame:SetShown(state.page == "arbitrage")
   ab.detail:SetShown(state.page == "arbitrage")
-  left.frame:SetShown(state.page ~= "scans" and state.page ~= "market" and state.page ~= "farm" and state.page ~= "arbitrage")
+  left.frame:SetShown(state.page ~= "scans" and state.page ~= "market" and state.page ~= "farm" and state.page ~= "arbitrage"
+    and state.page ~= "routes")
+  if ns.ShowRoutesPage then ns.ShowRoutesPage(state.page == "routes") end
   if state.page == "crafts" then
     ns.RefreshCraftsPage(); ns.RefreshLeft()
   elseif state.page == "leveling" then
@@ -2464,7 +2468,7 @@ function ns.Refresh()
   elseif state.page == "arbitrage" then
     ab.all = nil
     ns.RefreshArb()
-  else
+  elseif state.page ~= "routes" then
     ns.RefreshScans()
   end
 end
@@ -2506,7 +2510,8 @@ for _, e in ipairs({ "TRAIT_CONFIG_UPDATED", "TRAIT_TREE_CHANGED", "TRAIT_NODE_C
 end
 ev:RegisterEvent("BAG_UPDATE_DELAYED")   -- bags changed: redo the shopping list's check marks
 ev:SetScript("OnEvent", function(_, event)
-  if not (F and F:IsShown() and state.page ~= "scans" and state.page ~= "market" and state.page ~= "arbitrage") then return end
+  if not (F and F:IsShown() and state.page ~= "scans" and state.page ~= "market" and state.page ~= "arbitrage"
+    and state.page ~= "routes") then return end
   if state.page == "farm" then ns.Refresh(); return end
   if event == "BAG_UPDATE_DELAYED" then
     if state.page == "queue" then ns.RefreshQueue() end

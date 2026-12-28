@@ -482,6 +482,531 @@ do
     if opts().range and not tracking then ns.say("it shows while Find Minerals is on.") end
   end
 
+  -- ---------------------------------------------------------------- farming routes (owner's ask, 1.67.0)
+  -- A loop per zone you pick that passes within sight of every recorded spot: Find Minerals shows a vein from rangeYards()
+  -- away, so the loop only has to come within 80% of that. First a short tour of all the spots (nearest next, then 2-opt
+  -- and moving single stops), then stops are dropped, the biggest saving first, as long as every spot stays within
+  -- sight of the line. Straight lines: the game gives addons no terrain. Kept in ForgeLedgerAccount.oreRoutes[map] =
+  -- { on, pts = "x:y;x:y...", len, spots, within }; a route only changes when you rebuild it.
+  local SIGHT, ROUTE = 0.8, { 1, 0.42, 0.80 }
+
+  local function routes()
+    ForgeLedgerAccount = ForgeLedgerAccount or {}
+    ForgeLedgerAccount.oreRoutes = ForgeLedgerAccount.oreRoutes or {}
+    return ForgeLedgerAccount.oreRoutes
+  end
+
+  local function zoneSpots(map)
+    local out = {}
+    for _, s in ipairs(mySpots()) do if s.map == map then out[#out + 1] = s end end
+    local mine = #out
+    for _, s in ipairs(packageSpots(map) or {}) do out[#out + 1] = s end
+    return out, mine
+  end
+
+  local function dist(a, b) return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2) end
+
+  -- how far a place is from the line between two stops
+  local function off(p, a, b)
+    local vx, vy = b.x - a.x, b.y - a.y
+    local l = vx * vx + vy * vy
+    local t = l == 0 and 0 or math.max(0, math.min(1, ((p.x - a.x) * vx + (p.y - a.y) * vy) / l))
+    return math.sqrt((p.x - a.x - t * vx) ^ 2 + (p.y - a.y - t * vy) ^ 2)
+  end
+
+  local function loopLength(t)
+    local sum = 0
+    for i = 1, #t do sum = sum + dist(t[i], t[i % #t + 1]) end
+    return sum
+  end
+
+  -- long work is spread over frames
+  local began = 0
+  local function breathe()
+    if debugprofilestop() - began > 8 then coroutine.yield() end
+  end
+
+  local function improve(t)
+    local n = #t
+    local changed, rounds = true, 0
+    while changed and rounds < 40 do
+      changed, rounds = false, rounds + 1
+      for i = 1, n - 2 do                        -- 2-opt: uncross two lines
+        breathe()
+        for j = i + 2, n do
+          if not (i == 1 and j == n) then
+            local a, b, c, d = t[i], t[i + 1], t[j], t[j % n + 1]
+            if dist(a, c) + dist(b, d) < dist(a, b) + dist(c, d) - 0.01 then
+              local lo, hi = i + 1, j
+              while lo < hi do t[lo], t[hi] = t[hi], t[lo]; lo, hi = lo + 1, hi - 1 end
+              changed = true
+            end
+          end
+        end
+      end
+      if n >= 4 then
+        for i = 1, n do                          -- one stop to a better place
+          breathe()
+          local p, a, b = t[i], t[(i - 2) % n + 1], t[i % n + 1]
+          local gain = dist(a, p) + dist(p, b) - dist(a, b)
+          local after, best
+          for j = 1, n do
+            local k = j % n + 1
+            if j ~= i and k ~= i then
+              local cost = dist(t[j], p) + dist(p, t[k]) - dist(t[j], t[k])
+              if cost < gain - 0.01 and (not best or cost < best) then best, after = cost, t[j] end
+            end
+          end
+          if after then
+            table.remove(t, i)
+            for j = 1, #t do
+              if t[j] == after then table.insert(t, j + 1, p); break end
+            end
+            changed = true
+          end
+        end
+      end
+    end
+  end
+
+  local function sees(t, spotsHere, within)
+    for _, p in ipairs(spotsHere) do
+      local ok = false
+      for i = 1, #t do
+        if off(p, t[i], t[i % #t + 1]) <= within then ok = true; break end
+      end
+      if not ok then return false end
+    end
+    return true
+  end
+
+  -- drop the stop that saves the most while every spot stays in sight; false when none can go
+  local function dropOne(t, spotsHere, within)
+    local n = #t
+    if n <= 3 then return false end
+    local seen, count = {}, {}
+    for i = 1, n do
+      breathe()
+      seen[i] = {}
+      for k, p in ipairs(spotsHere) do
+        if off(p, t[i], t[i % n + 1]) <= within then seen[i][k] = true; count[k] = (count[k] or 0) + 1 end
+      end
+    end
+    local best, at
+    for i = 1, n do
+      breathe()
+      local h = (i - 2) % n + 1
+      local a, b = t[h], t[i % n + 1]
+      local save = dist(a, t[i]) + dist(t[i], b) - dist(a, b)
+      if not best or save > best then
+        local ok = true
+        for k, p in ipairs(spotsHere) do
+          local left = (count[k] or 0) - (seen[h][k] and 1 or 0) - (seen[i][k] and 1 or 0)
+          if left < 1 and off(p, a, b) > within then ok = false; break end
+        end
+        if ok then best, at = save, i end
+      end
+    end
+    if not at then return false end
+    table.remove(t, at)
+    return true
+  end
+
+  -- places in yards -> the loop's stops
+  local function plan(spotsHere, within)
+    local left = {}
+    for _, p in ipairs(spotsHere) do             -- spots within 30 yards of another need no stop of their own
+      local near30 = false
+      for _, q in ipairs(left) do if dist(p, q) <= 30 then near30 = true; break end end
+      if not near30 then left[#left + 1] = p end
+    end
+    local t = { table.remove(left, 1) }
+    while #left > 0 do
+      breathe()
+      local best, at
+      for i, p in ipairs(left) do
+        local d = dist(p, t[#t])
+        if not best or d < best then best, at = d, i end
+      end
+      t[#t + 1] = table.remove(left, at)
+    end
+    improve(t)
+    for _ = 1, 3 do
+      while dropOne(t, spotsHere, within) do end
+      local again = {}
+      for i, p in ipairs(t) do again[i] = p end
+      improve(again)
+      if loopLength(again) < loopLength(t) - 1 and sees(again, spotsHere, within) then t = again else break end
+    end
+    return t
+  end
+
+  local lines = {}                               -- [map] = the loop's stops as places, for drawing
+  local function stops(map)
+    local r = routes()[map]
+    if not r or not r.pts then return nil end
+    if lines[map] and lines[map].from == r.pts then return lines[map] end
+    local out = { from = r.pts }
+    for x, y in r.pts:gmatch("([%d%.]+):([%d%.]+)") do
+      local p = { map = map, x = tonumber(x), y = tonumber(y) }
+      p.land, p.north, p.west = world(map, p.x, p.y)
+      out[#out + 1] = p
+    end
+    lines[map] = out
+    return out
+  end
+
+  local working                                  -- the zone being worked out
+  local worker = CreateFrame("Frame")
+  worker:Hide()
+  local function buildRoute(map)
+    if working then return end
+    local list, mine = zoneSpots(map)
+    local w, h = C_Map.GetMapWorldSize(map)
+    if not w or not h or w <= 0 or h <= 0 then ns.say("the game gives no size for this map, so no route."); return end
+    local places = {}
+    for i, s in ipairs(list) do places[i] = { x = s.x * w, y = s.y * h } end
+    if #places < 3 then return end
+    local within = rangeYards() * SIGHT
+    working = map
+    local co = coroutine.create(function()
+      local t = plan(places, within)
+      if #t < 3 then return nil end
+      local pts = {}
+      for i, p in ipairs(t) do pts[i] = string.format("%.5f:%.5f", p.x / w, p.y / h) end
+      return table.concat(pts, ";"), loopLength(t)
+    end)
+    worker:SetScript("OnUpdate", function(self)
+      began = debugprofilestop()
+      local ok, pts, len = coroutine.resume(co)
+      if ok and coroutine.status(co) ~= "dead" then return end
+      self:Hide()
+      working = nil
+      if ok and pts then
+        routes()[map] = { on = true, pts = pts, len = math.floor(len + 0.5), spots = mine, within = math.floor(within) }
+      elseif ok then
+        ns.say("the spots there are too close together for a loop.")
+      else
+        ns.say("the route couldn't be worked out: " .. tostring(pts))
+      end
+      if ns.RefreshRoutesPage then ns.RefreshRoutesPage() end
+    end)
+    worker:Show()
+    if ns.RefreshRoutesPage then ns.RefreshRoutesPage() end
+  end
+
+  -- the part of a line inside the minimap
+  local function clip(x1, y1, x2, y2, round, half, tall)
+    local dx, dy = x2 - x1, y2 - y1
+    local lo, hi = 0, 1
+    if round then
+      local a, b, c = dx * dx + dy * dy, 2 * (x1 * dx + y1 * dy), x1 * x1 + y1 * y1 - half * half
+      local d = b * b - 4 * a * c
+      if a == 0 or d <= 0 then return nil end
+      d = math.sqrt(d)
+      lo, hi = math.max(0, (-b - d) / (2 * a)), math.min(1, (-b + d) / (2 * a))
+    else
+      for _, e in ipairs({ { -dx, x1 + half }, { dx, half - x1 }, { -dy, y1 + tall }, { dy, tall - y1 } }) do
+        if e[1] == 0 then
+          if e[2] < 0 then return nil end
+        elseif e[1] < 0 then lo = math.max(lo, e[2] / e[1])
+        else hi = math.min(hi, e[2] / e[1]) end
+      end
+    end
+    if lo >= hi then return nil end
+    return x1 + lo * dx, y1 + lo * dy, x1 + hi * dx, y1 + hi * dy
+  end
+
+  local strokes, used = {}, 0
+  local function stroke(x1, y1, x2, y2, thick, alpha)
+    used = used + 1
+    local l = strokes[used]
+    if not l then
+      l = canvas:CreateLine(nil, "BORDER")
+      strokes[used] = l
+    end
+    l:SetThickness(thick)
+    l:SetColorTexture(ROUTE[1], ROUTE[2], ROUTE[3], alpha)
+    l:SetStartPoint("CENTER", canvas, x1, y1)
+    l:SetEndPoint("CENTER", canvas, x2, y2)
+    l:Show()
+  end
+
+  -- an arrowhead at a place, pointing along (ux, uy)
+  local function arrow(x, y, ux, uy, size, alpha)
+    stroke(x, y, x - (ux + uy * 0.8) * size, y - (uy - ux * 0.8) * size, 2, alpha)
+    stroke(x, y, x - (ux - uy * 0.8) * size, y - (uy + ux * 0.8) * size, 2, alpha)
+  end
+
+  local function drawRoutes()
+    used = 0
+    local view = C_Minimap and C_Minimap.GetViewRadius and C_Minimap.GetViewRadius()
+    local any = false
+    for _, r in pairs(routes()) do if r.on then any = true; break end end
+    if any and view and view > 0 and Minimap:IsVisible() and ns.MyProfessions()[186] and locate() then
+      local half = Minimap:GetWidth() / 2
+      local scale = half / view
+      local tall = half - math.max(0, (select(3, Minimap:GetHitRectInsets())) or 0)
+      local round = (GetMinimapShape and GetMinimapShape() or "ROUND") ~= "SQUARE"
+      local cs, sn = 1, 0
+      if GetCVar("rotateMinimap") == "1" then
+        local facing = GetPlayerFacing()
+        if not facing or secret(facing) then cs = nil else cs, sn = math.cos(facing), math.sin(facing) end
+      end
+      for map, r in pairs(routes()) do
+        local t = cs and r.on and stops(map)
+        if t and #t >= 3 then
+          local px, best, bx, by = {}, nil, nil, nil
+          for i, p in ipairs(t) do
+            local e, n = offset(p)
+            if not e then px = nil; break end      -- on another continent
+            px[i] = { (e * cs + n * sn) * scale, (n * cs - e * sn) * scale }
+          end
+          if px then
+            local every = view / 2.5 * scale       -- arrows, at fixed places along the loop
+            local walked = 0
+            for i = 1, #px do
+              local a, b = px[i], px[i % #px + 1]
+              local dx, dy = b[1] - a[1], b[2] - a[2]
+              local len = math.sqrt(dx * dx + dy * dy)
+              local x1, y1, x2, y2 = clip(a[1], a[2], b[1], b[2], round, half, tall)
+              if x1 then stroke(x1, y1, x2, y2, 2, 0.8) end
+              if len > 0 then
+                local ux, uy = dx / len, dy / len
+                if x1 then
+                  local at = every - walked % every
+                  while at < len do
+                    local ax, ay = a[1] + ux * at, a[2] + uy * at
+                    if (round and ax * ax + ay * ay < (half - 11) ^ 2)
+                      or (not round and math.abs(ax) < half - 11 and math.abs(ay) < tall - 11) then
+                      arrow(ax, ay, ux, uy, 6, 1)
+                    end
+                    at = at + every
+                  end
+                end
+                -- the nearest place on the loop to you
+                local k = math.max(0, math.min(1, -(a[1] * dx + a[2] * dy) / (len * len)))
+                local cx, cy = a[1] + k * dx, a[2] + k * dy
+                local d = cx * cx + cy * cy
+                if not best or d < best then best, bx, by = d, cx, cy end
+              end
+              walked = walked + len
+            end
+            -- none of it on the minimap: an arrow by your character points to the nearest part
+            local far = best and math.sqrt(best) or 0
+            local gone = round and far > half or (not round and (math.abs(bx or 0) > half or math.abs(by or 0) > tall))
+            if map == me.map and best and gone then
+              local ux, uy = bx / far, by / far
+              stroke(ux * 22, uy * 22, ux * 50, uy * 50, 2, 1)
+              arrow(ux * 50, uy * 50, ux, uy, 8, 1)
+            end
+          end
+        end
+      end
+    end
+    for i = used + 1, #strokes do strokes[i]:Hide() end
+  end
+
+  local function guardRoutes()
+    local ok, err = pcall(drawRoutes)
+    if not ok then
+      for _, l in ipairs(strokes) do l:Hide() end
+      if ns.debug then ns.say("routes: " .. tostring(err)) end
+    end
+  end
+
+  -- the window's Routes page: the zones on the left, the chosen one's loop over its map on the right
+  local rp = { rows = {}, offset = 0, dots = {}, strokes = {}, tiles = {} }
+  local LISTED, PV = 17, 560
+
+  local function zones()
+    local seen, out = {}, {}
+    local function add(map)
+      if not map or seen[map] then return end
+      seen[map] = true
+      local list, mine = zoneSpots(map)
+      if #list == 0 then return end
+      local info = C_Map.GetMapInfo(map)
+      out[#out + 1] = { map = map, name = info and info.name or ("Map " .. map), n = #list, mine = mine }
+    end
+    for _, s in ipairs(mySpots()) do add(s.map) end
+    local p = ForeverGatherCommunityData
+    if type(p) == "table" and type(p.zones) == "table" then for map in pairs(p.zones) do add(tonumber(map)) end end
+    table.sort(out, function(a, b) if a.n ~= b.n then return a.n > b.n end; return a.name < b.name end)
+    return out
+  end
+
+  local function toggleRoute(map)
+    local r = routes()[map]
+    if r and r.pts then r.on = not r.on; ns.RefreshRoutesPage() else buildRoute(map) end
+  end
+
+  function ns.BuildRoutesPage(body, from, to)
+    local U = ns.UI
+    local C, text = U.C, U.text
+    local p = U.panel(body)
+    p:SetPoint("TOPLEFT", from, "TOPLEFT"); p:SetPoint("BOTTOMRIGHT", to, "BOTTOMRIGHT")
+    p:SetFrameLevel(to:GetFrameLevel() + 20)
+    p:Hide()
+    rp.frame = p
+    local title = U.section(p, "Ore routes", "Pick zones: each gets a loop on the minimap that keeps every recorded spot in sight")
+    title:SetPoint("TOPLEFT", 14, -12); title:SetPoint("RIGHT", -14, 0)
+    for i = 1, LISTED do
+      local b = CreateFrame("Button", nil, p)
+      b:SetSize(370, 28); b:SetPoint("TOPLEFT", 14, -48 - (i - 1) * 29)
+      b.bg = U.tex(b, C.stripe); b.bg:SetAllPoints()
+      b.name = text(b, "GameFontHighlight", C.text, 12); b.name:SetPoint("LEFT", 10, 0); b.name:SetWidth(170)
+      b.n = text(b, "GameFontHighlightSmall", C.muted); b.n:SetPoint("LEFT", 186, 0); b.n:SetWidth(76)
+      b.on = U.flatButton(b, "", 92, 22, function(self) rp.sel = self.map; toggleRoute(self.map) end)
+      b.on:SetPoint("RIGHT", -4, 0)
+      b:SetScript("OnClick", function(self) rp.sel = self.map; ns.RefreshRoutesPage() end)
+      rp.rows[i] = b
+    end
+    p:EnableMouseWheel(true)
+    p:SetScript("OnMouseWheel", function(_, d) rp.offset = math.max(0, rp.offset - d * 3); ns.RefreshRoutesPage() end)
+    rp.none = text(p, "GameFontHighlight", C.muted, 12)
+    rp.none:SetPoint("TOPLEFT", 24, -56); rp.none:SetText("No ore spots recorded yet: mine a few veins first.")
+
+    rp.head = text(p, "GameFontHighlight", C.title, 13); rp.head:SetPoint("TOPLEFT", 400, -50)
+    rp.info = text(p, "GameFontHighlightSmall", C.muted); rp.info:SetPoint("TOPLEFT", 400, -70); rp.info:SetWidth(PV)
+    rp.back = U.panel(p); rp.back:SetPoint("TOPLEFT", 400, -92); rp.back:SetSize(PV, PV * 2 / 3)
+    rp.back:SetClipsChildren(true)
+    rp.art = CreateFrame("Frame", nil, rp.back); rp.art:SetAllPoints()
+    rp.over = CreateFrame("Frame", nil, rp.back); rp.over:SetAllPoints()
+    rp.over:SetFrameLevel(rp.art:GetFrameLevel() + 2)
+    rp.rebuild = U.flatButton(p, "Rebuild", 150, 24, function() if rp.sel then buildRoute(rp.sel) end end)
+    rp.rebuild:SetPoint("TOPLEFT", rp.back, "BOTTOMLEFT", 0, -10)
+    rp.turn = U.flatButton(p, "Other way round", 130, 24, function()
+      local r = rp.sel and routes()[rp.sel]
+      if not (r and r.pts) then return end
+      local back = {}
+      for q in r.pts:gmatch("[^;]+") do table.insert(back, 1, q) end
+      r.pts = table.concat(back, ";")
+      ns.RefreshRoutesPage()
+    end)
+    rp.turn:SetPoint("LEFT", rp.rebuild, "RIGHT", 8, 0)
+    rp.foot = text(p, "GameFontHighlightSmall", C.dim)
+    rp.foot:SetPoint("BOTTOMLEFT", 14, 10); rp.foot:SetPoint("BOTTOMRIGHT", -14, 10)
+    rp.foot:SetWordWrap(true); rp.foot:SetHeight(28); rp.foot:SetJustifyV("BOTTOM")
+    rp.foot:SetText("The lines are straight: ride round cliffs, lava and water and join the loop again behind them. " ..
+      "A route stays as it is until you rebuild it. Shown on the minimap to characters with Mining.")
+  end
+
+  local function preview(map)
+    local U = ns.UI
+    for _, t in ipairs(rp.tiles) do t:Hide() end
+    for _, t in ipairs(rp.dots) do t:Hide() end
+    for _, l in ipairs(rp.strokes) do l:Hide() end
+    rp.back:SetShown(map ~= nil)
+    if not map then return end
+    local w, h = C_Map.GetMapWorldSize(map)
+    local high = w and h and w > 0 and h > 0 and math.min(400, PV * h / w) or PV * 2 / 3
+    rp.back:SetHeight(high)
+    pcall(function()                             -- the zone's own map behind it, when the game gives it
+      local layer = C_Map.GetMapArtLayers(map)[1]
+      local files = C_Map.GetMapArtLayerTextures(map, 1)
+      local cols = math.ceil(layer.layerWidth / layer.tileWidth)
+      local sx, sy = PV / layer.layerWidth, high / layer.layerHeight
+      for i, file in ipairs(files) do
+        local t = rp.tiles[i]
+        if not t then t = rp.art:CreateTexture(nil, "ARTWORK"); rp.tiles[i] = t end
+        t:SetTexture(file)
+        t:SetSize(layer.tileWidth * sx, layer.tileHeight * sy)
+        t:ClearAllPoints()
+        t:SetPoint("TOPLEFT", ((i - 1) % cols) * layer.tileWidth * sx, -math.floor((i - 1) / cols) * layer.tileHeight * sy)
+        t:SetAlpha(0.55)
+        t:Show()
+      end
+    end)
+    for i, s in ipairs((zoneSpots(map))) do
+      local t = rp.dots[i]
+      if not t then t = U.tex(rp.over, "#ffffff", "OVERLAY"); t:SetSize(6, 6); rp.dots[i] = t end
+      local o = s.ore
+      t:SetColorTexture(o and o[3] or 1, o and o[4] or 1, o and o[5] or 1, 1)
+      t:ClearAllPoints(); t:SetPoint("CENTER", rp.over, "TOPLEFT", s.x * PV, -s.y * high)
+      t:Show()
+    end
+    local t = stops(map)
+    if not t then return end
+    local n = 0
+    local function line(x1, y1, x2, y2)
+      n = n + 1
+      local l = rp.strokes[n]
+      if not l then
+        l = rp.over:CreateLine(nil, "ARTWORK"); l:SetThickness(2); l:SetColorTexture(ROUTE[1], ROUTE[2], ROUTE[3], 0.95)
+        rp.strokes[n] = l
+      end
+      l:SetStartPoint("TOPLEFT", rp.over, x1, y1); l:SetEndPoint("TOPLEFT", rp.over, x2, y2)
+      l:Show()
+    end
+    for i = 1, #t do
+      local a, b = t[i], t[i % #t + 1]
+      local x1, y1, x2, y2 = a.x * PV, -a.y * high, b.x * PV, -b.y * high
+      line(x1, y1, x2, y2)
+      local len = math.sqrt((x2 - x1) ^ 2 + (y2 - y1) ^ 2)
+      if len > 24 then
+        local ux, uy, mx, my = (x2 - x1) / len, (y2 - y1) / len, (x1 + x2) / 2, (y1 + y2) / 2
+        line(mx, my, mx - (ux + uy * 0.8) * 6, my - (uy - ux * 0.8) * 6)
+        line(mx, my, mx - (ux - uy * 0.8) * 6, my - (uy + ux * 0.8) * 6)
+      end
+    end
+  end
+
+  function ns.RefreshRoutesPage()
+    if not (rp.frame and rp.frame:IsVisible()) then return end
+    local U = ns.UI
+    local C = U.C
+    local list = zones()
+    rp.offset = math.max(0, math.min(rp.offset, #list - LISTED))
+    rp.none:SetShown(#list == 0)
+    local here = C_Map.GetBestMapForUnit("player")
+    local sel
+    for _, z in ipairs(list) do if z.map == rp.sel then sel = z end end
+    if not sel then                              -- the zone you're in, else the one with the most spots
+      for _, z in ipairs(list) do if z.map == here then sel = z end end
+      sel = sel or list[1]
+      rp.sel = sel and sel.map
+    end
+    for i, b in ipairs(rp.rows) do
+      local z = list[i + rp.offset]
+      b:SetShown(z ~= nil)
+      if z then
+        local r = routes()[z.map]
+        b.map, b.on.map = z.map, z.map
+        b.bg:SetColorTexture(U.hex(z == sel and C.sel or i % 2 == 0 and C.stripe or C.panel2))
+        b.name:SetText(z.name .. (z.map == here and "  |cff8b8b93(here)|r" or ""))
+        b.n:SetText(z.n .. (z.n == 1 and " spot" or " spots"))
+        local on = r and r.pts and r.on or false
+        b.on:SetShown(z.n >= 3)
+        b.on.on = on
+        b.on.label:SetText(working == z.map and "Working..." or on and "On minimap" or "Show")
+        U.paint(b.on.label, on and C.gold or C.text)
+        b.on:SetBackdropColor(U.hex(on and C.sel or C.panel2))
+        b.on:SetBackdropBorderColor(U.hex(on and C.gold or C.border))
+      end
+    end
+    local r = sel and routes()[sel.map]
+    local has = r and r.pts
+    rp.head:SetText(sel and sel.name or "")
+    if not sel then rp.info:SetText("")
+    elseif sel.n < 3 then rp.info:SetText("A loop needs at least 3 recorded spots.")
+    elseif has then
+      -- 14 yards a second: a 100% mount
+      rp.info:SetText(string.format("%s yards round, about %d min on a 100%% mount without stops. Passes within %d yards of every spot.",
+        ns.num(r.len or 0), math.max(1, math.floor((r.len or 0) / 14 / 60 + 0.5)), r.within or 0))
+    else rp.info:SetText("No route yet: press Show.") end
+    local new = has and sel.mine - (r.spots or 0) or 0
+    rp.rebuild:SetShown(has and true or false); rp.turn:SetShown(has and true or false)
+    rp.rebuild.label:SetText(new > 0 and "Rebuild (+" .. new .. " new spots)" or "Rebuild")
+    preview(sel and sel.map)
+  end
+
+  function ns.ShowRoutesPage(on)
+    if not rp.frame then return end
+    rp.frame:SetShown(on)
+    if on then ns.RefreshRoutesPage() end
+  end
+
   function ns.RefreshOre()
     if not canvas then return end
     guard(gather)
@@ -507,7 +1032,7 @@ do
       canvas:SetScript("OnUpdate", function(_, elapsed)
         slow, fast = slow + elapsed, fast + elapsed
         if slow >= 1 then slow = 0; guard(gather); guardRing(readTracking) end
-        if fast >= 0.04 then fast = 0; guard(draw); guardRing(drawRing) end
+        if fast >= 0.04 then fast = 0; guard(draw); guardRing(drawRing); guardRoutes() end
       end)
       return
     end

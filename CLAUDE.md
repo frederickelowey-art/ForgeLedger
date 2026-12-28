@@ -151,6 +151,13 @@ that context.
   GatherPath (raised from 100) and Farm Route Planner use on Forever; the first default, 100, was much too small in game
   (owner). `/forgeledger range here` with the mouse on a dot that just appeared measures it (ForgeLedgerAccount.oreRange),
   `range <yards>` / `range reset` set it, `range` toggles. The circle works in game; 185 not confirmed there yet.
+  Ore routes (owner's ask, 1.67.0; Minimap.lua, window page "Ore routes", `/forgeledger routes`): per zone the player picks, a
+  loop on the minimap (pink, arrows for the direction, an arrow by the character to the nearest part when none is on the map)
+  that keeps every recorded spot within 80% of the Find Minerals range of the line: a tour of the spots (nearest next, 2-opt,
+  or-opt), then the stop that saves the most is dropped while all stay in sight. Burning Steppes: 57 spots, 16 stops, 7,123
+  yd instead of 9,139. Worked out in game, spread over frames; kept in ForgeLedgerAccount.oreRoutes[map] {on, pts, len,
+  spots, within} and changed only by Rebuild (never swap a route under the player). Straight lines, no terrain. The page
+  previews the loop over the zone's map art. Not run in game yet; run here with stubbed game calls.
 - `fl/gathering.py`: the Gathering tab (owner's ask): refine or sell raw, for Mining (recipes
   making a "... Bar", plus any craft made only from mined materials: ore, uncrafted stone, Coal,
   Pitchblende, e.g. sharpening stones and blasting powder) and Skinning (Leatherworking recipes curing hides or combining leather).
@@ -482,7 +489,7 @@ that context.
   (dropped after 30 days, mail's lifetime). Chat isn't parsed: the won message has no quantity. The game reads Data.lua only at login or /reload. Minimap button is a plain
   named button on Minimap (EllesmereUI's flyout collects those) plus AddonCompartmentFunc; /forgeledger
   opens the window, and Bindings.xml adds key bindings (Keybindings > AddOns > ForgeLedger; the game
-  loads Bindings.xml itself, a new file needs a full game restart). Lua is checked only by block balance here (no interpreter), so test in game.
+  loads Bindings.xml itself, a new file needs a full game restart). The tests compile every addon file with OBS Studio's lua51.dll when it's installed (1.67.0; ctypes, and code can be run that way with stubbed game calls), but the game's own API still needs testing in game.
 - `fl/whatstraining.py`: reads the What's Training addon (MIT) from the owner's Forever install
   (registry InstallPath, D:\Battlenet\World of Warcraft\_forever_ on their PC): its
   `Crafting/Recipes/Camelot` files ("camelot" = Forever's game type) give per spell the learn
