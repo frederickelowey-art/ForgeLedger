@@ -1186,6 +1186,15 @@ class GrindTests(unittest.TestCase):
         self.assertEqual(rares.parse("X = {\n\t[8978] = { zoneID = 1, artID = { 2 } }; --Thauris Balgarr\n"
                                      "\t[17075] = { zoneID = 0 };\n}"), {8978: "Thauris Balgarr", 17075: ""})
         self.assertEqual(rares.known([]), {})
+        from fl import addon, terrain
+        self.assertEqual(terrain.parse('X:AddMinimapTiles("forever", 0, "2260=204587,2324=204627")\nX:AddMinimapTiles("tbc", 1, "1=2")'),
+                         {0: "2260=204587,2324=204627"})
+        self.assertEqual((terrain.lua([]), terrain.stamp([])), ("", None))
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / terrain.LIST
+            f.parent.mkdir(parents=True)
+            f.write_text('M:AddMinimapTiles("forever", 2991, "5=6,7=8")', "utf-8")
+            self.assertEqual(addon.parse_saved(terrain.lua([d]))["ForgeLedgerTerrain"], {2991: "5=6,7=8"})
         # the Farm view's order (1.69.0): by average value, by count, by name; item-only columns keep the worth order
         gs = list(got.values())
         order = lambda key, desc: [(g["k"], g["name"]) for g in grind.sort_sources(gs, key, desc)]

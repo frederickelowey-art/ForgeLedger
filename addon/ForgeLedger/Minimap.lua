@@ -521,6 +521,53 @@ do
     return out
   end
 
+  -- areas you painted as unpathable (owner's ask, 1.72.0): the map as a grid COLS wide, the painted cells kept in
+  -- ForgeLedgerAccount.oreBlocked[map] = "row:from-to;row:from-to..."
+  local COLS = 128
+  local areas = {}                               -- [map] = { rows, cells = { [row * COLS + column] = true }, n, sum }
+  local function area(map)
+    if areas[map] then return areas[map] end
+    local w, h = C_Map.GetMapWorldSize(map)
+    if not w or not h or w <= 0 or h <= 0 then return nil end
+    local a = { rows = math.max(1, math.floor(COLS * h / w + 0.5)), cells = {}, n = 0, sum = 0 }
+    local saved = ForgeLedgerAccount and ForgeLedgerAccount.oreBlocked and ForgeLedgerAccount.oreBlocked[map]
+    for row, from, to in (saved or ""):gmatch("(%d+):(%d+)%-(%d+)") do
+      for c = tonumber(from), math.min(COLS - 1, tonumber(to)) do
+        local i = tonumber(row) * COLS + c
+        if tonumber(row) < a.rows and not a.cells[i] then a.cells[i] = true; a.n = a.n + 1; a.sum = a.sum + i * i end
+      end
+    end
+    areas[map] = a
+    return a
+  end
+
+  local function setCell(a, i, on)
+    if (a.cells[i] or false) == on then return false end
+    a.cells[i] = on or nil
+    a.n, a.sum = a.n + (on and 1 or -1), a.sum + (on and 1 or -1) * i * i
+    return true
+  end
+
+  local function eachRun(a, fn)                  -- fn(row, first column, last column) for every painted stretch
+    if a.n == 0 then return end
+    for row = 0, a.rows - 1 do
+      local from
+      for c = 0, COLS do
+        local on = c < COLS and a.cells[row * COLS + c]
+        if on and not from then from = c elseif not on and from then fn(row, from, c - 1); from = nil end
+      end
+    end
+  end
+
+  local function saveArea(map)
+    local a, out = area(map), {}
+    if not a then return end
+    eachRun(a, function(row, from, to) out[#out + 1] = row .. ":" .. from .. "-" .. to end)
+    ForgeLedgerAccount = ForgeLedgerAccount or {}
+    ForgeLedgerAccount.oreBlocked = ForgeLedgerAccount.oreBlocked or {}
+    ForgeLedgerAccount.oreBlocked[map] = #out > 0 and table.concat(out, ";") or nil
+  end
+
   -- the ones a route is for, and a mark that changes when they do
   local function active(map)
     local out, sum = {}, 0
@@ -530,7 +577,8 @@ do
         sum = sum + s.x * 7919 + s.y * 104729
       end
     end
-    return out, string.format("%d:%.2f", #out, sum)
+    local a = area(map)
+    return out, string.format("%d:%.2f", #out, sum) .. (a and a.n > 0 and string.format(":%d:%.0f", a.n, a.sum) or "")
   end
 
   -- twice the area inside a loop; the sign says which way round it goes
@@ -543,7 +591,7 @@ do
     return a
   end
 
-  local function dist(a, b) return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2) end
+  local function flat(a, b) return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2) end
 
   -- how far a place is from the line between two stops
   local function off(p, a, b)
@@ -553,16 +601,163 @@ do
     return math.sqrt((p.x - a.x - t * vx) ^ 2 + (p.y - a.y - t * vy) ^ 2)
   end
 
-  local function loopLength(t)
-    local sum = 0
-    for i = 1, #t do sum = sum + dist(t[i], t[i % #t + 1]) end
-    return sum
-  end
-
   -- long work is spread over frames
   local began = 0
   local function breathe()
     if debugprofilestop() - began > 8 then coroutine.yield() end
+  end
+
+  -- ways round the painted areas, while a route is worked out: net = { cells, rows, cw, ch (a cell in yards), legs, fields };
+  -- nil when the zone has none, and then every way is the straight line
+  local net
+  local function cellOf(p)
+    return math.max(0, math.min(net.rows - 1, math.floor(p.y / net.ch))) * COLS
+      + math.max(0, math.min(COLS - 1, math.floor(p.x / net.cw)))
+  end
+  local function middle(i) return { x = (i % COLS + 0.5) * net.cw, y = (math.floor(i / COLS) + 0.5) * net.ch } end
+
+  local function clear(a, b)                     -- nothing painted on the straight line
+    local dx, dy = b.x - a.x, b.y - a.y
+    local n = math.max(1, math.ceil(math.max(math.abs(dx) / net.cw, math.abs(dy) / net.ch) * 4))
+    for i = 0, n do
+      if net.cells[cellOf({ x = a.x + dx * i / n, y = a.y + dy * i / n })] then return false end
+    end
+    return true
+  end
+
+  -- the shortest ways over the grid from a cell to every other: [cell + 1] = the cell before it, false = can't be reached
+  local STEPS = { { 1, 0, 5 }, { -1, 0, 5 }, { 0, 1, 5 }, { 0, -1, 5 }, { 1, 1, 7 }, { 1, -1, 7 }, { -1, 1, 7 }, { -1, -1, 7 } }
+  local function field(start)
+    if net.fields[start] then return net.fields[start] end
+    local cells, rows = net.cells, net.rows
+    local from, best = {}, {}
+    for i = 1, rows * COLS do from[i] = false; best[i] = math.huge end
+    from[start + 1], best[start + 1] = start, 0
+    local lists, d, last = { [0] = { start } }, 0, 0
+    while d <= last do
+      local list = lists[d]
+      if list then
+        breathe()
+        lists[d] = nil
+        for _, i in ipairs(list) do
+          if best[i + 1] == d then
+            local c = i % COLS
+            local row = (i - c) / COLS
+            for _, s in ipairs(STEPS) do
+              local x, y = c + s[1], row + s[2]
+              if x >= 0 and x < COLS and y >= 0 and y < rows then
+                local j, nd = y * COLS + x, d + s[3]
+                -- not diagonally past a painted corner
+                if nd < best[j + 1] and not cells[j]
+                  and (s[3] == 5 or not (cells[row * COLS + x] or cells[y * COLS + c])) then
+                  best[j + 1], from[j + 1] = nd, i
+                  lists[nd] = lists[nd] or {}
+                  table.insert(lists[nd], j)
+                  if nd > last then last = nd end
+                end
+              end
+            end
+          end
+        end
+      end
+      d = d + 1
+    end
+    net.fields[start] = from
+    return from
+  end
+
+  -- the way from one stop to the next: its corners, and its length
+  local function leg(a, b)
+    local known = net.legs[a] and net.legs[a][b]
+    if known then return known end
+    breathe()
+    local way = { a, b, len = flat(a, b) }
+    if a ~= b and not clear(a, b) then
+      local from, first, i = field(cellOf(a)), cellOf(a), cellOf(b)
+      if from[i + 1] == false then
+        way.len = 1e6 + way.len
+      else
+        local path = { b }
+        while true do
+          path[#path + 1] = middle(i)
+          if i == first then break end
+          i = from[i + 1]
+        end
+        path[#path + 1] = a
+        way = { len = 0 }
+        local k = #path                          -- pulled tight, from a
+        way[1] = a
+        while k > 1 do
+          local j = k - 1
+          while j > 1 and clear(path[k], path[j - 1]) do j = j - 1 end
+          way[#way + 1] = path[j]
+          way.len = way.len + flat(path[k], path[j])
+          k = j
+        end
+      end
+    end
+    local back = { len = way.len }
+    for i = #way, 1, -1 do back[#back + 1] = way[i] end
+    net.legs[a], net.legs[b] = net.legs[a] or {}, net.legs[b] or {}
+    net.legs[a][b], net.legs[b][a] = way, back
+    return way
+  end
+
+  local function dist(a, b) return net and leg(a, b).len or flat(a, b) end
+
+  -- how far a place is from the way between two stops
+  local function away(p, a, b)
+    if not net then return off(p, a, b) end
+    local way, best = leg(a, b), math.huge
+    for i = 1, #way - 1 do best = math.min(best, off(p, way[i], way[i + 1])) end
+    return best
+  end
+
+  -- where to stand for every place: itself, or the nearest unpainted ground within sight of it when it's painted over or cut
+  -- off. -> the places that can be seen, a stop for each
+  local function standing(places, within)
+    if not net then return places, places end
+    local function nearest(p, ground)
+      breathe()
+      local best, at
+      for i = 0, net.rows * COLS - 1 do
+        if not net.cells[i] and (not ground or ground[i + 1]) then
+          local d = ((i % COLS + 0.5) * net.cw - p.x) ^ 2 + ((math.floor(i / COLS) + 0.5) * net.ch - p.y) ^ 2
+          if not best or d < best then best, at = d, i end
+        end
+      end
+      return at and best <= within * within and at or nil
+    end
+    -- painting can cut the zone in parts: the one with the most places counts
+    local parts, main = {}, nil
+    for _, p in ipairs(places) do
+      local i = cellOf(p)
+      if net.cells[i] then i = nearest(p) end
+      local mine
+      for _, part in ipairs(parts) do if i and part.ground[i + 1] then mine = part end end
+      if i and not mine then mine = { ground = field(i), n = 0 }; parts[#parts + 1] = mine end
+      if mine then
+        mine.n = mine.n + 1
+        if not main or mine.n > main.n then main = mine end
+      end
+    end
+    local seen, stand = {}, {}
+    for _, p in ipairs(main and places or {}) do
+      local q = p
+      if not main.ground[cellOf(p) + 1] then
+        local i = nearest(p, main.ground)
+        q = i and middle(i)
+      end
+      if q then seen[#seen + 1] = p; stand[#stand + 1] = q end
+    end
+    net.ground = main and main.ground
+    return seen, stand
+  end
+
+  local function loopLength(t)
+    local sum = 0
+    for i = 1, #t do sum = sum + dist(t[i], t[i % #t + 1]) end
+    return sum
   end
 
   local function improve(t)
@@ -575,7 +770,9 @@ do
         for j = i + 2, n do
           if not (i == 1 and j == n) then
             local a, b, c, d = t[i], t[i + 1], t[j], t[j % n + 1]
-            if dist(a, c) + dist(b, d) < dist(a, b) + dist(c, d) - 0.01 then
+            local now = dist(a, b) + dist(c, d) - 0.01
+            -- (the straight lines first: a way round is never shorter)
+            if flat(a, c) + flat(b, d) < now and dist(a, c) + dist(b, d) < now then
               local lo, hi = i + 1, j
               while lo < hi do t[lo], t[hi] = t[hi], t[lo]; lo, hi = lo + 1, hi - 1 end
               changed = true
@@ -592,8 +789,11 @@ do
           for j = 1, n do
             local k = j % n + 1
             if j ~= i and k ~= i then
-              local cost = dist(t[j], p) + dist(p, t[k]) - dist(t[j], t[k])
-              if cost < gain - 0.01 and (not best or cost < best) then best, after = cost, t[j] end
+              local limit = math.min(gain - 0.01, best or math.huge)
+              if flat(t[j], p) + flat(p, t[k]) - dist(t[j], t[k]) < limit then
+                local cost = dist(t[j], p) + dist(p, t[k]) - dist(t[j], t[k])
+                if cost < limit then best, after = cost, t[j] end
+              end
             end
           end
           if after then
@@ -612,7 +812,7 @@ do
     for _, p in ipairs(spotsHere) do
       local ok = false
       for i = 1, #t do
-        if off(p, t[i], t[i % #t + 1]) <= within then ok = true; break end
+        if away(p, t[i], t[i % #t + 1]) <= within then ok = true; break end
       end
       if not ok then return false end
     end
@@ -628,7 +828,7 @@ do
       breathe()
       seen[i] = {}
       for k, p in ipairs(spotsHere) do
-        if off(p, t[i], t[i % n + 1]) <= within then seen[i][k] = true; count[k] = (count[k] or 0) + 1 end
+        if away(p, t[i], t[i % n + 1]) <= within then seen[i][k] = true; count[k] = (count[k] or 0) + 1 end
       end
     end
     local best, at
@@ -636,12 +836,13 @@ do
       breathe()
       local h = (i - 2) % n + 1
       local a, b = t[h], t[i % n + 1]
-      local save = dist(a, t[i]) + dist(t[i], b) - dist(a, b)
-      if not best or save > best then
+      local save = dist(a, t[i]) + dist(t[i], b)
+      if not best or save - flat(a, b) > best then save = save - dist(a, b) else save = nil end
+      if save and (not best or save > best) then
         local ok = true
         for k, p in ipairs(spotsHere) do
           local left = (count[k] or 0) - (seen[h][k] and 1 or 0) - (seen[i][k] and 1 or 0)
-          if left < 1 and off(p, a, b) > within then ok = false; break end
+          if left < 1 and away(p, a, b) > within then ok = false; break end
         end
         if ok then best, at = save, i end
       end
@@ -666,11 +867,11 @@ do
   -- places in yards -> the loop's stops: the shortest of loops begun at up to 8 places, and of the route there was
   -- (`old`), so leaving spots out never makes it longer
   local STARTS = 8
-  local function plan(spotsHere, within, old)
+  local function plan(spotsHere, stand, within, old)
     local all = {}
-    for _, p in ipairs(spotsHere) do             -- spots within 30 yards of another need no stop of their own
+    for _, p in ipairs(stand) do             -- spots within 30 yards of another need no stop of their own
       local near30 = false
-      for _, q in ipairs(all) do if dist(p, q) <= 30 then near30 = true; break end end
+      for _, q in ipairs(all) do if flat(p, q) <= 30 then near30 = true; break end end
       if not near30 then all[#all + 1] = p end
     end
     local short, shortest
@@ -689,8 +890,10 @@ do
         breathe()
         local best, at
         for i, p in ipairs(left) do
-          local d = dist(p, t[#t])
-          if not best or d < best then best, at = d, i end
+          if not best or flat(p, t[#t]) < best then
+            local d = dist(p, t[#t])
+            if not best or d < best then best, at = d, i end
+          end
         end
         t[#t + 1] = table.remove(left, at)
       end
@@ -737,8 +940,29 @@ do
       local was = before and stops(map)
       local old = was and {}
       for i, p in ipairs(was or {}) do old[i] = { x = p.x * w, y = p.y * h } end
-      local t = plan(places, WITHIN, old)
+      net = nil
+      local a = area(map)
+      if a and a.n > 0 then
+        local cells = {}                         -- a copy: you may go on painting meanwhile
+        for i in pairs(a.cells) do cells[i] = true end
+        net = { cells = cells, rows = a.rows, cw = w / COLS, ch = h / a.rows, legs = {}, fields = {} }
+      end
+      local seen, stand = standing(places, WITHIN)
+      for _, p in ipairs(net and old or {}) do   -- the route there was may cross what's painted now
+        if not (net.ground and net.ground[cellOf(p) + 1]) then old = nil; break end
+      end
+      local t = plan(seen, stand, WITHIN, old)
       if #t < 3 then return nil end
+      if net then                                -- the corners of the ways round become part of the loop
+        local full = {}
+        for i = 1, #t do
+          local way = leg(t[i], t[i % #t + 1])
+          for k = 1, #way - 1 do full[#full + 1] = way[k] end
+        end
+        t = full
+      end
+      local len = 0
+      for i = 1, #t do len = len + flat(t[i], t[i % #t + 1]) end
       -- keep going the same way round
       if was and #was >= 3 and around(was) * around(t) < 0 then
         local back = {}
@@ -747,20 +971,22 @@ do
       end
       local pts = {}
       for i, p in ipairs(t) do pts[i] = string.format("%.5f:%.5f", p.x / w, p.y / h) end
-      return table.concat(pts, ";"), loopLength(t)
+      return table.concat(pts, ";"), len, #places - #seen, net ~= nil
     end)
     worker:SetScript("OnUpdate", function(self)
       began = debugprofilestop()
-      local ok, pts, len = coroutine.resume(co)
+      local ok, pts, len, left, round = coroutine.resume(co)
       if ok and coroutine.status(co) ~= "dead" then return end
       self:Hide()
-      working = nil
+      working, net = nil, nil
       if ok and pts then
         local on = true
         if before then on = before.on end
-        routes()[map] = { on = on, pts = pts, len = math.floor(len + 0.5), spots = #list, within = WITHIN, sig = sig }
+        routes()[map] = { on = on, pts = pts, len = math.floor(len + 0.5), spots = #list, within = WITHIN, sig = sig,
+          left = left > 0 and left or nil, round = round or nil }
       elseif ok then
-        ns.say("the spots there are too close together for a loop.")
+        ns.say(area(map) and area(map).n > 0 and "no loop fits: the spots are too close together, or cut off by the areas you painted."
+          or "the spots there are too close together for a loop.")
       else
         ns.say("the route couldn't be worked out: " .. tostring(pts))
       end
@@ -897,7 +1123,7 @@ do
   end
 
   -- the window's Routes page: the zones on the left, the chosen one's loop over its map on the right
-  local rp = { rows = {}, offset = 0, dots = {}, strokes = {}, tiles = {}, types = {} }
+  local rp = { rows = {}, offset = 0, dots = {}, strokes = {}, tiles = {}, types = {}, runs = {} }
   local LISTED, PV = 17, 560
 
   local function zones()
@@ -979,11 +1205,30 @@ do
       changed()
     end)
     rp.back2:SetPoint("TOPRIGHT", rp.back, "BOTTOMRIGHT", 0, -10)
+    -- what the brush does
+    rp.modes = {}
+    for i, m in ipairs({ { "Ignore spots", 104 }, { "Unpathable areas", 128 } }) do
+      local b = U.flatButton(p, m[1], m[2], 20, function() rp.areaMode = i == 2; ns.RefreshRoutesPage() end)
+      b:SetPoint("BOTTOMRIGHT", rp.back, "TOPRIGHT", i == 1 and -134 or 0, 26)
+      rp.modes[i] = b
+    end
+    rp.wipe = U.flatButton(p, "", 170, 24, function()
+      local a = rp.sel and area(rp.sel)
+      if not a then return end
+      if not rp.wipeAsked then rp.wipeAsked = true; ns.RefreshRoutesPage(); return end
+      for i in pairs(a.cells) do a.cells[i] = nil end
+      a.n, a.sum = 0, 0
+      saveArea(rp.sel)
+      changed()
+    end)
+    rp.wipe:SetPoint("TOPRIGHT", rp.back, "BOTTOMRIGHT", 0, -10)
+    rp.wipe:SetScript("OnLeave", function(self)
+      self:SetBackdropBorderColor(U.hex(C.border))
+      if rp.wipeAsked then rp.wipeAsked = nil; ns.RefreshRoutesPage() end
+    end)
     rp.foot = text(p, "GameFontHighlightSmall", C.dim)
     rp.foot:SetPoint("BOTTOMLEFT", 14, 10); rp.foot:SetPoint("BOTTOMRIGHT", -14, 10)
     rp.foot:SetWordWrap(true); rp.foot:SetHeight(28); rp.foot:SetJustifyV("BOTTOM")
-    rp.foot:SetText("Left-drag over spots to ignore them, right-drag to use them again, mouse wheel for the brush size; or click one. "
-      .. "Vein type buttons count for every zone. Lines are straight: ride round cliffs and lava. Needs Mining.")
   end
 
   local function look(t)                         -- a spot on the page's map: its ore's colour, small and grey when ignored
@@ -1023,6 +1268,41 @@ do
     return true
   end
 
+  local function drawAreas()                     -- what's painted, a red strip per stretch
+    local a, n = rp.map and area(rp.map), 0
+    if a then
+      local cw, ch = PV / COLS, rp.high / a.rows
+      eachRun(a, function(row, from, to)
+        n = n + 1
+        local t = rp.runs[n]
+        if not t then
+          t = rp.over:CreateTexture(nil, "BACKGROUND")
+          t:SetColorTexture(0.85, 0.16, 0.13, 0.45)
+          rp.runs[n] = t
+        end
+        t:ClearAllPoints(); t:SetPoint("TOPLEFT", rp.over, "TOPLEFT", from * cw, -row * ch)
+        t:SetSize((to - from + 1) * cw, ch)
+        t:Show()
+      end)
+    end
+    for i = n + 1, #rp.runs do rp.runs[i]:Hide() end
+  end
+
+  -- paint (or clear) the cells the brush passed over between two places on the map
+  local function paintArea(p, q, on)
+    local a = rp.map and area(rp.map)
+    if not a then return false end
+    local r, any = opts().routeBrush or 12, false
+    local cw, ch = PV / COLS, rp.high / a.rows
+    for row = math.max(0, math.floor((math.min(p.y, q.y) - r) / ch)), math.min(a.rows - 1, math.floor((math.max(p.y, q.y) + r) / ch)) do
+      for c = math.max(0, math.floor((math.min(p.x, q.x) - r) / cw)), math.min(COLS - 1, math.floor((math.max(p.x, q.x) + r) / cw)) do
+        if off({ x = (c + 0.5) * cw, y = (row + 0.5) * ch }, p, q) <= r and setCell(a, row * COLS + c, on) then any = true end
+      end
+    end
+    if any then drawAreas() end
+    return any
+  end
+
   local function drawBrush(x, y, erase)
     local r = opts().routeBrush or 12
     for i = 1, 24 do
@@ -1033,7 +1313,7 @@ do
       end
       if x then
         local a, b = (i - 1) / 12 * math.pi, i / 12 * math.pi
-        if erase then l:SetColorTexture(0.30, 0.85, 0.39, 0.95) else l:SetColorTexture(1, 1, 1, 0.8) end
+        if erase then l:SetColorTexture(0.30, 0.85, 0.39, 0.95) elseif rp.areaMode then l:SetColorTexture(1, 0.35, 0.3, 0.95) else l:SetColorTexture(1, 1, 1, 0.8) end
         l:SetStartPoint("TOPLEFT", rp.paint, x + r * math.cos(a), -y + r * math.sin(a))
         l:SetEndPoint("TOPLEFT", rp.paint, x + r * math.cos(b), -y + r * math.sin(b))
       end
@@ -1049,8 +1329,8 @@ do
     GameTooltip:SetOwner(rp.paint, "ANCHOR_CURSOR")
     GameTooltip:SetText(q.name, q.ore and q.ore[3] or 1, q.ore and q.ore[4] or 1, q.ore and q.ore[5] or 1)
     GameTooltip:AddLine(string.format("%.1f, %.1f", q.x * 100, q.y * 100), 0.7, 0.7, 0.7)
-    GameTooltip:AddLine(ignores().types[q.name] and "Ignored with its type (see the buttons below the map)"
-      or ignored(q) and "Ignored. Click to use it again" or "Click to ignore this spot", 1, 1, 1)
+    if not rp.areaMode then GameTooltip:AddLine(ignores().types[q.name] and "Ignored with its type (see the buttons below the map)"
+      or ignored(q) and "Ignored. Click to use it again" or "Click to ignore this spot", 1, 1, 1) end
     GameTooltip:Show()
   end
 
@@ -1058,7 +1338,9 @@ do
     local s = rp.stroke
     if not s then return end
     rp.stroke = nil
-    if not s.moved then
+    if s.area then
+      if s.any then saveArea(s.area) end
+    elseif not s.moved then
       local t = nearestDot(s.x, s.y)
       if t then s.any = mark(t, s.button == "LeftButton" and not (ignores().spots[keyOf(t.spot)] or false)) end
     end
@@ -1071,7 +1353,11 @@ do
     if s and not IsMouseButtonDown(s.button) then endPaint(); s = nil end
     if not s and not rp.paint:IsMouseOver() then drawBrush(nil); return end
     local x, y = cursor()
-    if s then
+    if s and s.area then
+      if s.area == rp.map and paintArea({ x = s.x, y = s.y }, { x = x, y = y }, s.button == "LeftButton") then s.any = true end
+      s.x, s.y = x, y
+      dotTip(nil)
+    elseif s then
       if not s.moved and (x - s.x) ^ 2 + (y - s.y) ^ 2 > 9 then s.moved = true end
       if s.moved then
         local r = opts().routeBrush or 12
@@ -1099,7 +1385,8 @@ do
     f:SetScript("OnMouseDown", function(_, button)
       if rp.stroke or (button ~= "LeftButton" and button ~= "RightButton") then return end
       local x, y = cursor()
-      rp.stroke = { button = button, x = x, y = y }
+      rp.stroke = { button = button, x = x, y = y, area = rp.areaMode and rp.map or nil }
+      if rp.stroke.area then rp.stroke.any = paintArea(rp.stroke, rp.stroke, button == "LeftButton") end
     end)
     f:SetScript("OnMouseUp", function(_, button)
       if rp.stroke and rp.stroke.button == button then endPaint() end
@@ -1110,6 +1397,40 @@ do
     f:SetScript("OnUpdate", paintTick)
     f:SetScript("OnLeave", function() dotTip(nil) end)
     f:SetScript("OnHide", function() endPaint(); dotTip(nil) end)
+  end
+
+  -- the ground itself behind the loop (owner's ask, 1.72.0): the game's minimap pictures, 533 1/3 yards square, laid out by
+  -- the list the app writes (ForgeLedgerTerrain, from MapUtils). false when there's none for the zone
+  local TILE = 1600 / 3
+  local tileFiles = {}
+  local function terrain(map, high)
+    local land, north, west = world(map, 0, 0)
+    local _, south, east = world(map, 1, 1)
+    local list = land and south and type(ForgeLedgerTerrain) == "table" and ForgeLedgerTerrain[land]
+    if not list or west <= east or north <= south then return false end
+    if not tileFiles[land] then
+      local t = {}
+      for place, file in list:gmatch("(%d+)=(%d+)") do t[tonumber(place)] = tonumber(file) end
+      tileFiles[land] = t
+    end
+    local sx, sy, n = PV / (west - east), high / (north - south), 0
+    for col = math.floor(32 - west / TILE), math.floor(32 - east / TILE) do
+      for row = math.floor(32 - north / TILE), math.floor(32 - south / TILE) do
+        local file = tileFiles[land][col * 64 + row]
+        if file then
+          n = n + 1
+          local t = rp.tiles[n]
+          if not t then t = rp.art:CreateTexture(nil, "ARTWORK"); rp.tiles[n] = t end
+          t:SetTexture(file, nil, nil, "TRILINEAR")
+          t:SetSize(TILE * sx, TILE * sy)
+          t:ClearAllPoints()
+          t:SetPoint("TOPLEFT", (west - (32 - col) * TILE) * sx, ((32 - row) * TILE - north) * sy)
+          t:SetAlpha(0.9)
+          t:Show()
+        end
+      end
+    end
+    return n > 0
   end
 
   local function preview(map)
@@ -1123,7 +1444,10 @@ do
     local w, h = C_Map.GetMapWorldSize(map)
     local high = w and h and w > 0 and h > 0 and math.min(374, PV * h / w) or PV * 2 / 3
     rp.back:SetHeight(high)
-    pcall(function()                             -- the zone's own map behind it, when the game gives it
+    rp.map, rp.high = map, high
+    drawAreas()
+    local ok, drawn = pcall(terrain, map, high)
+    if not (ok and drawn) then pcall(function()  -- else the zone's drawn map, when the game gives it
       local layer = C_Map.GetMapArtLayers(map)[1]
       local files = C_Map.GetMapArtLayerTextures(map, 1)
       local cols = math.ceil(layer.layerWidth / layer.tileWidth)
@@ -1138,7 +1462,7 @@ do
         t:SetAlpha(0.55)
         t:Show()
       end
-    end)
+    end) end
     for i, s in ipairs((zoneSpots(map))) do
       local t = rp.dots[i]
       if not t then
@@ -1260,18 +1584,35 @@ do
     elseif sel.use < 3 then rp.info:SetText("A loop needs at least 3 spots" .. (sel.use < sel.n and " that aren't ignored." or "."))
     elseif has then
       -- 14 yards a second: a 100% mount
-      rp.info:SetText(string.format("%s yards round, about %d min on a 100%% mount without stops. Passes within %d yards of every spot.",
-        ns.num(r.len or 0), math.max(1, math.floor((r.len or 0) / 14 / 60 + 0.5)), r.within or 0))
+      rp.info:SetText(string.format("%s yards round, about %d min on a 100%% mount without stops. Passes within %d yards of %s.",
+        ns.num(r.len or 0), math.max(1, math.floor((r.len or 0) / 14 / 60 + 0.5)), r.within or 0,
+        r.left and "all but " .. r.left .. " cut-off spot" .. (r.left == 1 and "" or "s") or "every spot"))
     else rp.info:SetText("No route yet: press Show.") end
     local stale = has and (r.within ~= WITHIN or r.sig ~= select(2, active(sel.map)))
     local new = has and r.sig and sel.use - (r.spots or 0) or 0
     rp.rebuild:SetShown(has and true or false); rp.turn:SetShown(has and true or false)
     rp.rebuild.label:SetText(not stale and "Rebuild" or r.within ~= WITHIN and "Rebuild at " .. WITHIN .. " yards"
-      or new > 0 and "Rebuild (+" .. new .. (new == 1 and " spot)" or " spots)") or "Rebuild (spots changed)")
+      or new > 0 and "Rebuild (+" .. new .. (new == 1 and " spot)" or " spots)") or "Rebuild (changed)")
     U.paint(rp.rebuild.label, stale and C.gold or C.text)
     local out = 0
     for _, s in ipairs(sel and zoneSpots(sel.map) or {}) do if ignores().spots[keyOf(s)] then out = out + 1 end end
-    rp.back2:SetShown(out > 0)
+    local painted = sel and area(sel.map)
+    for i, b in ipairs(rp.modes) do
+      local on = (i == 2) == (rp.areaMode or false)
+      b.on = on
+      U.paint(b.label, on and C.gold or C.text)
+      b:SetBackdropColor(U.hex(on and C.sel or C.panel2))
+      b:SetBackdropBorderColor(U.hex(on and C.gold or C.border))
+      b:SetShown(sel ~= nil)
+    end
+    if not (rp.areaMode and painted and painted.n > 0) then rp.wipeAsked = nil end
+    rp.wipe:SetShown(rp.areaMode and painted and painted.n > 0 or false)
+    rp.wipe.label:SetText(rp.wipeAsked and "Click again to clear" or "Clear painted areas")
+    rp.foot:SetText(rp.areaMode and "Left-drag to paint where you can't ride (cliffs, lava): routes go round it. Right-drag erases, "
+        .. "mouse wheel for the brush size. Veins inside still count if the route can pass within " .. WITHIN .. " yards; ignore those you can't reach."
+      or "Left-drag over spots to ignore them, right-drag to use them again, mouse wheel for the brush size; or click one. "
+        .. "Vein type buttons count for every zone. Lines are straight except round unpathable areas. Needs Mining.")
+    rp.back2:SetShown(out > 0 and not rp.areaMode)
     rp.back2.label:SetText("Use " .. out .. " ignored spot" .. (out == 1 and "" or "s") .. " again")
     typeButtons(sel and sel.map)
     preview(sel and sel.map)

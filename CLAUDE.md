@@ -162,7 +162,13 @@ that context.
   a spot in the preview, ForgeLedgerAccount.oreIgnore {types, spots["map:x:y"]}; ignored spots leave the routes and the
   minimap, the chosen zone's route is redone at once, others offer Rebuild (`sig`). 1.70.0 (owner's ask: clusters were too tight to
   click): painting on the preview, left-drag ignores, right-drag uses again, the wheel sizes the brush (opts routeBrush); the
-  route is redone when the button is let go. Run here with stubbed game calls.
+  route is redone when the button is let go. 1.72.0 (owner's ask): "Unpathable areas" mode of the same brush: a grid 128 cells
+  wide per zone, ForgeLedgerAccount.oreBlocked[map] = "row:from-to;...". Planning then measures every leg round the painted
+  cells (`net`, leg(): straight if clear, else Dijkstra over the grid pulled tight), and the corners join the route's pts.
+  Spots painted over or cut off count if unpainted ground within 180 yd sees them, else they're left out (route `left`).
+  Without paint the planner is as before. The page's background is the game's minimap pictures (ForgeLedgerTerrain in
+  Data.lua, fl/terrain.py: file numbers read from the player's own MapUtils install, GPL, never copied into the repo), the
+  drawn zone map without it. Run here with stubbed game calls, not in game yet. Run here with stubbed game calls.
 - `fl/gathering.py`: the Gathering tab (owner's ask): refine or sell raw, for Mining (recipes
   making a "... Bar", plus any craft made only from mined materials: ore, uncrafted stone, Coal,
   Pitchblende, e.g. sharpening stones and blasting powder) and Skinning (Leatherworking recipes curing hides or combining leather).

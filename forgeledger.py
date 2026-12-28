@@ -29,6 +29,7 @@ from fl import farmview
 from fl import icons as icons_mod
 from fl import ledger as ledger_mod
 from fl import rares
+from fl import terrain as terrain_mod
 from fl import umbral as umbral_mod
 from fl import zephras as zephras_mod
 from fl.ui import (BAD, BG, BORDER, DIM, GOLD, GOLD_SOFT, GOOD, MUTED, PANEL, PANEL_2, QUALITY,
@@ -232,7 +233,8 @@ class App(tk.Tk):
         trainer_only = bool(self.settings.get("level_trainer_only"))
         key = (self.prices.get("updated"), self.leveling_data.get("updated"), works, tuple(sorted(ot_ranks)),
                trainer_only, len(self.settings.get("known", [])),
-               addon_mod.addon_version(), getattr(self, "_rows_gen", 0), self._neutral_mtime())
+               addon_mod.addon_version(), getattr(self, "_rows_gen", 0), self._neutral_mtime(),
+               terrain_mod.stamp(addon_mod.wow_dirs(self.settings)))
         if key == getattr(self, "_addon_export_key", None):
             return
         try:
@@ -279,6 +281,7 @@ class App(tk.Tk):
             text += addon_mod.names_lua({iid: self.known_name(iid) for iid in (self.priced or {})})
             text += addon_mod.characters_lua(self.settings.get("characters") or [])
             text += self._addon_arb()
+            text += terrain_mod.lua(addon_mod.wow_dirs(self.settings))
             addon_mod.write_data(text, self.settings)
             self._addon_export_key = key
         except Exception:
