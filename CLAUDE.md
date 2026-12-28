@@ -142,8 +142,9 @@ that context.
   mined since (Mining cast's target name + map position), in ForgeLedgerAccount.ore[map] = "x:y:times:last:name". The
   optional ForeverGather_Data package (ForeverGatherCommunityData.zones) is read live, never copied. Pins: world yards from
   C_Map.GetWorldPosFromMapPos (x north, y west; spots across zone borders show), scale = half the minimap's width /
-  C_Minimap.GetViewRadius (as HereBeDragons), square maps by GetMinimapShape, crop from the hit rect insets. Under 80 yd an
-  icon becomes a hollow frame so the tracking dot shows. Characters with Mining only; `/forgeledger ore` toggles. Not run
+  C_Minimap.GetViewRadius (as HereBeDragons), square maps by GetMinimapShape, crop from the hit rect insets. Pins are
+  hollow frames in the ore's colour at every distance (owner's ask, 1.65.1): the game draws Find Minerals dots under all
+  addon frames, so an icon would cover them. Characters with Mining only; `/forgeledger ore` toggles. Not run
   in game yet.
 - `fl/gathering.py`: the Gathering tab (owner's ask): refine or sell raw, for Mining (recipes
   making a "... Bar", plus any craft made only from mined materials: ore, uncrafted stone, Coal,

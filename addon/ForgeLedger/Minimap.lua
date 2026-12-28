@@ -101,15 +101,17 @@ end
 -- (owner's ask, 1.65.0) Where you have mined before: ForeverGather's own list of your finds, copied at every login, and
 -- every vein mined since. Kept in ForgeLedgerAccount.ore = {[map id] = {"x:y:times:last:name", ...}} (x, y = 0-1 on that
 -- map). ForeverGather's optional data package (ForeverGather_Data) is only read, never copied. They are places a vein has
--- been, not veins that are up now: close by, the icon turns into a hollow frame so the game's tracking dot shows.
+-- been, not veins that are up now. The game draws its Find Minerals dots on the map itself, under every addon frame, so a
+-- spot is only a frame in its ore's colour with nothing inside it: the dot always shows through (owner's ask, 1.65.1).
 -- Shown to characters with Mining. /forgeledger ore = off.
 do
   local MINING = { [2575] = true, [2576] = true, [3564] = true, [10248] = true }
   local SAME = 0.0022 * 0.0022                 -- one vein: within 0.22% of the map (ForeverGather's rule)
-  local NEAR = 80                              -- yards: about where Find Minerals shows the vein itself
-  local PIN, MAX = 16, 80
-  local ORES = { { "truesilver", 7911 }, { "dark iron", 11370 }, { "copper", 2770 }, { "tin ", 2771 }, { "silver", 2775 },
-                 { "gold", 2776 }, { "iron", 2772 }, { "mithril", 3858 }, { "thorium", 10620 } }
+  local PIN, MAX = 20, 80
+  local ORES = { { "truesilver", 7911, 0.78, 0.66, 1 }, { "dark iron", 11370, 1, 0.35, 0.24 },
+                 { "copper", 2770, 0.90, 0.52, 0.28 }, { "tin ", 2771, 0.80, 0.80, 0.68 }, { "silver", 2775, 0.92, 0.95, 1 },
+                 { "gold", 2776, 1, 0.82, 0 }, { "iron", 2772, 0.68, 0.62, 0.58 }, { "mithril", 3858, 0.45, 0.76, 1 },
+                 { "thorium", 10620, 0.25, 0.90, 0.65 } }
   local spots, near, pins = nil, {}, {}
   local canvas, casting
   local slow, fast = 0, 0
@@ -130,7 +132,7 @@ do
   local function oreOf(name)
     local low = name:lower()
     for _, o in ipairs(ORES) do
-      if low:find(o[1], 1, true) then return o[2] end
+      if low:find(o[1], 1, true) then return o[2], o end
     end
   end
 
@@ -177,7 +179,8 @@ do
   end
 
   local function spot(map, x, y, times, last, name)
-    local s = { map = map, x = x, y = y, times = times, last = last, name = name, item = oreOf(name) }
+    local s = { map = map, x = x, y = y, times = times, last = last, name = name }
+    s.item, s.ore = oreOf(name)
     s.land, s.north, s.west = world(map, x, y)
     return s
   end
@@ -247,15 +250,12 @@ do
     if f then return f end
     f = CreateFrame("Frame", nil, canvas)
     f:SetSize(PIN, PIN)
-    f.icon = f:CreateTexture(nil, "ARTWORK")
-    f.icon:SetPoint("TOPLEFT", 1, -1); f.icon:SetPoint("BOTTOMRIGHT", -1, 1)
-    f.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
     f.edge = {}
     for j, e in ipairs({ { "TOPLEFT", "TOPRIGHT" }, { "BOTTOMLEFT", "BOTTOMRIGHT" }, { "TOPLEFT", "BOTTOMLEFT" },
                          { "TOPRIGHT", "BOTTOMRIGHT" } }) do
       local t = f:CreateTexture(nil, "OVERLAY")
       t:SetPoint(e[1]); t:SetPoint(e[2])
-      if j <= 2 then t:SetHeight(1) else t:SetWidth(1) end
+      if j <= 2 then t:SetHeight(2) else t:SetWidth(2) end
       f.edge[j] = t
     end
     -- hovering only: clicks and pings go to the minimap
@@ -266,7 +266,7 @@ do
       local s = self.spot
       if not s then return end
       GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-      GameTooltip:SetText(s.name)
+      GameTooltip:SetText(s.name, s.ore and s.ore[3] or 1, s.ore and s.ore[4] or 1, s.ore and s.ore[5] or 1)
       if s.times > 0 then
         local ago = s.last > 0 and time() - s.last
         -- no count: ForeverGather's counts every swing
@@ -290,14 +290,12 @@ do
     for j = i, #pins do pins[j]:Hide() end
   end
 
-  local function dress(f, s, close)
-    if f.spot == s and f.close == close then return end
-    f.spot, f.close = s, close
-    local texture = s.item and C_Item.GetItemIconByID(s.item) or "Interface\\Icons\\Trade_Mining"
-    f.icon:SetTexture(texture)
-    f.icon:SetShown(not close)
+  local function dress(f, s)
+    if f.spot == s then return end
+    f.spot = s
+    local o = s.ore
     for _, t in ipairs(f.edge) do
-      if close then t:SetColorTexture(0.96, 0.77, 0, 0.9) else t:SetColorTexture(0, 0, 0, 0.9) end
+      if o then t:SetColorTexture(o[3], o[4], o[5], 0.9) else t:SetColorTexture(1, 1, 1, 0.9) end
     end
   end
 
@@ -354,7 +352,7 @@ do
         if inside then
           used = used + 1
           local f = pinOf(used)
-          dress(f, s, e * e + n * n < NEAR * NEAR)
+          dress(f, s)
           f:ClearAllPoints()
           f:SetPoint("CENTER", canvas, "CENTER", x, y)
           f:Show()
