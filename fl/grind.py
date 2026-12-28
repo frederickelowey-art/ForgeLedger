@@ -546,14 +546,22 @@ def runs(sessions: list[dict], price, cut: float = 0.05, binds: dict | None = No
     return {"cols": out, "rows": rows, "avg": avg}
 
 
-def source_text(g: dict) -> str:
-    """"57 killed, 41 looted" / "12 veins, mined 30 times" / "8 opened"."""
+def count_text(n: float, runs: int = 1) -> str:
+    """A count, or its average over runs sessions: "34", "11.3", "0.33"."""
+    v = n / max(1, runs)
+    return f"{v:,.0f}" if v == int(v) or v >= 100 else f"{v:.1f}" if v >= 1 else f"{v:.2f}"
+
+
+def source_text(g: dict, runs: int = 1) -> str:
+    """"57 killed, 41 looted" / "12 veins, mined 30 times" / "8 opened"; an average session's with runs."""
+    def c(n):
+        return count_text(n, runs)
     if g["k"] == "mob":
-        return (f"{g['killed']:,} killed, " if g["killed"] else "") + f"{g['n']:,} looted"
+        return (f"{c(g['killed'])} killed, " if g["killed"] else "") + f"{c(g['n'])} looted"
     if g["k"] == "vein":
-        t = f"{g['n']:,} vein{'s' if g['n'] != 1 else ''}"
-        return t + (f", mined {g['o']:,} times" if g["o"] != g["n"] else "")
-    return f"{g['o']:,} {SOURCE_KINDS[g['k']][1]}"
+        t = f"{c(g['n'])} vein{'s' if c(g['n']) != '1' else ''}"
+        return t + (f", mined {c(g['o'])} times" if g["o"] != g["n"] else "")
+    return f"{c(g['o'])} {SOURCE_KINDS[g['k']][1]}"
 
 
 def spots(sessions: list[dict]) -> dict[str, dict]:

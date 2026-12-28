@@ -3182,7 +3182,29 @@ class App(tk.Tk):
             v = tk.BooleanVar(value=k == self.gs_view)
             self.gs_view_vars[k] = v
             chips.add(ui.Chip(chips, label, GOLD, v, self.f, view(k)))
+        # Farm and Item list: all sessions added up, or an average session (owner's ask, 1.84.0)
+        self.gs_per = "avg" if self.settings.get("grind_per") == "avg" else "total"
+        self.gs_per_vars, self.gs_per_chips, self.gs_view_chips = {}, [], chips
+
+        def per(k):
+            def fn():
+                self.gs_per = k
+                for kk, v in self.gs_per_vars.items():
+                    v.set(kk == k)
+                self.settings["grind_per"] = k
+                store.save_settings(self.settings)
+                self._fill_grind_items()
+            return fn
+        for k, label in (("avg", "Average"), ("total", "Total")):
+            v = self.gs_per_vars[k] = tk.BooleanVar(value=k == self.gs_per)
+            self.gs_per_chips.append(ui.Chip(chips, label, MUTED, v, self.f, per(k)))
         return outer
+
+    def _grind_per(self, n):
+        """What to divide the Farm and Item list's amounts by, and how to say so; n = the sessions in them."""
+        if self.gs_per != "avg":
+            return 1, "total"
+        return max(1, n), f"average of {n} sessions" if n > 1 else "one session"
 
     def _overview_name(self, r):
         return r["name"] or self.item_name(r["id"])
@@ -3498,6 +3520,7 @@ class App(tk.Tk):
         opened (owner's ask, 1.69.0)."""
         sessions, groups = self._grind_sources(g)
         without = sum(1 for s in sessions if s.get("src") is None)
+        runs = self._grind_per(len(sessions) - without)[0]         # an average over the sessions with sources
         key, desc = self.sort["grind_src"]
         total = sum(src["now"] for src in groups)
         opened = set(self.settings.get("grind_src_open") or [])
@@ -3518,9 +3541,9 @@ class App(tk.Tk):
             share = now / total if total else 0
             rows.append({"iid": "src:" + sid, "icon": self._icon(icon), "bold": True, "indent": 26 * level,
                          "bg": ui.PANEL_2, "mark": GOLD if is_open else None, "note": note,
-                         "cells": [(("▾  " if is_open else "▸  ") + label, color), (f"{n:,}", TEXT),
+                         "cells": [(("▾  " if is_open else "▸  ") + label, color), (grind_mod.count_text(n, runs), TEXT),
                                    ("", DIM), ("", DIM), ("", DIM), (engine.gold_short(now / n) if n else "—", GOLD),
-                                   (engine.gold_short(now), GOLD_SOFT),
+                                   (engine.gold_short(now / runs), GOLD_SOFT),
                                    (f"{share * 100:.1f}%", GOOD if share >= 0.2 else TEXT)]})
             return is_open
 
@@ -3531,7 +3554,7 @@ class App(tk.Tk):
             if src["k"] == "mob" and not src["name"]:            # dungeons hide names; the list of rares has theirs
                 label = names.get(src["id"]) or label
             if not head(sid, src["k"], label, (f"{kind} · " if src["k"] in ("mob", "skin") else "")
-                        + grind_mod.source_text(src), src["count"], src["now"], level):
+                        + grind_mod.source_text(src, runs), src["count"], src["now"], level):
                 return
             for i, r in enumerate(src["items"]):
                 money = r["money"]
@@ -3539,13 +3562,13 @@ class App(tk.Tk):
                 rows.append({"iid": f"gs:{sid}:{r['id']}", "indent": 26 * (level + 1),
                              "icon": self._icon("coin" if money else r["id"]), "stripe": i % 2 == 1, "cells": [
                     (r["name"] or self.item_name(r["id"]), GOLD_SOFT if money else self.quality_color(r["id"])),
-                    ("—" if money else f"{r['n']:,}", TEXT),
+                    ("—" if money else grind_mod.count_text(r["n"], runs), TEXT),
                     (self._pct(ch) if ch else "—", TEXT),
                     (engine.gold_short(per) if money and per else f"{per:.2f}" if per else "—", MUTED),
                     ("—" if money else engine.gold_short(r["each_now"]) + ("" if r["listed"] else " v"),
                      TEXT if money or r["listed"] else MUTED),
                     (engine.gold_short(r["now"] / src["count"]) if src["count"] else "—", TEXT),
-                    (engine.gold_short(r["now"]), GOLD_SOFT),
+                    (engine.gold_short(r["now"] / runs), GOLD_SOFT),
                     (f"{r['share'] * 100:.1f}%", GOOD if r["share"] >= 0.2 else TEXT)]})
 
         for src in part["main"]:
@@ -3708,6 +3731,14 @@ class App(tk.Tk):
             self.gs_all.pack(side="right", padx=(0, 4))
         else:
             self.gs_all.pack_forget()
+        flow = self.gs_view_chips
+        flow.items = [w for w in flow.items if w not in self.gs_per_chips]
+        if shown is self.grt:                                    # its rows are the runs, with their average on top
+            for w in self.gs_per_chips:
+                w.place_forget()
+        else:
+            flow.items += self.gs_per_chips
+        flow._flow()
         if g and getattr(self, "current", None) == "grind":
             self._icons_wanted(g["sessions"])
         self.gsc.set(g["spot"] if g else "", grind_mod.spot_trend(g["sessions"], self._grind_price) if g else None,
@@ -3727,11 +3758,14 @@ class App(tk.Tk):
             self._fill_grind_runs(g)
             return
         if shown is self.gis:
-            self.gs_items_head.s.configure(text="click to open, right-click a mob to regroup it · average value = worth now per vein, or per kill (per corpse "
-                                                "looted in dungeons)")
+            said = self._grind_per(sum(1 for s in self._grind_sources(g)[0] if s.get("src") is not None))[1]
+            self.gs_items_head.s.configure(text=f"{said} · click to open, right-click a mob to regroup it · average value "
+                                                "= worth now per vein, kill or corpse looted")
             self._fill_grind_sources(g)
             return
         key, desc = self.sort["grind_items"]
+        runs, said = self._grind_per(st["sessions"])
+        self.gs_items_head.s.configure(text=f"{g['spot']} · {which} · {self._hm(st['dur'])} · {said}")
         items = list(st["items"])
         chance = grind_mod.chances(self._grind_sources(g)[1])
         for r in items:
@@ -3747,23 +3781,23 @@ class App(tk.Tk):
             rows.append({"iid": f"gi:{r['id']}", "stripe": i % 2 == 1, "icon": self._icon("coin" if money else r["id"]),
                          "cells": [
                 (name, GOLD_SOFT if money else self.quality_color(r["id"])),
-                ("—" if money else f"{r['n']:,}", TEXT),
+                ("—" if money else grind_mod.count_text(r["n"], runs), TEXT),
                 (self._pct(r["chance"]) if r["chance"] else "—", TEXT),
                 (f"{r['per_hour']:,.0f}" if r.get("per_hour") else "—", MUTED),
                 ("—" if money or real else engine.gold_short(r["each_now"]) + ("" if r.get("listed") else " v"),
                  TEXT if money or r.get("listed") else MUTED),
-                ("—" if real else engine.gold_short(r["now"]), GOLD_SOFT),
+                ("—" if real else engine.gold_short(r["now"] / runs), GOLD_SOFT),
                 ("—" if money or real else engine.gold_short(r["each_then"]), MUTED),
-                ("—" if real else engine.gold_short(r["then"]), TEXT),
+                ("—" if real else engine.gold_short(r["then"] / runs), TEXT),
                 ("—" if real else f"{r['share'] * 100:.1f}%", GOOD if r["share"] >= 0.2 else TEXT)]})
         if st["used"]:
             hours = st["dur"] / 3600
             rows.append({"section": "Consumables used", "color": BAD, "sub":
-                         f"{engine.gold_short(st['spent'])}, at their prices when used; taken off the totals"})
+                         f"{engine.gold_short(st['spent'] / runs)}, at their prices when used; taken off the totals"})
             for i, u in enumerate(st["used"]):
-                cost = (engine.gold_short(-u["cost"]), BAD)
+                cost = (engine.gold_short(-u["cost"] / runs), BAD)
                 rows.append({"iid": f"gu:{u['id']}", "stripe": i % 2 == 1, "icon": self._icon(u["id"]), "cells": [
-                    (u["name"] or self.item_name(u["id"]), self.quality_color(u["id"])), (f"{u['n']:,} used", TEXT),
+                    (u["name"] or self.item_name(u["id"]), self.quality_color(u["id"])), (f"{grind_mod.count_text(u['n'], runs)} used", TEXT),
                     ("—", DIM), (f"{u['n'] / hours:,.0f}" if hours else "—", MUTED), ("—", DIM), cost,
                     (engine.gold_short(u["cost"] / u["n"]), MUTED), cost, ("—", DIM)]})
         self.git.set_sort(key, desc)

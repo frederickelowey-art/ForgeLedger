@@ -1173,6 +1173,9 @@ class GrindTests(unittest.TestCase):
         v = got[("vein", "Copper Vein")]
         self.assertEqual((v["n"], v["o"], v["items"][0]["per"]), (3, 7, 2.0))
         self.assertEqual(grind.source_text(v), "3 veins, mined 7 times")
+        self.assertEqual(grind.source_text(v, 3), "1 vein, mined 2.3 times")         # an average session's
+        self.assertEqual([grind.count_text(*a) for a in ((1234, 1), (34, 3), (1, 3), (1000, 3))],
+                         ["1,234", "11.3", "0.33", "333"])
         self.assertEqual((v["count"], round(v["each"], 2)), (3, 233.33))          # per vein, not per swing
         # within a minute of a full hour = that hour (1.75.0)
         self.assertEqual([grind.round_hour(d) for d in (3540, 3539, 3605, 3660, 3661, 7170, 10618, 45, 0)],

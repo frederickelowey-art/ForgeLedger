@@ -453,6 +453,8 @@ that context.
   a mob to regroup it (settings grind_mob_groups). Rares: fl/rares.py reads RareScanner's local list (All Rights Reserved:
   read, never copied; Thauris Balgarr is in it, Thaurissan Spy isn't a rare), plus session "rares" = ids Farm.lua saw
   with UnitClassification rare / rareelite (addon 1.55.0, not run in game yet).
+  1.84.0 (owner's ask): Farm and Item list have Average / Total chips (settings grind_per, "total" by default): counts and
+  worths divided by the sessions (Farm: only those with sources); chances, prices each and shares are the same in both.
   1.75.0 (owner's ask): the farm clock pauses itself at every full hour of a session (Farm.lua credit(), exactly on the
   hour, chat line and sound; Start goes on), and grind.load() counts sessions within 60 s of a full hour as that hour. 1.56.0 (owner's ask, after a farm tracker they use in another game):
   Grind spots' lower half has three views (`grind_show`): Items (ui.RunTable: a row per run, average row on top, a column per
