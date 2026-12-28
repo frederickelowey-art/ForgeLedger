@@ -137,6 +137,14 @@ that context.
   EllesmereUI caches the skill and the recipe's colour (showed 100% at 125 on a 120-145 recipe) and ignores the talent; its
   panel gets alpha 0 while ours shows and its row percentages are rewritten through a SetText hook. Its files aren't
   touched. `/forgeledger skillup` toggles. Not run in game yet.
+  Ore spots on the minimap (owner's ask, 1.65.0; Minimap.lua): the owner's own finds from the ForeverGather addon
+  (ForeverGatherUnifiedDB.gather.nodes[map], kind "ore"; not a shipped database), copied at every login, plus every vein
+  mined since (Mining cast's target name + map position), in ForgeLedgerAccount.ore[map] = "x:y:times:last:name". The
+  optional ForeverGather_Data package (ForeverGatherCommunityData.zones) is read live, never copied. Pins: world yards from
+  C_Map.GetWorldPosFromMapPos (x north, y west; spots across zone borders show), scale = half the minimap's width /
+  C_Minimap.GetViewRadius (as HereBeDragons), square maps by GetMinimapShape, crop from the hit rect insets. Under 80 yd an
+  icon becomes a hollow frame so the tracking dot shows. Characters with Mining only; `/forgeledger ore` toggles. Not run
+  in game yet.
 - `fl/gathering.py`: the Gathering tab (owner's ask): refine or sell raw, for Mining (recipes
   making a "... Bar", plus any craft made only from mined materials: ore, uncrafted stone, Coal,
   Pitchblende, e.g. sharpening stones and blasting powder) and Skinning (Leatherworking recipes curing hides or combining leather).
