@@ -580,6 +580,29 @@ do
     end
   end
 
+  -- ways you drew on the map (owner's ask, 1.77.0): "oneway" = through here, but not back (off a ledge); "travel" = straight
+  -- from one end to the other, both ways (a tunnel, a bridge). They cross unpathable ground, and count as the straight ride.
+  -- ForgeLedgerAccount.oreLinks[map] = "oneway:x1:y1:x2:y2;travel:..."
+  local linked = {}                              -- [map] = { from = the text it was read from, { kind, x1, y1, x2, y2 }... }
+  local function links(map)
+    local text = ForgeLedgerAccount and ForgeLedgerAccount.oreLinks and ForgeLedgerAccount.oreLinks[map] or ""
+    if linked[map] and linked[map].from == text then return linked[map] end
+    local out = { from = text }
+    for kind, x1, y1, x2, y2 in text:gmatch("(%a+):([%d%.]+):([%d%.]+):([%d%.]+):([%d%.]+)") do
+      out[#out + 1] = { kind = kind, x1 = tonumber(x1), y1 = tonumber(y1), x2 = tonumber(x2), y2 = tonumber(y2) }
+    end
+    linked[map] = out
+    return out
+  end
+
+  local function saveLinks(map, list)
+    local out = {}
+    for i, l in ipairs(list) do out[i] = string.format("%s:%.5f:%.5f:%.5f:%.5f", l.kind, l.x1, l.y1, l.x2, l.y2) end
+    ForgeLedgerAccount = ForgeLedgerAccount or {}
+    ForgeLedgerAccount.oreLinks = ForgeLedgerAccount.oreLinks or {}
+    ForgeLedgerAccount.oreLinks[map] = #out > 0 and table.concat(out, ";") or nil
+  end
+
   -- the ones a route is for, and a mark that changes when they do
   local function active(map)
     local out, sum = {}, 0
@@ -589,8 +612,11 @@ do
         sum = sum + s.x * 7919 + s.y * 104729
       end
     end
-    local a = area(map)
-    return out, string.format("%d:%.2f", #out, sum) .. (a and a.n.block + a.n.road > 0
+    local a, ways, drawnWays = area(map), links(map), 0
+    for _, l in ipairs(ways) do
+      drawnWays = drawnWays + l.x1 * 7919 + l.y1 * 104729 + l.x2 * 15013 + l.y2 * 27644 + (l.kind == "oneway" and 1 or 2)
+    end
+    return out, string.format("%d:%.2f", #out, sum) .. (#ways > 0 and string.format("/%d:%.2f", #ways, drawnWays) or "") .. (a and a.n.block + a.n.road > 0
       and string.format(":%d:%.0f:%d:%.0f", a.n.block, a.sum.block, a.n.road, a.sum.road) or "")
   end
 
@@ -615,9 +641,9 @@ do
   end
 
   -- long work is spread over frames
-  local began = 0
+  local began, pauses = 0, 0
   local function breathe()
-    if debugprofilestop() - began > 8 then coroutine.yield() end
+    if debugprofilestop() - began > 8 then pauses = pauses + 1; coroutine.yield() end
   end
 
   -- ways over a painted map, while a route is worked out; nil when nothing's painted, and then every way is the straight
@@ -626,7 +652,7 @@ do
   -- a yard off it counts as OFFROAD yards.
   local OFFROAD = 4
   local net
-  local function makeNet(a, w, h)
+  local function makeNet(a, w, h, ways)
     local S = COLS + 2
     local W, roads = {}, a.n.road > 0
     for i = 1, S * (a.rows + 2) do W[i] = false end
@@ -636,7 +662,8 @@ do
         if not a.block[i] then W[(row + 1) * S + c + 2] = roads and not a.road[i] and OFFROAD or 1 end
       end
     end
-    return { W = W, S = S, rows = a.rows, cw = w / COLS, ch = h / a.rows, roads = roads, targets = {}, raw = {}, legs = {} }
+    return { W = W, S = S, rows = a.rows, cw = w / COLS, ch = h / a.rows, roads = roads, targets = {}, raw = {}, legs = {},
+      ways = ways, out = {}, into = {} }
   end
 
   local function cellAt(x, y)
@@ -646,6 +673,52 @@ do
   local function middle(i)
     local c = (i - 1) % net.S
     return { x = (c - 0.5) * net.cw, y = ((i - 1 - c) / net.S - 0.5) * net.ch }
+  end
+
+  -- the ways you drew, as steps from cell to cell: net.out[cell] = { { to, cost, kind } }, net.into the other way
+  local function layWays(w, h)
+    local W = net.W
+    local function open(p)                       -- its cell, else the nearest unpainted one within 60 yards
+      local i = cellAt(p.x, p.y)
+      if W[i] then return i end
+      local least, at
+      local rx, ry = math.ceil(60 / net.cw), math.ceil(60 / net.ch)
+      for y = -ry, ry do
+        for x = -rx, rx do
+          local q = { x = p.x + x * net.cw, y = p.y + y * net.ch }
+          if q.x >= 0 and q.y >= 0 and q.x < COLS * net.cw and q.y < net.rows * net.ch then
+            local j, d = cellAt(q.x, q.y), flat(p, q)
+            if W[j] and d <= 60 and (not least or d < least) then least, at = d, j end
+          end
+        end
+      end
+      return at
+    end
+    local ends = {}
+    for k, l in ipairs(net.ways) do ends[k] = { { x = l.x1 * w, y = l.y1 * h }, { x = l.x2 * w, y = l.y2 * h } } end
+    for k, l in ipairs(net.ways) do              -- no other way over a one-way line than along it
+      if l.kind == "oneway" then
+        local a, b = ends[k][1], ends[k][2]
+        local n = math.ceil(flat(a, b) / math.min(net.cw, net.ch) * 2)
+        for i = 1, n - 1 do
+          local q = { x = a.x + (b.x - a.x) * i / n, y = a.y + (b.y - a.y) * i / n }
+          if flat(q, a) > 1.5 * net.cw and flat(q, b) > 1.5 * net.cw then W[cellAt(q.x, q.y)] = false end
+        end
+      end
+    end
+    local function add(i, j, kind)
+      local cost = math.max(1, math.floor(flat(middle(i), middle(j)) / net.cw * 10 + 0.5))
+      net.out[i], net.into[j] = net.out[i] or {}, net.into[j] or {}
+      table.insert(net.out[i], { j, cost, kind })
+      table.insert(net.into[j], { i, cost, kind })
+    end
+    for k, l in ipairs(net.ways) do
+      local i, j = open(ends[k][1]), open(ends[k][2])
+      if i and j and i ~= j then
+        add(i, j, l.kind)
+        if l.kind == "oneway" then net.directed = true else add(j, i, l.kind) end
+      end
+    end
   end
 
   -- what a straight line costs, in yards (more off the painted route); nil when it crosses something unpathable
@@ -672,7 +745,7 @@ do
   end
 
   -- every cell that can be reached from one
-  local function ground(start)
+  local function reach(start, ways)
     local W, S = net.W, net.S
     local seen, list, k = { [start] = true }, { start }, 1
     while list[k] do
@@ -681,12 +754,24 @@ do
       for _, j in ipairs({ i + 1, i - 1, i + S, i - S }) do
         if W[j] and not seen[j] then seen[j] = true; list[#list + 1] = j end
       end
+      for _, l in ipairs(ways[i] or {}) do
+        if not seen[l[1]] then seen[l[1]] = true; list[#list + 1] = l[1] end
+      end
       k = k + 1
     end
     return seen
   end
 
-  -- the cheapest ways over the grid from a stop to all the others: net.raw[a][b] = { cost, the cells from b back to a }
+  local function ground(start)                   -- ... and got back from
+    local there = reach(start, net.out)
+    if not net.directed then return there end
+    local back, both = reach(start, net.into), {}
+    for i in pairs(there) do if back[i] then both[i] = true end end
+    return both
+  end
+
+  -- the cheapest ways over the grid from a stop to all the others: net.raw[a][b] = { cost, the cells from b back to a,
+  -- link = { [n] = kind: the nth was reached along a way you drew } }
   local best, from = {}, {}
   local function explore(a)
     local W, S = net.W, net.S
@@ -711,6 +796,15 @@ do
             if done % 200 == 0 then breathe() end
             if wanted[i] then wanted[i] = nil; left = left - 1 end
             local v = W[i]
+            for _, l in ipairs(net.out[i] or {}) do
+              local j, nd = l[1], d + l[2]
+              if nd < best[j] then
+                best[j], from[j] = nd, -i        -- below 0: along a drawn way
+                local to = lists[nd]
+                if to then to[#to + 1] = j else lists[nd] = { j } end
+                if nd > last then last = nd end
+              end
+            end
             for k = 1, 4 do
               local j = i + near[k]
               if W[j] then
@@ -743,8 +837,16 @@ do
     for _, t in ipairs(net.targets) do
       local i = cellAt(t.x, t.y)
       if best[i] < math.huge then
-        local path = { cost = best[i] / 10 * net.cw, i }
-        while i ~= start do i = from[i]; path[#path + 1] = i end
+        local path = { cost = best[i] / 10 * net.cw, link = {}, i }
+        while i ~= start do
+          local before = from[i]
+          if before < 0 then
+            before = -before
+            for _, l in ipairs(net.out[before]) do if l[1] == i then path.link[#path] = l[3] end end
+          end
+          i = before
+          path[#path + 1] = i
+        end
         out[t] = path
       end
     end
@@ -767,14 +869,20 @@ do
         way = { a, b, len = 1e6 + flat(a, b) }
       else
         local path, cost = { a }, { 0 }
-        for k = #raw, 1, -1 do path[#path + 1] = middle(raw[k]) end
+        for k = #raw, 1, -1 do
+          path[#path + 1] = middle(raw[k])
+          path[#path].link = raw.link[k - 1]     -- a drawn way starts here, to the next
+        end
         path[#path + 1] = b
-        for k = 2, #path do cost[k] = cost[k - 1] + (straight(path[k - 1], path[k]) or 1e6) end
+        for k = 2, #path do
+          local p, q = path[k - 1], path[k]
+          cost[k] = cost[k - 1] + (p.link and flat(p, q) or straight(p, q) or 1e6)
+        end
         way = { a, len = 0 }                     -- pulled tight where that costs no more
         local k = 1
         while k < #path do
           local j, paid = k + 1, cost[k + 1] - cost[k]
-          while j < #path do
+          while j < #path and not path[k].link and not path[j].link do
             local c = straight(path[k], path[j + 1])
             if not c or c > (cost[j + 1] - cost[k]) * 1.001 then break end
             j, paid = j + 1, c
@@ -787,10 +895,14 @@ do
         if line and line <= way.len then way = { a, b, len = line } end
       end
     end
-    local back = { len = way.len }
-    for i = #way, 1, -1 do back[#back + 1] = way[i] end
-    net.legs[a], net.legs[b] = net.legs[a] or {}, net.legs[b] or {}
-    net.legs[a][b], net.legs[b][a] = way, back
+    net.legs[a] = net.legs[a] or {}
+    net.legs[a][b] = way
+    if #net.ways == 0 then                       -- the same back
+      local back = { len = way.len }
+      for i = #way, 1, -1 do back[#back + 1] = way[i] end
+      net.legs[b] = net.legs[b] or {}
+      net.legs[b][a] = back
+    end
     return way
   end
 
@@ -802,7 +914,7 @@ do
     local known = net.legs[a] and net.legs[a][b]
     if known then return known.len end
     if not net.roads and straight(a, b) then return leg(a, b).len end
-    if net.raw[b] and net.raw[b][a] then return net.raw[b][a].cost end
+    if not net.directed and net.raw[b] and net.raw[b][a] then return net.raw[b][a].cost end
     if not net.raw[a] then explore(a) end
     return net.raw[a][b] and net.raw[a][b].cost or 1e6 + flat(a, b)
   end
@@ -880,7 +992,11 @@ do
             local a, b, c, d = t[i], t[i + 1], t[j], t[j % n + 1]
             local now = rough(a, b) + rough(c, d) - 0.01
             -- (the straight lines first: a way round is never shorter)
-            if flat(a, c) + flat(b, d) < now and rough(a, c) + rough(b, d) < now then
+            local better = flat(a, c) + flat(b, d) < now and rough(a, c) + rough(b, d)
+            if better and net and net.directed then        -- what's between is ridden the other way
+              for k = i + 1, j - 1 do better = better + rough(t[k + 1], t[k]) - rough(t[k], t[k + 1]) end
+            end
+            if better and better < now then
               local lo, hi = i + 1, j
               while lo < hi do t[lo], t[hi] = t[hi], t[lo]; lo, hi = lo + 1, hi - 1 end
               changed = true
@@ -1022,10 +1138,24 @@ do
     if net then return straight(a, b) or 1e6 + flat(a, b) end
     return flat(a, b)
   end
+  local function stretch(a, b) return a.link and flat(a, b) or price(a, b) end
   local function total(t)
     local sum = 0
-    for i = 1, #t do sum = sum + price(t[i], t[i % #t + 1]) end
+    for i = 1, #t do sum = sum + stretch(t[i], t[i % #t + 1]) end
     return sum
+  end
+
+  -- the same line with corners along its long stretches too
+  local function split(t, each)
+    local v = {}
+    for i = 1, #t do
+      local a, b = t[i], t[i % #t + 1]
+      local parts = a.link and 1 or math.max(1, math.ceil(flat(a, b) / each))
+      for k = 0, parts - 1 do
+        v[#v + 1] = { x = a.x + (b.x - a.x) * k / parts, y = a.y + (b.y - a.y) * k / parts, link = a.link }
+      end
+    end
+    return v
   end
 
   -- pull the line in: its corners move wherever that makes it cheaper while every spot stays in sight. It may lie on itself.
@@ -1033,12 +1163,8 @@ do
     within = within + 0.01                       -- so none that was just in sight counts as unseen
     for _ = 1, 4 do
       local was = total(t)
-      local v = {}
-      for i = 1, #t do                           -- corners to move, along the long stretches too
-        local a, b = t[i], t[i % #t + 1]
-        local parts = math.max(1, math.ceil(flat(a, b) / 150))
-        for k = 0, parts - 1 do v[#v + 1] = { x = a.x + (b.x - a.x) * k / parts, y = a.y + (b.y - a.y) * k / parts } end
-      end
+      local v = split(t, 150)                    -- corners to move
+      local function held(i) return v[i].link or v[(i - 2) % #v + 1].link end      -- the ends of a drawn way stay
       local seen, count = {}, {}
       local function look(i, by)
         if by < 0 then
@@ -1065,7 +1191,7 @@ do
             local h, a, b = (i - 2) % #v + 1, v[(i - 2) % #v + 1], v[i % #v + 1]
             local now = price(a, v[i]) + price(v[i], b)
             local must, to
-            for d = 0, 8 do
+            for d = held(i) and 9 or 0, 8 do
               local q
               if d == 0 then q = { x = (a.x + b.x) / 2, y = (a.y + b.y) / 2 }
               else q = { x = v[i].x + step * math.cos(d * math.pi / 4), y = v[i].y + step * math.sin(d * math.pi / 4) } end
@@ -1095,7 +1221,7 @@ do
       while i <= #v and #v > 2 do                -- corners it can do without
         breathe()
         local h, a, b = (i - 2) % #v + 1, v[(i - 2) % #v + 1], v[i % #v + 1]
-        local ok = price(a, b) <= price(a, v[i]) + price(v[i], b) + 0.01
+        local ok = not held(i) and price(a, b) <= price(a, v[i]) + price(v[i], b) + 0.01
         if ok then for _, p in ipairs(only(h, i)) do if off(p, a, b) > within then ok = false; break end end end
         if ok then
           look(h, -1); look(i, -1)
@@ -1114,7 +1240,7 @@ do
   -- through few lookouts, and the route there was
   -- (`old`), so leaving spots out never makes it longer
   local STARTS = 8
-  local function plan(spotsHere, stand, within, old)
+  local function plan(spotsHere, stand, within, old, quick)      -- quick: from `old` and the lookouts only
     local all = {}
     for i, p in ipairs(stand) do             -- spots within 30 yards of another need no stop of their own
       local near30 = false
@@ -1124,6 +1250,7 @@ do
     local few = {}
     for s = 0, net and net.roads and -1 or 2 do few[#few + 1] = lookouts(spotsHere, stand, within, s * 20) end
     if net then
+      net.targets, net.raw, net.legs = {}, {}, {}
       for _, list in ipairs({ all, old or {}, unpack(few) }) do
         for _, p in ipairs(list) do net.targets[#net.targets + 1] = p end
       end
@@ -1154,10 +1281,121 @@ do
       improve(t)
       return t
     end
-    for _, places in ipairs(few) do if #places > 1 then try(tour(places, 1)) end end
-    local starts = math.min(STARTS, #all)
-    for s = 1, starts do try(tour(all, math.floor((s - 1) * #all / starts) + 1)) end
+    local function both(t)                       -- one-way skips: the other way round is another route
+      local back = {}
+      if net and net.directed then for i = #t, 1, -1 do back[#back + 1] = t[i] end end
+      try(t)
+      if #back > 0 then improve(back); try(back) end
+    end
+    for _, places in ipairs(few) do if #places > 1 then both(tour(places, 1)) end end
+    local starts = quick and 0 or math.min(STARTS, #all)
+    for s = 1, starts do
+      -- most of the time goes here, in a crowded zone for 2% at best: no new start after 480 frames, about 8 s (1.77.0)
+      if s > 1 and pauses > 480 then break end
+      both(tour(all, math.floor((s - 1) * #all / starts) + 1))
+    end
     return short or {}
+  end
+
+  local function sighted(t, spotsHere, within)
+    local n = 0
+    for _, p in ipairs(spotsHere) do
+      for i = 1, #t do if off(p, t[i], t[i % #t + 1]) <= within + 0.01 then n = n + 1; break end end
+    end
+    return n
+  end
+
+  -- cut the stretches that cost more yards for each spot only they see than `worth`, the biggest gain first
+  local function trim(t, spotsHere, within, worth)
+    within = within + 0.01
+    local v = split(t, math.max(150, total(t) / 60))
+    while #v > 3 do
+      local n, seen, count, gain, at, run = #v, {}, {}, 1, nil, nil
+      for i = 1, n do
+        breathe()
+        seen[i] = {}
+        for k, p in ipairs(spotsHere) do
+          if off(p, v[i], v[i % n + 1]) <= within then table.insert(seen[i], k); count[k] = (count[k] or 0) + 1 end
+        end
+      end
+      for i = 1, n do                            -- from corner i straight to the one after the next m
+        local cut, gone, taken = stretch(v[i], v[i % n + 1]), {}, {}
+        local function take(j)
+          for _, k in ipairs(seen[j]) do
+            taken[k] = (taken[k] or 0) + 1
+            if taken[k] == count[k] then gone[#gone + 1] = k end
+          end
+        end
+        take(i)
+        for m = 1, math.floor(n / 2) do          -- (never most of the loop at once)
+          local j = (i + m - 1) % n + 1
+          local b = v[j % n + 1]
+          cut = cut + stretch(v[j], b)
+          take(j)
+          if cut - flat(v[i], b) > gain then
+            breathe()
+            local g = cut - price(v[i], b)
+            if g > gain then
+              local all = #gone                  -- the middle ones first: the farthest from the new line
+              local mid = math.floor(all / 2) + 1
+              for x = 0, all - 1 do
+                local k = gone[(mid + x - 1) % all + 1]
+                if off(spotsHere[k], v[i], b) > within then g = g - worth; if g <= gain then break end end
+              end
+              if g > gain then gain, at, run = g, i, m end
+            end
+          end
+        end
+      end
+      if not at then break end
+      local kept, i = {}, (at + run) % n + 1     -- from the corner it comes back in at, round to `at`
+      while true do
+        kept[#kept + 1] = v[i]
+        if i == at then break end
+        i = i % n + 1
+      end
+      kept[#kept] = { x = v[at].x, y = v[at].y }
+      v = kept
+    end
+    return v
+  end
+
+  -- the efficient loop (owner's ask, 1.77.0): spots may be left out. A stretch is ridden only when each spot it adds costs
+  -- at most DEAR times the yards a spot costs on the loop past all of them; then the best loop for the spots that are left.
+  -- (At 1 the loop shrinks to a circle round one cluster, whose veins are still gone when you're back.)
+  local DEAR = 1.5
+  local function efficient(t, spotsHere, stand, within)
+    local worth = DEAR * total(t) / math.max(1, sighted(t, spotsHere, within))
+    local function value(v) return worth * sighted(v, spotsHere, within) - total(v) end
+    local best, most = t, value(t)
+    for _ = 1, 3 do
+      local cut = trim(best, spotsHere, within, worth)
+      local v = {}                               -- round what's painted
+      for i, p in ipairs(cut) do
+        local q = cut[i % #cut + 1]
+        v[#v + 1] = p
+        if net and not p.link then
+          local way = leg(p, q)
+          for k = 2, #way - 1 do v[#v + 1] = way[k] end
+        end
+      end
+      cut = v
+      local some, places, from = {}, {}, {}
+      for k, p in ipairs(spotsHere) do
+        for i = 1, #cut do
+          if off(p, cut[i], cut[i % #cut + 1]) <= within + 0.01 then some[#some + 1] = p; places[#places + 1] = stand[k]; break end
+        end
+      end
+      if #some < 3 then break end
+      for i, p in ipairs(cut) do from[i] = { x = p.x, y = p.y } end
+      local again = plan(some, places, within, from, true)
+      local before = most
+      for _, new in ipairs({ cut, again }) do
+        if #new >= 2 and value(new) > most + 1 then best, most = new, value(new) end
+      end
+      if most == before then break end
+    end
+    return best
   end
 
   local lines = {}                               -- [map] = the loop's stops as places, for drawing
@@ -1192,36 +1430,45 @@ do
     if not w or not h or w <= 0 or h <= 0 then ns.say("the game gives no size for this map, so no route."); return end
     local places = {}
     for i, s in ipairs(list) do places[i] = { x = s.x * w, y = s.y * h } end
-    working = map
+    working, pauses = map, 0
+    local eff = opts().routeEfficient or false
     local co = coroutine.create(function()
       local was = before and stops(map)
       local old = was and {}
       for i, p in ipairs(was or {}) do old[i] = { x = p.x * w, y = p.y * h } end
       net = nil
       local a = area(map)
-      if a and a.n.block + a.n.road > 0 then net = makeNet(a, w, h) end
+      local ways = links(map)
+      if a and a.n.block + a.n.road + #ways > 0 then
+        net = makeNet(a, w, h, ways)
+        layWays(w, h)
+      end
       local seen, stand = standing(places, WITHIN)
       for _, p in ipairs(net and old or {}) do   -- the route there was may cross what's painted now
         if not (net.land and net.land[cellAt(p.x, p.y)]) then old = nil; break end
       end
       local t = plan(seen, stand, WITHIN, old)
       if #t < 2 then return nil end
+      if eff then t = efficient(t, seen, stand, WITHIN) end
+      local oneWay = false
+      for _, p in ipairs(t) do if p.link == "oneway" then oneWay = true end end
+      local past = sighted(t, seen, WITHIN)
       if #t == 2 then t = { t[1], { x = (t[1].x + t[2].x) / 2, y = (t[1].y + t[2].y) / 2 }, t[2] } end   -- out and back
       local len = 0
       for i = 1, #t do len = len + flat(t[i], t[i % #t + 1]) end
       -- keep going the same way round
-      if was and #was >= 3 and around(was) * around(t) < 0 then
+      if was and #was >= 3 and not oneWay and around(was) * around(t) < 0 then
         local back = {}
         for i = #t, 1, -1 do back[#back + 1] = t[i] end
         t = back
       end
       local pts = {}
       for i, p in ipairs(t) do pts[i] = string.format("%.5f:%.5f", p.x / w, p.y / h) end
-      return table.concat(pts, ";"), len, #places - #seen, net ~= nil
+      return table.concat(pts, ";"), len, #places - #seen, oneWay, past
     end)
     worker:SetScript("OnUpdate", function(self)
       began = debugprofilestop()
-      local ok, pts, len, left, round = coroutine.resume(co)
+      local ok, pts, len, left, oneWay, past = coroutine.resume(co)
       if ok and coroutine.status(co) ~= "dead" then return end
       self:Hide()
       working, net = nil, nil
@@ -1229,9 +1476,10 @@ do
         local on = true
         if before then on = before.on end
         routes()[map] = { on = on, pts = pts, len = math.floor(len + 0.5), spots = #list, within = WITHIN, sig = sig, v = PLANNER,
-          left = left > 0 and left or nil, round = round or nil }
+          left = left > 0 and left or nil,
+          oneWay = oneWay or nil, eff = eff or nil, past = past }
       elseif ok then
-        ns.say(area(map) and area(map).n.block > 0 and "no loop fits: the spots are too close together, or cut off by the areas you painted."
+        ns.say(area(map) and area(map).n.block + #links(map) > 0 and "no loop fits: the spots are too close together, or cut off by what you painted."
           or "the spots there are too close together for a loop.")
       else
         ns.say("the route couldn't be worked out: " .. tostring(pts))
@@ -1371,6 +1619,8 @@ do
   -- the window's Routes page: the zones on the left, the chosen one's loop over its map on the right
   local rp = { rows = {}, offset = 0, dots = {}, strokes = {}, tiles = {}, types = {}, runs = {} }
   local LISTED, PV = 17, 560
+  local MODES = { false, "block", "road", "oneway", "travel" }                 -- what the mouse does on the page's map
+  local WAYS = { oneway = { 1, 0.72, 0.15 }, travel = { 0.25, 0.95, 0.85 } }   -- the drawn ways' colours
 
   local function zones()
     local seen, out = {}, {}
@@ -1460,9 +1710,9 @@ do
     rp.art = CreateFrame("Frame", nil, rp.back); rp.art:SetAllPoints()
     rp.over = CreateFrame("Frame", nil, rp.back); rp.over:SetAllPoints()
     rp.over:SetFrameLevel(rp.art:GetFrameLevel() + 2)
-    rp.rebuild = U.flatButton(p, "Rebuild", 150, 24, function() if rp.sel then buildRoute(rp.sel) end end)
+    rp.rebuild = U.flatButton(p, "Rebuild", 148, 24, function() if rp.sel then buildRoute(rp.sel) end end)
     rp.rebuild:SetPoint("TOPLEFT", rp.back, "BOTTOMLEFT", 0, -10)
-    rp.turn = U.flatButton(p, "Other way round", 130, 24, function()
+    rp.turn = U.flatButton(p, "Other way round", 118, 24, function()
       local r = rp.sel and routes()[rp.sel]
       if not (r and r.pts) then return end
       local back = {}
@@ -1470,7 +1720,7 @@ do
       r.pts = table.concat(back, ";")
       ns.RefreshRoutesPage()
     end)
-    rp.turn:SetPoint("LEFT", rp.rebuild, "RIGHT", 8, 0)
+    rp.turn:SetPoint("LEFT", rp.rebuild, "RIGHT", 6, 0)
     rp.back2 = U.flatButton(p, "", 170, 24, function()
       if not rp.sel then return end
       for _, s in ipairs(zoneSpots(rp.sel)) do ignores().spots[keyOf(s)] = nil end
@@ -1479,18 +1729,34 @@ do
     rp.back2:SetPoint("TOPRIGHT", rp.back, "BOTTOMRIGHT", 0, -10)
     -- what the brush does
     rp.modes = {}
-    for i, m in ipairs({ { "Ignore spots", 92, -204 }, { "Unpathable", 92, -106 }, { "Preferred route", 100, 0, } }) do
-      local b = U.flatButton(p, m[1], m[2], 20, function() rp.areaMode = ({ false, "block", "road" })[i]; ns.RefreshRoutesPage() end)
-      b:SetPoint("BOTTOMRIGHT", rp.back, "TOPRIGHT", m[3], 26)
-      rp.modes[i] = b
+    local right = 0
+    for i, m in ipairs({ { "Travel", 56 }, { "One-way", 64 }, { "Preferred", 72 }, { "Unpathable", 82 }, { "Ignore", 56 } }) do
+      local at = 6 - i
+      local b = U.flatButton(p, m[1], m[2], 20, function() rp.areaMode = MODES[at]; ns.RefreshRoutesPage() end)
+      b:SetPoint("BOTTOMRIGHT", rp.back, "TOPRIGHT", -right, 26)
+      right = right + m[2] + 5
+      rp.modes[at] = b
     end
+    -- spots may be left out for a quicker round (owner's ask, 1.77.0)
+    rp.eff = U.flatButton(p, "Efficiency", 96, 24, function()
+      opts().routeEfficient = not opts().routeEfficient or nil
+      if rp.sel and routes()[rp.sel] then buildRoute(rp.sel) end       -- other zones offer Rebuild
+      ns.RefreshRoutesPage()
+    end)
+    rp.eff:SetPoint("LEFT", rp.turn, "RIGHT", 6, 0)
     rp.wipe = U.flatButton(p, "", 170, 24, function()
       local a = rp.sel and area(rp.sel)
       if not a then return end
       if not rp.wipeAsked then rp.wipeAsked = true; ns.RefreshRoutesPage(); return end
       if not rp.areaMode then return end
-      a[rp.areaMode], a.n[rp.areaMode], a.sum[rp.areaMode] = {}, 0, 0
-      saveArea(rp.sel)
+      if WAYS[rp.areaMode] then
+        local kept = {}
+        for _, l in ipairs(links(rp.sel)) do if l.kind ~= rp.areaMode then kept[#kept + 1] = l end end
+        saveLinks(rp.sel, kept)
+      else
+        a[rp.areaMode], a.n[rp.areaMode], a.sum[rp.areaMode] = {}, 0, 0
+        saveArea(rp.sel)
+      end
       changed()
     end)
     rp.wipe:SetPoint("TOPRIGHT", rp.back, "BOTTOMRIGHT", 0, -10)
@@ -1576,6 +1842,60 @@ do
     return any
   end
 
+  -- the ways you drew, with an arrowhead where they can be left; `more` = the one being drawn, in pixels
+  local function drawWays(more)
+    rp.ways = rp.ways or {}
+    local n = 0
+    local function line(c, x1, y1, x2, y2)
+      n = n + 1
+      local l = rp.ways[n]
+      if not l then
+        l = rp.over:CreateLine(nil, "OVERLAY"); l:SetThickness(3)
+        rp.ways[n] = l
+      end
+      l:SetColorTexture(c[1], c[2], c[3], 1)
+      l:SetStartPoint("TOPLEFT", rp.over, x1, -y1); l:SetEndPoint("TOPLEFT", rp.over, x2, -y2)
+      l:Show()
+    end
+    local function way(kind, x1, y1, x2, y2)
+      local c, len = WAYS[kind], math.sqrt((x2 - x1) ^ 2 + (y2 - y1) ^ 2)
+      if len < 1 then return end
+      line(c, x1, y1, x2, y2)
+      local ux, uy = (x2 - x1) / len, (y2 - y1) / len
+      local function head(x, y, d)
+        line(c, x, y, x - (ux + uy * 0.8) * 7 * d, y - (uy - ux * 0.8) * 7 * d)
+        line(c, x, y, x - (ux - uy * 0.8) * 7 * d, y - (uy + ux * 0.8) * 7 * d)
+      end
+      head(x2, y2, 1)
+      if kind == "travel" then head(x1, y1, -1) end
+    end
+    for _, l in ipairs(rp.map and links(rp.map) or {}) do
+      way(l.kind, l.x1 * rp.wide, l.y1 * rp.high, l.x2 * rp.wide, l.y2 * rp.high)
+    end
+    if more then way(more.way, more.x0, more.y0, more.x, more.y) end
+    for i = n + 1, #rp.ways do rp.ways[i]:Hide() end
+  end
+
+  local function endWay(s)                       -- a drawn way is let go of; the right button takes the nearest one off
+    local list, out = links(s.map), {}
+    for i, l in ipairs(list) do out[i] = l end
+    if s.button == "LeftButton" then
+      if (s.x - s.x0) ^ 2 + (s.y - s.y0) ^ 2 < 36 then drawWays(); return end
+      local function at(v, size) return math.max(0, math.min(1, v / size)) end
+      out[#out + 1] = { kind = s.way, x1 = at(s.x0, rp.wide), y1 = at(s.y0, rp.high), x2 = at(s.x, rp.wide), y2 = at(s.y, rp.high) }
+    else
+      local least, k
+      for i, l in ipairs(list) do
+        local d = off({ x = s.x, y = s.y }, { x = l.x1 * rp.wide, y = l.y1 * rp.high }, { x = l.x2 * rp.wide, y = l.y2 * rp.high })
+        if d <= 10 and (not least or d < least) then least, k = d, i end
+      end
+      if not k then return end
+      table.remove(out, k)
+    end
+    saveLinks(s.map, out)
+    changed()
+  end
+
   local function drawBrush(x, y, erase)
     local r = opts().routeBrush or 12
     for i = 1, 24 do
@@ -1635,6 +1955,7 @@ do
     local s = rp.stroke
     if not s then return end
     rp.stroke = nil
+    if s.way then endWay(s); return end
     if s.area then
       if s.any then saveArea(s.area) end
     elseif not s.moved then
@@ -1660,6 +1981,15 @@ do
     if s and not IsMouseButtonDown(s.button) then endPaint(); s = nil end
     if not s and not rp.paint:IsMouseOver() then drawBrush(nil); return end
     local x, y = cursor()
+    if WAYS[rp.areaMode or ""] or s and s.way then       -- no brush: a line from where the button went down
+      drawBrush(nil)
+      if s and s.way then
+        s.x, s.y = x, y
+        if s.button == "LeftButton" then drawWays(s) end
+        dotTip(nil)
+      else dotTip(nearestDot(x, y)) end
+      return
+    end
     if s and s.area then
       if s.area == rp.map and paintArea({ x = s.x, y = s.y }, { x = x, y = y }, s.button == "LeftButton", s.kind) then s.any = true end
       s.x, s.y = x, y
@@ -1697,11 +2027,18 @@ do
       end
       if rp.stroke or rp.drag or (button ~= "LeftButton" and button ~= "RightButton") then return end
       local x, y = cursor()
+      if WAYS[rp.areaMode or ""] then
+        if rp.map then rp.stroke = { button = button, way = rp.areaMode, map = rp.map, x0 = x, y0 = y, x = x, y = y } end
+        return
+      end
       rp.stroke = { button = button, x = x, y = y, area = rp.areaMode and rp.map or nil, kind = rp.areaMode }
       if rp.stroke.area then rp.stroke.any = paintArea(rp.stroke, rp.stroke, button == "LeftButton", rp.areaMode) end
     end)
     f:SetScript("OnMouseUp", function(_, button)
-      if rp.stroke and rp.stroke.button == button then endPaint() end
+      if rp.stroke and rp.stroke.button == button then
+        if rp.stroke.way then rp.stroke.x, rp.stroke.y = cursor() end
+        endPaint()
+      end
     end)
     f:SetScript("OnMouseWheel", function(_, d)
       if not IsShiftKeyDown() then zoom(d); return end
@@ -1709,7 +2046,12 @@ do
     end)
     f:SetScript("OnUpdate", paintTick)
     f:SetScript("OnLeave", function() dotTip(nil) end)
-    f:SetScript("OnHide", function() rp.drag = nil; endPaint(); dotTip(nil) end)
+    f:SetScript("OnHide", function()
+      rp.drag = nil
+      if rp.stroke and rp.stroke.way then rp.stroke = nil end    -- a half-drawn way is dropped
+      endPaint()
+      dotTip(nil)
+    end)
   end
 
   -- the ground itself behind the loop (owner's ask, 1.72.0): the game's minimap pictures, 533 1/3 yards square, laid out by
@@ -1763,6 +2105,7 @@ do
     rp.wide, rp.high = PV * rp.z, high
     moveMap(rp.ox, rp.oy)
     drawAreas()
+    drawWays(rp.stroke and rp.stroke.way and rp.stroke.map == map and rp.stroke.button == "LeftButton" and rp.stroke or nil)
     local ok, drawn = pcall(terrain, map, high)
     if not (ok and drawn) then pcall(function()  -- else the zone's drawn map, when the game gives it
       local layer = C_Map.GetMapArtLayers(map)[1]
@@ -1929,35 +2272,49 @@ do
       -- 14 yards a second: a 100% mount
       rp.info:SetText(string.format("%s yards round, about %d min on a 100%% mount without stops. Passes within %d yards of %s.",
         ns.num(r.len or 0), math.max(1, math.floor((r.len or 0) / 14 / 60 + 0.5)), r.within or 0,
-        r.left and "all but " .. r.left .. " cut-off spot" .. (r.left == 1 and "" or "s") or "every spot"))
+        r.eff and (r.past or 0) .. " of " .. (r.spots or 0) .. " spots"
+          or r.left and "all but " .. r.left .. " cut-off spot" .. (r.left == 1 and "" or "s") or "every spot"))
     else rp.info:SetText("No route yet: press Show.") end
-    local stale = has and (r.within ~= WITHIN or r.v ~= PLANNER or r.sig ~= select(2, active(sel.map)))
+    local efficiently = opts().routeEfficient or false
+    local other = has and (r.eff or false) ~= efficiently
+    local stale = has and (other or r.within ~= WITHIN or r.v ~= PLANNER or r.sig ~= select(2, active(sel.map)))
     local new = has and r.sig and sel.use - (r.spots or 0) or 0
-    rp.rebuild:SetShown(has and true or false); rp.turn:SetShown(has and true or false)
-    rp.rebuild.label:SetText(not stale and "Rebuild" or r.within ~= WITHIN and "Rebuild at " .. WITHIN .. " yards"
+    rp.rebuild:SetShown(has and true or false); rp.turn:SetShown(has and not r.oneWay or false)
+    rp.rebuild.label:SetText(not stale and "Rebuild" or other and (efficiently and "Rebuild (efficient)" or "Rebuild (every spot)") or r.within ~= WITHIN and "Rebuild at " .. WITHIN .. " yards"
       or new > 0 and "Rebuild (+" .. new .. (new == 1 and " spot)" or " spots)") or r.v ~= PLANNER and "Rebuild (shorter)" or "Rebuild (changed)")
     U.paint(rp.rebuild.label, stale and C.gold or C.text)
+    rp.eff.on = efficiently
+    rp.eff:SetShown(sel ~= nil and sel.use >= 3)
+    U.paint(rp.eff.label, efficiently and C.gold or C.text)
+    rp.eff:SetBackdropColor(U.hex(efficiently and C.sel or C.panel2))
+    rp.eff:SetBackdropBorderColor(U.hex(efficiently and C.gold or C.border))
     local out = 0
     for _, s in ipairs(sel and zoneSpots(sel.map) or {}) do if ignores().spots[keyOf(s)] then out = out + 1 end end
     local painted = sel and area(sel.map)
     for i, b in ipairs(rp.modes) do
-      local on = (rp.areaMode or false) == ({ false, "block", "road" })[i]
+      local on = (rp.areaMode or false) == MODES[i]
       b.on = on
       U.paint(b.label, on and C.gold or C.text)
       b:SetBackdropColor(U.hex(on and C.sel or C.panel2))
       b:SetBackdropBorderColor(U.hex(on and C.gold or C.border))
       b:SetShown(sel ~= nil)
     end
-    local any = rp.areaMode and painted and painted.n[rp.areaMode] > 0 or false
+    local any = rp.areaMode and painted and (painted.n[rp.areaMode] or 0) > 0 or false
+    for _, l in ipairs(sel and links(sel.map) or {}) do if l.kind == rp.areaMode then any = true end end
     if not any then rp.wipeAsked = nil end
     rp.wipe:SetShown(any)
     rp.wipe.label:SetText(rp.wipeAsked and "Click again to clear" or rp.areaMode == "road" and "Clear preferred route"
+      or rp.areaMode == "oneway" and "Clear one-way skips" or rp.areaMode == "travel" and "Clear travel lines"
       or "Clear unpathable")
     rp.foot:SetText("Mouse wheel zooms, middle-drag moves the map, Shift + wheel sizes the brush. " .. (
       rp.areaMode == "block" and "Left-drag to paint where you can't ride: routes go round it. Right-drag erases. "
         .. "Veins inside still count if the route can pass within " .. WITHIN .. " yards."
       or rp.areaMode == "road" and "Left-drag to paint where the route should go: it keeps to it wherever that brings "
         .. "it within " .. WITHIN .. " yards of the spots. Right-drag erases."
+      or rp.areaMode == "oneway" and "Left-drag from where you go in to where you come out: the route may cross there that way only, "
+        .. "also over unpathable ground. Paint the ledge itself Unpathable. Right-click a line to remove it."
+      or rp.areaMode == "travel" and "Left-drag from one spot to another: the route may go straight between them, both ways, "
+        .. "also over unpathable ground. Right-click a line to remove it."
       or "Left-drag over spots to ignore them, right-drag to use them again; or click one. "
         .. "Vein type buttons count for every zone. Needs Mining."))
     rp.back2:SetShown(out > 0 and not rp.areaMode)

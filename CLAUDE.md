@@ -180,6 +180,15 @@ that context.
   package is installed now, so zones hold its spots too. Run here with stubbed game calls. 1.76.0 (owner's ask): "Hide empty zones" (opts
   routeHideEmpty) leaves zones without a spot in use out of the list, except the chosen one and those with a route on;
   "Hide" on a zone hides it by hand (ForgeLedgerAccount.oreHidden, its route off the minimap), "Show hidden" lists those.
+  1.77.0 (owner's ask): "One-way" and "Travel" lines dragged on the page's map (ForgeLedgerAccount.oreLinks[map] =
+  "oneway:x1:y1:x2:y2;travel:..."; right-click removes): layWays() adds them to the grid as steps from end to end, over
+  unpathable ground too, at the straight ride's cost; one-way only in the drawn direction (its line is unpathable
+  otherwise; a side with no way back is left out; no "Other way round" then, route `oneWay`). "Efficiency" (opts
+  routeEfficient, route `eff`, `past` = spots in sight): efficient() / trim() cut stretches whose spots cost over DEAR 1.5
+  times the loop's average yards a spot (at 1 it shrank to a circle round one cluster). Measured: Eastern Plaguelands
+  12,407 -> 9,731 yd for 143 of 159 spots, others 3-20% shorter for 1-10% fewer. Planning time: OBS's Lua is LuaJIT, the
+  game's has no JIT (10x slower): time with jit.off(). No new starting point after 480 frames (The Barrens 45 s -> 10 s).
+  Run here with stubbed game calls, not in game yet.
 - `fl/gathering.py`: the Gathering tab (owner's ask): refine or sell raw, for Mining (recipes
   making a "... Bar", plus any craft made only from mined materials: ore, uncrafted stone, Coal,
   Pitchblende, e.g. sharpening stones and blasting powder) and Skinning (Leatherworking recipes curing hides or combining leather).
