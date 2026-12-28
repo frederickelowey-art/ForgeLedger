@@ -264,6 +264,8 @@ class Table(tk.Frame):
     columns: [(key, title, width, anchor 'w'|'e', stretch bool)]
     rows:    {"iid":..., "cells": [(text, color), ...]}  or
              {"section": title, "sub": text, "color": bar colour}
+    A row may also have "icon", "bold", "indent" (pixels before the first column) and "note" (grey text after the
+    first column's).
     """
 
     ROW_H = 28
@@ -394,19 +396,24 @@ class Table(tk.Frame):
                 c.create_rectangle(0, y, 3, y + self.ROW_H - 1, fill=GOLD, outline="")
             elif r.get("mark"):                           # a colored left edge (e.g. Arbitrage deals)
                 c.create_rectangle(0, y, 3, y + self.ROW_H - 1, fill=r["mark"], outline="")
+            indent, font = r.get("indent", 0), self.f.bold if r.get("bold") else self.f.body
             icon = r.get("icon")                          # a small picture before the first column's text
             if icon:
-                c.create_image(xs[0][0] + 8, y + 3, image=icon, anchor="nw")
+                c.create_image(xs[0][0] + 8 + indent, y + 3, image=icon, anchor="nw")
             for n, ((x1, x2), col, (text, color)) in enumerate(zip(xs, self.cols, r["cells"])):
-                if icon and n == 0:
-                    x1 += 28
-                text = self._fit(str(text), x2 - x1 - 16, self.f.body)
+                if n == 0:
+                    x1 += indent + (28 if icon else 0)
+                text = self._fit(str(text), x2 - x1 - 16, font)
+                if n == 0 and r.get("note"):
+                    x3 = x1 + 18 + font.measure(text)
+                    c.create_text(x3, y + self.ROW_H / 2, anchor="w", fill=MUTED, font=self.f.body,
+                                  text=self._fit(r["note"], x2 - x3 - 8, self.f.body))
                 if col[3] == "e":
                     c.create_text(x2 - 8, y + self.ROW_H / 2, text=text, anchor="e",
-                                  fill=color or TEXT, font=self.f.body)
+                                  fill=color or TEXT, font=font)
                 else:
                     c.create_text(x1 + 8, y + self.ROW_H / 2, text=text, anchor="w",
-                                  fill=color or TEXT, font=self.f.body)
+                                  fill=color or TEXT, font=font)
         total = max(1, len(self.rows) * self.ROW_H)
         self.sb.set(self.top / total, min(1.0, (self.top + h) / total))
 

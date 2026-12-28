@@ -3146,11 +3146,13 @@ class App(tk.Tk):
         self.git = ui.Table(page, icols, self.f,
                             on_sort=lambda k: self._sort_by("grind_items", k, self._fill_grind_items))
         # the same drops by what dropped them (owner's ask, 1.55.0)
-        scols = [("item", "Dropped by", 220, "w", True), ("n", "Dropped", 70, "e", False),
-                 ("chance", "Chance", 70, "e", False), ("per", "Average each", 88, "e", False),
-                 ("each_now", "Each now", 84, "e", False), ("now", "Worth now", 92, "e", False),
-                 ("share", "Of its gold", 80, "e", False)]
-        self.gis = ui.Table(page, scols, self.f,
+        scols = [("item", "Dropped by", 220, "w", True), ("n", "Count", 64, "e", False),
+                 ("chance", "Chance", 70, "e", False), ("per", "Dropped per", 88, "e", False),
+                 ("each_now", "Each now", 84, "e", False), ("each", "Average value", 112, "e", False),
+                 ("now", "Worth now", 92, "e", False), ("share", "Of the gold", 90, "e", False)]
+        self._src_keys = []
+        self.gs_all = ui.Button(self.gs_items_head, "Expand all", self._src_all, self.f)
+        self.gis = ui.Table(page, scols, self.f, on_select=self._src_toggle,
                             on_sort=lambda k: self._sort_by("grind_src", k, self._fill_grind_items))
         chips = ui.Flow(page)
         chips.pack(fill="x", padx=12, pady=(0, 4))
@@ -3436,25 +3438,51 @@ class App(tk.Tk):
         sessions = [s for s in g["sessions"] if not self.gs_session or s["id"] == self.gs_session]
         return sessions, grind_mod.sources(sessions, self._grind_price)
 
+    def _src_toggle(self, iid):
+        """A source clicked in the Farm view: open or close it."""
+        if not str(iid).startswith("src:"):
+            return
+        opened = set(self.settings.get("grind_src_open") or [])
+        self._src_open(opened ^ {iid[4:]})
+
+    def _src_all(self):
+        keys, opened = set(self._src_keys), set(self.settings.get("grind_src_open") or [])
+        self._src_open(opened - keys if opened >= keys else opened | keys)
+
+    def _src_open(self, keys):
+        self.settings["grind_src_open"] = sorted(keys)
+        store.save_settings(self.settings)
+        self.gis.sel = None
+        self._fill_grind_items()
+
     def _fill_grind_sources(self, g):
-        """The drops grouped by mob, vein, herb, chest...: a header row each, its items under it."""
+        """The drops by mob, vein, herb, chest...: a row each with its average value, its items under it when
+        opened (owner's ask, 1.69.0)."""
         sessions, groups = self._grind_sources(g)
         without = sum(1 for s in sessions if s.get("src") is None)
         key, desc = self.sort["grind_src"]
+        total = sum(src["now"] for src in groups)
+        opened = set(self.settings.get("grind_src_open") or [])
+        self._src_keys = [f"{src['k']}:{src['label']}" for src in groups]
         rows = []
-        for src in groups:
+        for src in grind_mod.sort_sources(groups, key, desc):
             kind = grind_mod.SOURCE_KINDS[src["k"]][0]
-            per = {"mob": "a kill" if src["killed"] else "a corpse", "skin": "a corpse",
-                   "vein": "each time mined"}.get(src["k"], "each")
-            rows.append({"section": src["label"], "color": GOLD, "icon": self._icon(src["k"]), "sub":
-                         (f"{kind} · " if src["k"] in ("mob", "skin") else "") + grind_mod.source_text(src)
-                         + f" · worth {engine.gold_short(src['each'])} {per} · {engine.gold_short(src['now'])} in all"})
-            keyf = (lambda r: r["name"].lower()) if key == "item" else \
-                (lambda r: r.get(key) if r.get(key) is not None else float("-inf"))
-            for i, r in enumerate(sorted(src["items"], key=keyf, reverse=desc)):
+            sid = f"{src['k']}:{src['label']}"
+            is_open = sid in opened
+            share = src["now"] / total if total else 0
+            rows.append({"iid": "src:" + sid, "icon": self._icon(src["k"]), "bold": True, "bg": ui.PANEL_2,
+                         "mark": GOLD if is_open else None,
+                         "note": (f"{kind} · " if src["k"] in ("mob", "skin") else "") + grind_mod.source_text(src),
+                         "cells": [(("▾  " if is_open else "▸  ") + src["label"], TITLE), (f"{src['count']:,}", TEXT),
+                                   ("", DIM), ("", DIM), ("", DIM), (engine.gold_short(src["each"]), GOLD),
+                                   (engine.gold_short(src["now"]), GOLD_SOFT),
+                                   (f"{share * 100:.1f}%", GOOD if share >= 0.2 else TEXT)]})
+            if not is_open:
+                continue
+            for i, r in enumerate(src["items"]):
                 money = r["money"]
                 ch, per = r["chance"], r["per"]
-                rows.append({"iid": f"gs:{src['k']}:{src['label']}:{r['id']}",
+                rows.append({"iid": f"gs:{sid}:{r['id']}", "indent": 26,
                              "icon": self._icon("coin" if money else r["id"]), "stripe": i % 2 == 1, "cells": [
                     (r["name"] or self.item_name(r["id"]), GOLD_SOFT if money else self.quality_color(r["id"])),
                     ("—" if money else f"{r['n']:,}", TEXT),
@@ -3462,8 +3490,11 @@ class App(tk.Tk):
                     (engine.gold_short(per) if money and per else f"{per:.2f}" if per else "—", MUTED),
                     ("—" if money else engine.gold_short(r["each_now"]) + ("" if r["listed"] else " v"),
                      TEXT if money or r["listed"] else MUTED),
+                    (engine.gold_short(r["now"] / src["count"]) if src["count"] else "—", TEXT),
                     (engine.gold_short(r["now"]), GOLD_SOFT),
                     (f"{r['share'] * 100:.1f}%", GOOD if r["share"] >= 0.2 else TEXT)]})
+        every = bool(groups) and opened.issuperset(self._src_keys)
+        self.gs_all.configure(text="Collapse all" if every else "Expand all")
         if not rows:
             rows.append({"section": "No sources recorded here", "color": MUTED, "sub":
                          "sessions ended with addon 1.41.0 or later show what each mob, vein or chest dropped"})
@@ -3607,6 +3638,10 @@ class App(tk.Tk):
                 w.pack_forget()
         if not shown.winfo_manager():
             shown.pack(fill="both", expand=True, padx=12, pady=(0, 8))
+        if shown is self.gis and g:
+            self.gs_all.pack(side="right", padx=(0, 4))
+        else:
+            self.gs_all.pack_forget()
         if g and getattr(self, "current", None) == "grind":
             self._icons_wanted(g["sessions"])
         self.gsc.set(g["spot"] if g else "", grind_mod.spot_trend(g["sessions"], self._grind_price) if g else None,
@@ -3626,8 +3661,8 @@ class App(tk.Tk):
             self._fill_grind_runs(g)
             return
         if shown is self.gis:
-            self.gs_items_head.s.configure(text="chances are out of the kills; in dungeons out of the corpses you "
-                                                "looted, so they read high")
+            self.gs_items_head.s.configure(text="click one to open it · average value = worth now per vein, or per kill (per corpse "
+                                                "looted in dungeons)")
             self._fill_grind_sources(g)
             return
         key, desc = self.sort["grind_items"]

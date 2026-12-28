@@ -335,7 +335,7 @@ def stats(sessions: list[dict], price) -> dict:
 
 def sources(sessions: list[dict], price) -> list[dict]:
     """What dropped what over sessions, most valuable source first (at today's prices):
-    [{"k", "id", "name", "n", "o", "base", "killed", "now", "each", "items": [{"id", "name", "n", "chance", "per",
+    [{"k", "id", "name", "n", "o", "base", "killed", "now", "count", "each", "items": [{"id", "name", "n", "chance", "per",
     "each_now", "now", "listed", "money", "share"}]}]. base = what a drop chance is out of: kills for a mob the
     game named, the corpses looted otherwise, and for veins and the like the times opened."""
     out: dict[tuple, dict] = {}
@@ -380,7 +380,9 @@ def sources(sessions: list[dict], price) -> list[dict]:
             r["per"] = r["n"] / g["base"] if g["base"] else None
         items = [r for r in items if r["now"] or str(r["id"]) in keep]        # worth nothing: left out
         g["now"] = sum(r["now"] for r in items)
-        g["each"] = g["now"] / g["base"] if g["base"] else 0
+        # the average value is per vein, not per swing at it
+        g["count"] = g["n"] if g["k"] == "vein" else g["base"]
+        g["each"] = g["now"] / g["count"] if g["count"] else 0
         for r in items:
             r["share"] = r["now"] / g["now"] if g["now"] else 0
         g["items"] = sorted(items, key=lambda r: (-r["now"], -r["n"]))
@@ -388,6 +390,23 @@ def sources(sessions: list[dict], price) -> list[dict]:
         rows.append(g)
     rows.sort(key=lambda g: (-g["now"], g["label"]))
     return rows
+
+
+def sort_sources(groups: list[dict], key: str, desc: bool) -> list[dict]:
+    """sources() and the items in each, in the Farm view's order. key: a column there ("each" = the average value of a
+    kill or an opening; an item's is its part of that). Columns only items have order the sources by what they're
+    worth."""
+    def item(r):
+        if key == "item":
+            return r["name"].lower()
+        v = r.get("now" if key in ("each", "share") else key)
+        return float("-inf") if v is None else v
+
+    def source(g):
+        return g["label"].lower() if key == "item" else g["count"] if key == "n" else g["each"] if key == "each" \
+            else g["now"]
+    out = [{**g, "items": sorted(g["items"], key=item, reverse=desc)} for g in groups]
+    return sorted(out, key=source, reverse=desc if key in ("item", "n", "each", "now", "share") else True)
 
 
 def chances(groups: list[dict]) -> dict[int, dict]:

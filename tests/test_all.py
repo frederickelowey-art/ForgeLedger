@@ -1171,6 +1171,17 @@ class GrindTests(unittest.TestCase):
         v = got[("vein", "Copper Vein")]
         self.assertEqual((v["n"], v["o"], v["items"][0]["per"]), (3, 7, 2.0))
         self.assertEqual(grind.source_text(v), "3 veins, mined 7 times")
+        self.assertEqual((v["count"], round(v["each"], 2)), (3, 233.33))          # per vein, not per swing
+        # the Farm view's order (1.69.0): by average value, by count, by name; item-only columns keep the worth order
+        gs = list(got.values())
+        order = lambda key, desc: [(g["k"], g["name"]) for g in grind.sort_sources(gs, key, desc)]
+        mob, skin, vein = ("mob", "Winterfall Ursa"), ("skin", "Winterfall Ursa"), ("vein", "Copper Vein")
+        self.assertEqual(order("each", True), [mob, vein, skin])
+        self.assertEqual(order("each", False), [skin, vein, mob])
+        self.assertEqual(order("n", True), [mob, vein, skin])
+        self.assertEqual(order("item", False)[0], vein)
+        self.assertEqual(order("chance", False), order("now", True))
+        self.assertEqual([r["id"] for r in grind.sort_sources(gs, "each", False)[-1]["items"]], [0, 5001])
         # the same mob in a dungeon: no names for kills, so out of the corpses looted
         d = self.session(t0=9000, t1=9900, kills={}, src=["mob|7440||10|10|5001=5=5"], info={}, names={})
         both = [g for g in grind.sources([s, d], {}.get) if g["k"] == "mob"]
