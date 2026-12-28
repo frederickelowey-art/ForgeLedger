@@ -502,11 +502,12 @@ do
 
   -- ---------------------------------------------------------------- farming routes (owner's ask, 1.67.0)
   -- A loop per zone you pick that passes within sight of every recorded spot you haven't ignored: Find Minerals shows veins
-  -- from afar, so the loop only has to come within WITHIN yards (the owner's figure, 1.68.0). First a short tour of all the spots (nearest next, then 2-opt
-  -- and moving single stops), then stops are dropped, the biggest saving first, as long as every spot stays within
-  -- sight of the line. Straight lines: the game gives addons no terrain. Kept in ForgeLedgerAccount.oreRoutes[map] =
+  -- from afar, so the loop only has to come within WITHIN yards (the owner's figure, 1.68.0). Short tours of the spots, and of a few places
+  -- that see them all (nearest next, then 2-opt and moving single stops), lose stops, the biggest saving first, and are
+  -- pulled in between the veins (1.74.0) while every spot stays in sight. They may run over themselves. Straight lines: the game gives addons no terrain. Kept in ForgeLedgerAccount.oreRoutes[map] =
   -- { on, pts = "x:y;x:y...", len, spots, within, sig }; a route only changes when you rebuild it.
   local WITHIN, ROUTE = 180, { 1, 0.42, 0.80 }
+  local PLANNER = 2                              -- raised when routes get better, so older ones offer Rebuild
 
   local function routes()
     ForgeLedgerAccount = ForgeLedgerAccount or {}
@@ -648,15 +649,26 @@ do
   end
 
   -- what a straight line costs, in yards (more off the painted route); nil when it crosses something unpathable
-  local function straight(a, b)
-    local dx, dy, W, sum = b.x - a.x, b.y - a.y, net.W, 0
-    local n = math.max(1, math.ceil(math.max(math.abs(dx) / net.cw, math.abs(dy) / net.ch) * 3))
-    for i = 0, n do
-      local v = W[cellAt(a.x + dx * i / n, a.y + dy * i / n)]
+  local function straight(a, b)                  -- through every cell the line crosses, however short the piece
+    local W, S = net.W, net.S
+    local x, y = a.x / net.cw, a.y / net.ch
+    local dx, dy = b.x / net.cw - x, b.y / net.ch - y
+    local c, row = math.max(0, math.min(COLS - 1, math.floor(x))), math.max(0, math.min(net.rows - 1, math.floor(y)))
+    local i = (row + 1) * S + c + 2
+    local sx, sy = dx > 0 and 1 or -1, dy > 0 and 1 or -1
+    local ex, ey = dx ~= 0 and math.abs(1 / dx) or math.huge, dy ~= 0 and math.abs(1 / dy) or math.huge
+    local tx = dx ~= 0 and (dx > 0 and c + 1 - x or x - c) * ex or math.huge
+    local ty = dy ~= 0 and (dy > 0 and row + 1 - y or y - row) * ey or math.huge
+    local t, sum = 0, 0
+    while true do
+      local v = W[i]
       if not v then return nil end
-      sum = sum + v
+      local to = math.min(tx, ty, 1)
+      sum = sum + v * (to - t)
+      if to >= 1 - 1e-9 then return flat(a, b) * sum end
+      t = to
+      if tx <= ty then i, tx = i + sx, tx + ex else i, ty = i + sy * S, ty + ey end
     end
-    return flat(a, b) * sum / (n + 1)
   end
 
   -- every cell that can be reached from one
@@ -918,7 +930,7 @@ do
   -- drop the stop that saves the most while every spot stays in sight; false when none can go
   local function dropOne(t, spotsHere, within)
     local n = #t
-    if n <= 3 then return false end
+    if n <= 2 then return false end              -- two stops: out and back over the same ground
     local seen, count = {}, {}
     for i = 1, n do
       breathe()
@@ -960,7 +972,146 @@ do
     return t
   end
 
-  -- places in yards -> the loop's stops: the shortest of loops begun at up to 8 places, and of the route there was
+  -- few places from which every spot is in sight, anywhere on the map: the best place of a grid first, then the best for
+  -- what's left (owner's report, 1.74.0: stops only at the veins themselves made loops hug the edges of a zone)
+  local function lookouts(spotsHere, stand, within, shift)
+    local STEP = 60
+    local spotsAt, keys = {}, {}
+    for k, p in ipairs(spotsHere) do
+      breathe()
+      for x = math.ceil((p.x - within - shift) / STEP), math.floor((p.x + within - shift) / STEP) do
+        for y = math.ceil((p.y - within - shift) / STEP), math.floor((p.y + within - shift) / STEP) do
+          local q = { x = x * STEP + shift, y = y * STEP + shift }
+          local key = x * 10000 + y
+          if flat(p, q) <= within - 1 and (spotsAt[key] or q.x >= 0 and q.y >= 0
+            and (not net or q.x < COLS * net.cw and q.y < net.rows * net.ch and net.land[cellAt(q.x, q.y)])) then
+            if not spotsAt[key] then spotsAt[key] = { at = q }; keys[#keys + 1] = key end
+            table.insert(spotsAt[key], k)
+          end
+        end
+      end
+    end
+    local out, seen, left = {}, {}, #spotsHere
+    while left > 0 do
+      breathe()
+      local most, pick
+      for _, key in ipairs(keys) do
+        local n = 0
+        for _, k in ipairs(spotsAt[key]) do if not seen[k] then n = n + 1 end end
+        if n > (most or 0) then most, pick = n, key end
+      end
+      if not pick then break end
+      out[#out + 1] = spotsAt[pick].at
+      for _, k in ipairs(spotsAt[pick]) do if not seen[k] then seen[k] = true; left = left - 1 end end
+    end
+    for k, q in ipairs(stand) do if not seen[k] then out[#out + 1] = q end end
+    return out
+  end
+
+  -- the loop as a line with all its corners: ways round paint included
+  local function outline(t)
+    local full = {}
+    for i = 1, #t do
+      local way = net and leg(t[i], t[i % #t + 1]) or { t[i] }
+      for k = 1, math.max(1, #way - 1) do full[#full + 1] = way[k] end
+    end
+    return full
+  end
+
+  local function price(a, b)
+    if net then return straight(a, b) or 1e6 + flat(a, b) end
+    return flat(a, b)
+  end
+  local function total(t)
+    local sum = 0
+    for i = 1, #t do sum = sum + price(t[i], t[i % #t + 1]) end
+    return sum
+  end
+
+  -- pull the line in: its corners move wherever that makes it cheaper while every spot stays in sight. It may lie on itself.
+  local function tighten(t, spotsHere, within)
+    within = within + 0.01                       -- so none that was just in sight counts as unseen
+    for _ = 1, 4 do
+      local was = total(t)
+      local v = {}
+      for i = 1, #t do                           -- corners to move, along the long stretches too
+        local a, b = t[i], t[i % #t + 1]
+        local parts = math.max(1, math.ceil(flat(a, b) / 150))
+        for k = 0, parts - 1 do v[#v + 1] = { x = a.x + (b.x - a.x) * k / parts, y = a.y + (b.y - a.y) * k / parts } end
+      end
+      local seen, count = {}, {}
+      local function look(i, by)
+        if by < 0 then
+          for k in pairs(seen[i]) do count[k] = count[k] - 1 end
+          return
+        end
+        seen[i] = {}
+        for k, p in ipairs(spotsHere) do
+          if off(p, v[i], v[i % #v + 1]) <= within then seen[i][k] = true; count[k] = (count[k] or 0) + 1 end
+        end
+      end
+      for i = 1, #v do look(i, 1) end
+      local function only(h, i)                  -- the spots nothing but these two stretches sees
+        local out = {}
+        for k in pairs(seen[h]) do if count[k] - 1 - (seen[i][k] and 1 or 0) < 1 then out[#out + 1] = spotsHere[k] end end
+        for k in pairs(seen[i]) do if not seen[h][k] and count[k] < 2 then out[#out + 1] = spotsHere[k] end end
+        return out
+      end
+      for _, step in ipairs({ 160, 80, 40, 20, 8 }) do
+        for _ = 1, 8 do
+          local moved = false
+          for i = 1, #v do
+            breathe()
+            local h, a, b = (i - 2) % #v + 1, v[(i - 2) % #v + 1], v[i % #v + 1]
+            local now = price(a, v[i]) + price(v[i], b)
+            local must, to
+            for d = 0, 8 do
+              local q
+              if d == 0 then q = { x = (a.x + b.x) / 2, y = (a.y + b.y) / 2 }
+              else q = { x = v[i].x + step * math.cos(d * math.pi / 4), y = v[i].y + step * math.sin(d * math.pi / 4) } end
+              if flat(a, q) + flat(q, b) < now - 0.5 then
+                local c = price(a, q) + price(q, b)
+                if c < now - 0.5 then
+                  must = must or only(h, i)
+                  local ok = true
+                  for _, p in ipairs(must) do
+                    if off(p, a, q) > within and off(p, q, b) > within then ok = false; break end
+                  end
+                  if ok then now, to = c, q end
+                end
+              end
+            end
+            if to then
+              look(h, -1); look(i, -1)
+              v[i] = to
+              look(h, 1); look(i, 1)
+              moved = true
+            end
+          end
+          if not moved then break end
+        end
+      end
+      local i = 1
+      while i <= #v and #v > 2 do                -- corners it can do without
+        breathe()
+        local h, a, b = (i - 2) % #v + 1, v[(i - 2) % #v + 1], v[i % #v + 1]
+        local ok = price(a, b) <= price(a, v[i]) + price(v[i], b) + 0.01
+        if ok then for _, p in ipairs(only(h, i)) do if off(p, a, b) > within then ok = false; break end end end
+        if ok then
+          look(h, -1); look(i, -1)
+          table.remove(v, i); table.remove(seen, i)
+          if h > i then h = h - 1 end
+          look(h, 1)
+        else i = i + 1 end
+      end
+      if total(v) < was then t = v end
+      if total(v) > was - 5 then break end
+    end
+    return t
+  end
+
+  -- places in yards -> the loop's corners: the shortest of loops through the veins begun at up to 8 places, loops
+  -- through few lookouts, and the route there was
   -- (`old`), so leaving spots out never makes it longer
   local STARTS = 8
   local function plan(spotsHere, stand, within, old)
@@ -970,23 +1121,25 @@ do
       for _, q in ipairs(all) do if flat(p, q) <= 30 and flat(q, spotsHere[i]) <= within then near30 = true; break end end
       if not near30 then all[#all + 1] = p end
     end
+    local few = {}
+    for s = 0, net and net.roads and -1 or 2 do few[#few + 1] = lookouts(spotsHere, stand, within, s * 20) end
     if net then
-      for _, list in ipairs({ all, old or {} }) do
+      for _, list in ipairs({ all, old or {}, unpack(few) }) do
         for _, p in ipairs(list) do net.targets[#net.targets + 1] = p end
       end
     end
     local short, shortest
     local function try(t)
-      t = shorten(t, spotsHere, within)
-      local l = loopLength(t)
-      if #t >= 3 and (not shortest or l < shortest) then short, shortest = t, l end
+      if #t < 2 then return end
+      t = tighten(outline(shorten(t, spotsHere, within)), spotsHere, within)
+      local l = total(t)
+      if l > 60 and (not shortest or l < shortest) then short, shortest = t, l end
     end
     if old and #old >= 3 and sees(old, spotsHere, within) then try(old) end
-    local starts = math.min(STARTS, #all)
-    for s = 1, starts do
+    local function tour(places, first)            -- the nearest place next, then a better order
       local left = {}
-      for i, p in ipairs(all) do left[i] = p end
-      local t = { table.remove(left, math.floor((s - 1) * #all / starts) + 1) }
+      for i, p in ipairs(places) do left[i] = p end
+      local t = { table.remove(left, first) }
       while #left > 0 do
         breathe()
         local best, at
@@ -999,9 +1152,12 @@ do
         t[#t + 1] = table.remove(left, at)
       end
       improve(t)
-      try(t)
+      return t
     end
-    return short or all
+    for _, places in ipairs(few) do if #places > 1 then try(tour(places, 1)) end end
+    local starts = math.min(STARTS, #all)
+    for s = 1, starts do try(tour(all, math.floor((s - 1) * #all / starts) + 1)) end
+    return short or {}
   end
 
   local lines = {}                               -- [map] = the loop's stops as places, for drawing
@@ -1049,15 +1205,8 @@ do
         if not (net.land and net.land[cellAt(p.x, p.y)]) then old = nil; break end
       end
       local t = plan(seen, stand, WITHIN, old)
-      if #t < 3 then return nil end
-      if net then                                -- the corners of the ways round become part of the loop
-        local full = {}
-        for i = 1, #t do
-          local way = leg(t[i], t[i % #t + 1])
-          for k = 1, #way - 1 do full[#full + 1] = way[k] end
-        end
-        t = full
-      end
+      if #t < 2 then return nil end
+      if #t == 2 then t = { t[1], { x = (t[1].x + t[2].x) / 2, y = (t[1].y + t[2].y) / 2 }, t[2] } end   -- out and back
       local len = 0
       for i = 1, #t do len = len + flat(t[i], t[i % #t + 1]) end
       -- keep going the same way round
@@ -1079,7 +1228,7 @@ do
       if ok and pts then
         local on = true
         if before then on = before.on end
-        routes()[map] = { on = on, pts = pts, len = math.floor(len + 0.5), spots = #list, within = WITHIN, sig = sig,
+        routes()[map] = { on = on, pts = pts, len = math.floor(len + 0.5), spots = #list, within = WITHIN, sig = sig, v = PLANNER,
           left = left > 0 and left or nil, round = round or nil }
       elseif ok then
         ns.say(area(map) and area(map).n.block > 0 and "no loop fits: the spots are too close together, or cut off by the areas you painted."
@@ -1730,11 +1879,11 @@ do
         ns.num(r.len or 0), math.max(1, math.floor((r.len or 0) / 14 / 60 + 0.5)), r.within or 0,
         r.left and "all but " .. r.left .. " cut-off spot" .. (r.left == 1 and "" or "s") or "every spot"))
     else rp.info:SetText("No route yet: press Show.") end
-    local stale = has and (r.within ~= WITHIN or r.sig ~= select(2, active(sel.map)))
+    local stale = has and (r.within ~= WITHIN or r.v ~= PLANNER or r.sig ~= select(2, active(sel.map)))
     local new = has and r.sig and sel.use - (r.spots or 0) or 0
     rp.rebuild:SetShown(has and true or false); rp.turn:SetShown(has and true or false)
     rp.rebuild.label:SetText(not stale and "Rebuild" or r.within ~= WITHIN and "Rebuild at " .. WITHIN .. " yards"
-      or new > 0 and "Rebuild (+" .. new .. (new == 1 and " spot)" or " spots)") or "Rebuild (changed)")
+      or new > 0 and "Rebuild (+" .. new .. (new == 1 and " spot)" or " spots)") or r.v ~= PLANNER and "Rebuild (shorter)" or "Rebuild (changed)")
     U.paint(rp.rebuild.label, stale and C.gold or C.text)
     local out = 0
     for _, s in ipairs(sel and zoneSpots(sel.map) or {}) do if ignores().spots[keyOf(s)] then out = out + 1 end end

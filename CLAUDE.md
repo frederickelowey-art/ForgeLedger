@@ -172,7 +172,12 @@ that context.
   Shift + wheel sizes the brush), the paint grid is 256 wide ("256|" in front; 1.72.0's 128 is read doubled), and
   "Preferred route" paint (ForgeLedgerAccount.oreRoads): a yard off it counts as OFFROAD 4, and spots within 180 yd of it
   get their stop on it. A cell is unpathable or preferred, the last paint wins. rough() = grid costs for comparing orders,
-  leg() = the pulled way. Run here with stubbed game calls, not in game yet. Run here with stubbed game calls.
+  leg() = the pulled way. Run here with stubbed game calls, not in game yet. 1.74.0 (owner: Searing Gorge's loop hugged the
+  edges; overlapping itself is fine, even wanted): stops needn't be at veins any more. tours also start from lookouts()
+  (few places that see every spot), and tighten() moves the line's corners in between the veins while all stay in sight;
+  two stops (out and back) are allowed; straight() walks every cell crossed. 13-24% shorter in 7 zones (Searing Gorge
+  3,606 -> 2,790 yd). Routes carry `v` = PLANNER; older ones offer "Rebuild (shorter)". The owner's ForeverGather_Data
+  package is installed now, so zones hold its spots too. Run here with stubbed game calls.
 - `fl/gathering.py`: the Gathering tab (owner's ask): refine or sell raw, for Mining (recipes
   making a "... Bar", plus any craft made only from mined materials: ore, uncrafted stone, Coal,
   Pitchblende, e.g. sharpening stones and blasting powder) and Skinning (Leatherworking recipes curing hides or combining leather).
