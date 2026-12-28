@@ -196,6 +196,11 @@ that context.
   = cells, a small Dijkstra from the spot; none near = distance alone, so unpainted zones are as before). Spots over 30 yd inside
   paint, or cut off, are left out (`left`). PLANNER 3; older routes with paint or drawn ways offer "Rebuild (better)". Owner's Hyjal,
   efficient: the old loop claimed 380 of 399 spots, 333 could be ridden to; now 366 (checked by separate Python), 9,247 -> 9,462 yd.
+  1.81.0 (owner's ask): "Danger" brush (purple, ForgeLedgerAccount.oreDanger; a cell is one of unpathable / danger / preferred):
+  a yard there counts as DANGER 3 (net.risk, net.calm = weights without it). Spots in sight of safe ground are seen from there;
+  the others (net.risky: only from danger, or behind it) may be left out even without Efficiency (efficient()'s `only`), when they
+  cost over DEAR times the loop's average yards a spot (route `skipped`, `danger` = yards through it). Test boxes: 415 -> 1,
+  1,428 -> 361, 794 -> 247 yd of danger. Without danger painted the routes are the same. Not run in game yet.
   Run here with stubbed game calls, not in game yet.
 - `fl/gathering.py`: the Gathering tab (owner's ask): refine or sell raw, for Mining (recipes
   making a "... Bar", plus any craft made only from mined materials: ore, uncrafted stone, Coal,

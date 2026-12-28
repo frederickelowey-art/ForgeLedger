@@ -526,14 +526,16 @@ do
   -- grid COLS wide, kept in ForgeLedgerAccount.oreBlocked / oreRoads[map] = "256|row:from-to;row:from-to..." (1.72.0's
   -- had 128 columns and no number in front)
   local COLS = 256
-  local SAVED = { block = "oreBlocked", road = "oreRoads" }
+  local SAVED = { block = "oreBlocked", road = "oreRoads", danger = "oreDanger" }      -- danger: 1.81.0
   local areas = {}                               -- [map] = { rows, block / road = { [row * COLS + column] = true }, n, sum = { block, road } }
 
   local function setCell(a, kind, i, on)
     if (a[kind][i] or false) == on then return false end
     a[kind][i] = on or nil
     a.n[kind], a.sum[kind] = a.n[kind] + (on and 1 or -1), a.sum[kind] + (on and 1 or -1) * i * i
-    if on then setCell(a, kind == "block" and "road" or "block", i, false) end      -- a place is one or the other
+    if on then                                   -- a place is one of them
+      for other in pairs(SAVED) do if other ~= kind then setCell(a, other, i, false) end end
+    end
     return true
   end
 
@@ -541,8 +543,8 @@ do
     if areas[map] then return areas[map] end
     local w, h = C_Map.GetMapWorldSize(map)
     if not w or not h or w <= 0 or h <= 0 then return nil end
-    local a = { rows = math.max(1, math.floor(COLS * h / w + 0.5)), block = {}, road = {},
-      n = { block = 0, road = 0 }, sum = { block = 0, road = 0 } }
+    local a = { rows = math.max(1, math.floor(COLS * h / w + 0.5)), block = {}, road = {}, danger = {},
+      n = { block = 0, road = 0, danger = 0 }, sum = { block = 0, road = 0, danger = 0 } }
     for kind, name in pairs(SAVED) do
       local saved = ForgeLedgerAccount and ForgeLedgerAccount[name] and ForgeLedgerAccount[name][map] or ""
       local k = COLS / (tonumber(saved:match("^(%d+)|")) or 128)
@@ -618,6 +620,7 @@ do
     end
     return out, string.format("%d:%.2f", #out, sum) .. (#ways > 0 and string.format("/%d:%.2f", #ways, drawnWays) or "") .. (a and a.n.block + a.n.road > 0
       and string.format(":%d:%.0f:%d:%.0f", a.n.block, a.sum.block, a.n.road, a.sum.road) or "")
+      .. (a and a.n.danger > 0 and string.format("!%d:%.0f", a.n.danger, a.sum.danger) or "")
   end
 
   -- twice the area inside a loop; the sign says which way round it goes
@@ -651,21 +654,32 @@ do
   -- line. net = { W = weight of every cell (false = unpathable; a border of those all round saves checking the edges),
   -- S = cells in a row of W, rows, cw, ch (a cell in yards), roads, targets = the stops, raw, legs }. With a painted route,
   -- a yard off it counts as OFFROAD yards.
-  local OFFROAD = 4
+  -- Where you painted danger (owner's ask, 1.81.0) a yard counts as DANGER: fights cost time, so routes go round when that's
+  -- shorter. net.risk = 1 for such a cell and 0 for others, net.calm = the weights without danger, net.weighted = not all 1.
+  local OFFROAD, DANGER = 4, 3
   local net
   local function makeNet(a, w, h, ways)
     local S = COLS + 2
     local W, roads = {}, a.n.road > 0
+    local risk, calm = a.n.danger > 0 and {} or nil, a.n.danger > 0 and {} or nil
     local open = {}                              -- the same without the painted route and the one-way lines: what can be ridden
-    for i = 1, S * (a.rows + 2) do W[i], open[i] = false, false end
+    for i = 1, S * (a.rows + 2) do W[i], open[i] = false, false; if risk then risk[i], calm[i] = false, false end end
     for row = 0, a.rows - 1 do
       for c = 0, COLS - 1 do
         local i = row * COLS + c
-        if not a.block[i] then W[(row + 1) * S + c + 2] = roads and not a.road[i] and OFFROAD or 1; open[(row + 1) * S + c + 2] = 1 end
+        if not a.block[i] then
+          local k, w = (row + 1) * S + c + 2, roads and not a.road[i] and OFFROAD or 1
+          W[k], open[k] = w, 1
+          if risk then
+            risk[k], calm[k] = a.danger[i] and 1 or 0, w
+            if a.danger[i] then W[k] = w * DANGER end
+          end
+        end
       end
     end
     return { W = W, S = S, rows = a.rows, cw = w / COLS, ch = h / a.rows, roads = roads, targets = {}, raw = {}, legs = {},
-      ways = ways, out = {}, into = {}, open = open, views = {} }
+      ways = ways, out = {}, into = {}, open = open, views = {},
+      risk = risk, calm = calm, weighted = roads or risk ~= nil }
   end
 
   local function cellAt(x, y)
@@ -758,7 +772,7 @@ do
         if W[j] and not seen[j] then seen[j] = true; list[#list + 1] = j end
       end
       for _, l in ipairs(ways[i] or {}) do
-        if not seen[l[1]] then seen[l[1]] = true; list[#list + 1] = l[1] end
+        if W[l[1]] and not seen[l[1]] then seen[l[1]] = true; list[#list + 1] = l[1] end
       end
       k = k + 1
     end
@@ -866,7 +880,7 @@ do
     breathe()
     local way
     local line = straight(a, b)
-    if a == b or line and not net.roads then
+    if a == b or line and (not net.weighted or line <= flat(a, b) * 1.0001) then
       way = { a, b, len = line or 0 }
     else
       if not net.raw[a] then explore(a) end
@@ -919,7 +933,9 @@ do
     if not net then return flat(a, b) end
     local known = net.legs[a] and net.legs[a][b]
     if known then return known.len end
-    if not net.roads and straight(a, b) then return leg(a, b).len end
+    local line = straight(a, b)
+    if line and (not net.weighted or line <= flat(a, b) * 1.0001) then return leg(a, b).len end
+    if line and not net.roads then return line end         -- through danger: the way round it is worked out later
     if not net.directed and net.raw[b] and net.raw[b][a] then return net.raw[b][a].cost end
     if not net.raw[a] then explore(a) end
     return net.raw[a][b] and net.raw[a][b].cost or 1e6 + flat(a, b)
@@ -1061,6 +1077,26 @@ do
         if not main or mine.n > main.n then main = mine end
       end
     end
+    -- the ground that can be reached without going through danger: the part of it with the most spots
+    local safe
+    if net.risk and main then
+      local whole, some = net.W, {}
+      for i = 1, #whole do some[i] = whole[i] and net.risk[i] == 0 and whole[i] end
+      net.W = some                               -- (what reach() goes over)
+      local most, tried = 0, {}
+      for _, p in ipairs(places) do
+        local i = cellAt(p.x, p.y)
+        if some[i] and main.land[i] then
+          local mine
+          for _, part in ipairs(tried) do if part.land[i] then mine = part end end
+          if not mine then mine = { land = ground(i), n = 0 }; tried[#tried + 1] = mine end
+          mine.n = mine.n + 1
+          if mine.n > most then most, safe = mine.n, mine.land end
+        end
+      end
+      net.W = whole
+      net.safe, net.risky = safe or {}, {}       -- risky[spot]: only from danger, or behind it
+    end
     local seen, stand = {}, {}
     for _, p in ipairs(main and places or {}) do
       local sight = view(p, main.land, within)
@@ -1068,7 +1104,13 @@ do
       if sight ~= false then
         net.views[p] = sight
         local i = net.roads and nearest(p, main.land, true, sight)
-        q = i and middle(i) or main.land[cellAt(p.x, p.y)] and p
+        q = i and middle(i)
+        if net.risk then                         -- from safe ground when it's in sight from there
+          local own = net.safe[cellAt(p.x, p.y)] and p
+          local calm = own or nearest(p, net.safe, false, sight)
+          if not calm then net.risky[p] = true elseif not q then q = own or middle(calm) end
+        end
+        q = q or main.land[cellAt(p.x, p.y)] and p
         if not q then
           i = nearest(p, main.land, false, sight)
           q = i and middle(i)
@@ -1256,7 +1298,8 @@ do
           local q = { x = x * STEP + shift, y = y * STEP + shift }
           local key = x * 10000 + y
           local sight = net and net.views[p]
-          if flat(p, q) <= within - 1 and (not sight or q.x >= 0 and q.y >= 0 and sight[cellAt(q.x, q.y)]) and (spotsAt[key] or q.x >= 0 and q.y >= 0
+          if flat(p, q) <= within - 1 and (not sight or q.x >= 0 and q.y >= 0 and sight[cellAt(q.x, q.y)])
+            and (not (net and net.risk) or net.risky[p] or q.x >= 0 and q.y >= 0 and net.safe[cellAt(q.x, q.y)]) and (spotsAt[key] or q.x >= 0 and q.y >= 0
             and (not net or q.x < COLS * net.cw and q.y < net.rows * net.ch and net.land[cellAt(q.x, q.y)])) then
             if not spotsAt[key] then spotsAt[key] = { at = q }; keys[#keys + 1] = key end
             table.insert(spotsAt[key], k)
@@ -1478,7 +1521,7 @@ do
   end
 
   -- cut the stretches that cost more yards for each spot only they see than `worth`, the biggest gain first
-  local function trim(t, spotsHere, within, worth)
+  local function trim(t, spotsHere, within, worth, only)       -- only[spot]: just these may be left out; nil = any
     within = within + 0.01
     local v = split(t, math.max(150, total(t) / 60))
     while #v > 3 do
@@ -1512,7 +1555,10 @@ do
               local mid = math.floor(all / 2) + 1
               for x = 0, all - 1 do
                 local k = gone[(mid + x - 1) % all + 1]
-                if not covers(spotsHere[k], v[i], b, within) then g = g - worth; if g <= gain then break end end
+                if not covers(spotsHere[k], v[i], b, within) then
+                  g = only and not only[spotsHere[k]] and -1 or g - worth
+                  if g <= gain then break end
+                end
               end
               if g > gain then gain, at, run = g, i, m end
             end
@@ -1536,12 +1582,19 @@ do
   -- at most DEAR times the yards a spot costs on the loop past all of them; then the best loop for the spots that are left.
   -- (At 1 the loop shrinks to a circle round one cluster, whose veins are still gone when you're back.)
   local DEAR = 1.5
-  local function efficient(t, spotsHere, stand, within)
-    local worth = DEAR * total(t) / math.max(1, sighted(t, spotsHere, within))
+  -- With danger painted this runs without Efficiency too (owner's ask, 1.81.0), and then only spots in or behind danger
+  -- may go (`only`). What a spot is worth is counted in yards without the danger, or a dangerous loop would excuse itself.
+  local function efficient(t, spotsHere, stand, within, only)
+    local ride = 0
+    for i = 1, #t do
+      local a, b = t[i], t[i % #t + 1]
+      ride = ride + (net and net.risk and not a.link and straight(a, b, net.calm) or stretch(a, b))
+    end
+    local worth = DEAR * ride / math.max(1, sighted(t, spotsHere, within))
     local function value(v) return worth * sighted(v, spotsHere, within) - total(v) end
     local best, most = t, value(t)
     for _ = 1, 3 do
-      local cut = trim(best, spotsHere, within, worth)
+      local cut = trim(best, spotsHere, within, worth, only)
       local v = {}                               -- round what's painted
       for i, p in ipairs(cut) do
         local q = cut[i % #cut + 1]
@@ -1552,17 +1605,21 @@ do
         end
       end
       cut = v
-      local some, places, from = {}, {}, {}
+      local some, places, from, all = {}, {}, {}, true
       for k, p in ipairs(spotsHere) do
+        local before = #some
         for i = 1, #cut do
           if covers(p, cut[i], cut[i % #cut + 1], within + 0.01, cut[i].link) then some[#some + 1] = p; places[#places + 1] = stand[k]; break end
         end
+        if only and not only[p] and #some == before then        -- lost going round something: back in
+          some[#some + 1] = p; places[#places + 1] = stand[k]; all = false
+        end
       end
-      if #some < 3 then break end
+      if #some < 3 or only and #some == #spotsHere then break end      -- (nothing to leave out: the loop stands)
       for i, p in ipairs(cut) do from[i] = { x = p.x, y = p.y } end
       local again = plan(some, places, within, from, true)
       local before = most
-      for _, new in ipairs({ cut, again }) do
+      for _, new in ipairs({ again, all and cut or nil }) do
         if #new >= 2 and value(new) > most + 1 then best, most = new, value(new) end
       end
       if most == before then break end
@@ -1612,7 +1669,7 @@ do
       net = nil
       local a = area(map)
       local ways = links(map)
-      if a and a.n.block + a.n.road + #ways > 0 then
+      if a and a.n.block + a.n.road + a.n.danger + #ways > 0 then
         net = makeNet(a, w, h, ways)
         layWays(w, h)
       end
@@ -1622,7 +1679,13 @@ do
       end
       local t = plan(seen, stand, WITHIN, old)
       if #t < 2 then return nil end
-      if eff then t = efficient(t, seen, stand, WITHIN) end
+      if eff then t = efficient(t, seen, stand, WITHIN)
+      elseif net and net.risk and next(net.risky) then t = efficient(t, seen, stand, WITHIN, net.risky) end
+      local danger = 0                           -- yards of it through danger
+      for i = 1, net and net.risk and #t or 0 do
+        local p, q = t[i], t[i % #t + 1]
+        danger = danger + (not p.link and straight(p, q, net.risk) or 0)
+      end
       local oneWay = false
       for _, p in ipairs(t) do if p.link == "oneway" then oneWay = true end end
       local past = sighted(t, seen, WITHIN)
@@ -1637,12 +1700,12 @@ do
       end
       local pts = {}
       for i, p in ipairs(t) do pts[i] = string.format("%.5f:%.5f", p.x / w, p.y / h) end
-      return table.concat(pts, ";"), len, #places - #seen, oneWay, past
+      return table.concat(pts, ";"), len, #places - #seen, oneWay, past, danger, #seen - past
     end)
     worker:SetScript("OnUpdate", function(self)
       began = debugprofilestop()
       share = rp.frame and rp.frame:IsVisible() and 16 or 8      -- quicker while you're waiting for it on the page
-      local ok, pts, len, left, oneWay, past = coroutine.resume(co)
+      local ok, pts, len, left, oneWay, past, danger, skipped = coroutine.resume(co)
       if ok and coroutine.status(co) ~= "dead" then return end
       self:Hide()
       working, net = nil, nil
@@ -1651,7 +1714,8 @@ do
         if before then on = before.on end
         routes()[map] = { on = on, pts = pts, len = math.floor(len + 0.5), spots = #list, within = WITHIN, sig = sig, v = PLANNER,
           left = left > 0 and left or nil,
-          oneWay = oneWay or nil, eff = eff or nil, past = past }
+          oneWay = oneWay or nil, eff = eff or nil, past = past,
+          danger = danger > 0 and math.floor(danger + 0.5) or nil, skipped = not eff and skipped > 0 and skipped or nil }
       elseif ok then
         ns.say(area(map) and area(map).n.block + #links(map) > 0 and "no loop fits: the spots are too close together, or cut off by what you painted."
           or "the spots there are too close together for a loop.")
@@ -1792,7 +1856,7 @@ do
 
   -- the window's Routes page: the zones on the left, the chosen one's loop over its map on the right
   local LISTED, PV = 17, 560
-  local MODES = { false, "block", "road", "oneway", "travel" }                 -- what the mouse does on the page's map
+  local MODES = { false, "block", "danger", "road", "oneway", "travel" }                 -- what the mouse does on the page's map
   local WAYS = { oneway = { 1, 0.72, 0.15 }, travel = { 0.25, 0.95, 0.85 } }   -- the drawn ways' colours
 
   local function zones()
@@ -1903,8 +1967,8 @@ do
     -- what the brush does
     rp.modes = {}
     local right = 0
-    for i, m in ipairs({ { "Travel", 56 }, { "One-way", 64 }, { "Preferred", 72 }, { "Unpathable", 82 }, { "Ignore", 56 } }) do
-      local at = 6 - i
+    for i, m in ipairs({ { "Travel", 56 }, { "One-way", 64 }, { "Preferred", 72 }, { "Danger", 58 }, { "Unpathable", 82 }, { "Ignore", 56 } }) do
+      local at = #MODES + 1 - i
       local b = U.flatButton(p, m[1], m[2], 20, function() rp.areaMode = MODES[at]; ns.RefreshRoutesPage() end)
       b:SetPoint("BOTTOMRIGHT", rp.back, "TOPRIGHT", -right, 26)
       right = right + m[2] + 5
@@ -1979,7 +2043,7 @@ do
     return true
   end
 
-  local function drawAreas()                     -- what's painted, a strip per stretch: red or blue
+  local function drawAreas()                     -- what's painted, a strip per stretch: red, purple or blue
     local a, n = rp.map and area(rp.map), 0
     for kind in pairs(a and SAVED or {}) do
       local cw, ch = rp.wide / COLS, rp.high / a.rows
@@ -1990,7 +2054,8 @@ do
           t = rp.over:CreateTexture(nil, "BACKGROUND")
           rp.runs[n] = t
         end
-        if kind == "road" then t:SetColorTexture(0.20, 0.60, 1, 0.42) else t:SetColorTexture(0.85, 0.16, 0.13, 0.45) end
+        if kind == "road" then t:SetColorTexture(0.20, 0.60, 1, 0.42)
+        elseif kind == "danger" then t:SetColorTexture(0.60, 0.25, 0.95, 0.45) else t:SetColorTexture(0.85, 0.16, 0.13, 0.45) end
         t:ClearAllPoints(); t:SetPoint("TOPLEFT", rp.over, "TOPLEFT", from * cw, -row * ch)
         t:SetSize((to - from + 1) * cw, ch)
         t:Show()
@@ -2080,6 +2145,7 @@ do
       if x then
         local a, b = (i - 1) / 12 * math.pi, i / 12 * math.pi
         if erase then l:SetColorTexture(0.30, 0.85, 0.39, 0.95) elseif rp.areaMode == "road" then l:SetColorTexture(0.35, 0.7, 1, 0.95)
+        elseif rp.areaMode == "danger" then l:SetColorTexture(0.72, 0.42, 1, 0.95)
         elseif rp.areaMode then l:SetColorTexture(1, 0.35, 0.3, 0.95) else l:SetColorTexture(1, 1, 1, 0.8) end
         l:SetStartPoint("TOPLEFT", rp.over, x + r * math.cos(a), -y + r * math.sin(a))
         l:SetEndPoint("TOPLEFT", rp.over, x + r * math.cos(b), -y + r * math.sin(b))
@@ -2449,10 +2515,11 @@ do
     elseif sel.use < 3 then rp.info:SetText("A loop needs at least 3 spots" .. (sel.use < sel.n and " that aren't ignored." or "."))
     elseif has then
       -- 14 yards a second: a 100% mount
-      rp.info:SetText(string.format("%s yards round, about %d min on a 100%% mount without stops. Passes within %d yards of %s.",
+      rp.info:SetText(string.format("%s yards, about %d min on a 100%% mount without stops. Within %d yards of %s.",
         ns.num(r.len or 0), math.max(1, math.floor((r.len or 0) / 14 / 60 + 0.5)), r.within or 0,
-        r.eff and (r.past or 0) .. " of " .. (r.spots or 0) .. " spots"
-          or r.left and "all but " .. r.left .. " spot" .. (r.left == 1 and "" or "s") .. " you can't ride to" or "every spot"))
+        (r.eff or r.skipped) and (r.past or 0) .. " of " .. (r.spots or 0) .. " spots" .. (r.skipped and " (" .. r.skipped .. " not worth the danger)" or "")
+          or r.left and "all but " .. r.left .. " spot" .. (r.left == 1 and "" or "s") .. " you can't ride to" or "every spot")
+        .. (r.danger and " " .. ns.num(r.danger) .. " yards through danger." or ""))
     else rp.info:SetText("No route yet: press Show.") end
     local efficiently = opts().routeEfficient or false
     local other = has and (r.eff or false) ~= efficiently
@@ -2483,11 +2550,14 @@ do
     if not any then rp.wipeAsked = nil end
     rp.wipe:SetShown(any)
     rp.wipe.label:SetText(rp.wipeAsked and "Click again to clear" or rp.areaMode == "road" and "Clear preferred route"
+      or rp.areaMode == "danger" and "Clear danger"
       or rp.areaMode == "oneway" and "Clear one-way skips" or rp.areaMode == "travel" and "Clear travel lines"
       or "Clear unpathable")
     rp.foot:SetText("Mouse wheel zooms, middle-drag moves the map, Shift + wheel sizes the brush. " .. (
       rp.areaMode == "block" and "Left-drag to paint where you can't ride: routes go round it. Right-drag erases. "
         .. "Veins behind it only count from where you can ride to them within " .. WITHIN .. " yards."
+      or rp.areaMode == "danger" and "Left-drag to paint where the enemies are trouble: a yard there counts as " .. DANGER .. ", so the route "
+        .. "goes round when it can, and skips the veins in there unless there are enough of them. Right-drag erases."
       or rp.areaMode == "road" and "Left-drag to paint where the route should go: it keeps to it wherever that brings "
         .. "it within " .. WITHIN .. " yards of the spots. Right-drag erases."
       or rp.areaMode == "oneway" and "Left-drag from where you go in to where you come out: the route may cross there that way only, "
