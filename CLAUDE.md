@@ -191,6 +191,11 @@ that context.
   what each stretch sees between drops (rechecking it took 80% of the time), the hot loops are written out, 16 ms of work a
   frame while the page is open (8 otherwise), no new starting point after 2.5 s of work. Frames without JIT: Mount Hyjal
   589 -> 80, The Barrens 605 -> 151, same lengths.
+  1.80.0 (owner's ask): what counts as seen, all through covers(): nothing from a travel line (you're on a flying mount), and a
+  vein only from where it can be ridden to within 180 yd, straight, round the paint or down a one-way skip (view(): net.views[spot]
+  = cells, a small Dijkstra from the spot; none near = distance alone, so unpainted zones are as before). Spots over 30 yd inside
+  paint, or cut off, are left out (`left`). PLANNER 3; older routes with paint or drawn ways offer "Rebuild (better)". Owner's Hyjal,
+  efficient: the old loop claimed 380 of 399 spots, 333 could be ridden to; now 366 (checked by separate Python), 9,247 -> 9,462 yd.
   Run here with stubbed game calls, not in game yet.
 - `fl/gathering.py`: the Gathering tab (owner's ask): refine or sell raw, for Mining (recipes
   making a "... Bar", plus any craft made only from mined materials: ore, uncrafted stone, Coal,

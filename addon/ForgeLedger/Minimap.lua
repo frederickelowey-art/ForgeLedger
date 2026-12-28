@@ -507,7 +507,7 @@ do
   -- pulled in between the veins (1.74.0) while every spot stays in sight. They may run over themselves. Straight lines: the game gives addons no terrain. Kept in ForgeLedgerAccount.oreRoutes[map] =
   -- { on, pts = "x:y;x:y...", len, spots, within, sig }; a route only changes when you rebuild it.
   local WITHIN, ROUTE = 180, { 1, 0.42, 0.80 }
-  local PLANNER = 2                              -- raised when routes get better, so older ones offer Rebuild
+  local PLANNER = 3                              -- raised when routes get better, so older ones offer Rebuild
 
   local function routes()
     ForgeLedgerAccount = ForgeLedgerAccount or {}
@@ -656,15 +656,16 @@ do
   local function makeNet(a, w, h, ways)
     local S = COLS + 2
     local W, roads = {}, a.n.road > 0
-    for i = 1, S * (a.rows + 2) do W[i] = false end
+    local open = {}                              -- the same without the painted route and the one-way lines: what can be ridden
+    for i = 1, S * (a.rows + 2) do W[i], open[i] = false, false end
     for row = 0, a.rows - 1 do
       for c = 0, COLS - 1 do
         local i = row * COLS + c
-        if not a.block[i] then W[(row + 1) * S + c + 2] = roads and not a.road[i] and OFFROAD or 1 end
+        if not a.block[i] then W[(row + 1) * S + c + 2] = roads and not a.road[i] and OFFROAD or 1; open[(row + 1) * S + c + 2] = 1 end
       end
     end
     return { W = W, S = S, rows = a.rows, cw = w / COLS, ch = h / a.rows, roads = roads, targets = {}, raw = {}, legs = {},
-      ways = ways, out = {}, into = {} }
+      ways = ways, out = {}, into = {}, open = open, views = {} }
   end
 
   local function cellAt(x, y)
@@ -723,8 +724,9 @@ do
   end
 
   -- what a straight line costs, in yards (more off the painted route); nil when it crosses something unpathable
-  local function straight(a, b)                  -- through every cell the line crosses, however short the piece
-    local W, S = net.W, net.S
+  local function straight(a, b, W)               -- through every cell the line crosses, however short the piece
+    W = W or net.W
+    local S = net.S
     local x, y = a.x / net.cw, a.y / net.ch
     local dx, dy = b.x / net.cw - x, b.y / net.ch - y
     local c, row = math.max(0, math.min(COLS - 1, math.floor(x))), math.max(0, math.min(net.rows - 1, math.floor(y)))
@@ -923,28 +925,122 @@ do
     return net.raw[a][b] and net.raw[a][b].cost or 1e6 + flat(a, b)
   end
 
+  -- which cells a spot is any use from (owner's ask, 1.80.0): a vein behind a painted ridge shows on the minimap, but it's a
+  -- long way round to it. So it counts only from where it can be ridden to within `within` yards: straight, or round what's
+  -- painted, or down a one-way skip (never along a travel line: you can't land). net.views[p] = { [cell] = true }, or nothing
+  -- when no paint is near, and then distance alone decides. False when the spot itself can't be ridden to.
+  local function view(p, land, within)
+    local open, S, cw, ch = net.open, net.S, net.cw, net.ch
+    breathe()
+    local x1, x2 = math.max(0, math.floor((p.x - within) / cw)), math.min(COLS - 1, math.floor((p.x + within) / cw))
+    local y1, y2 = math.max(0, math.floor((p.y - within) / ch)), math.min(net.rows - 1, math.floor((p.y + within) / ch))
+    local start, least, paint = cellAt(p.x, p.y), nil, false
+    if not land[start] then start = nil end
+    for row = y1, y2 do
+      for c = x1, x2 do
+        local i = (row + 1) * S + c + 2
+        if not open[i] then paint = true end
+        if not start or least then               -- painted over: from the nearest ground beside it, 30 yards at most
+          local d = ((c + 0.5) * cw - p.x) ^ 2 + ((row + 0.5) * ch - p.y) ^ 2
+          if land[i] and d <= 900 and (not least or d < least) then least, start = d, i end
+        end
+      end
+    end
+    if not start then return false end
+    if not paint then return nil end
+    local from = least and middle(start) or p
+    local seen, far, limit = {}, { [start] = 0 }, within / cw * 10
+    local lists, d = { [0] = { start } }, 0
+    local near, slant = { 1, -1, S, -S }, { S + 1, S - 1, 1 - S, -S - 1 }
+    local side1, side2 = { S, S, -S, -S }, { 1, -1, 1, -1 }
+    local function to(j, nd)
+      if nd <= limit and nd < (far[j] or math.huge) then
+        far[j] = nd
+        if lists[nd] then table.insert(lists[nd], j) else lists[nd] = { j } end
+      end
+    end
+    while d <= limit do
+      for _, i in ipairs(lists[d] or {}) do
+        if far[i] == d then
+          seen[i] = true
+          for k = 1, 4 do
+            local j = i + near[k]
+            if open[j] then to(j, d + 10) end
+            j = i + slant[k]
+            if open[j] and open[i + side1[k]] and open[i + side2[k]] then to(j, d + 14) end
+          end
+          for _, l in ipairs(net.into[i] or {}) do if l[3] == "oneway" then to(l[1], d + l[2]) end end
+        end
+      end
+      d = d + 1
+    end
+    for row = y1, y2 do                          -- the grid's ways are a little too long: straight lines count whole
+      breathe()
+      for c = x1, x2 do
+        local i = (row + 1) * S + c + 2
+        if open[i] and not seen[i] then
+          local q = { x = (c + 0.5) * cw, y = (row + 0.5) * ch }
+          if flat(q, from) <= within + cw and straight(q, from, open) then seen[i] = true end
+        end
+      end
+    end
+    return seen
+  end
+
+  -- is a place in sight, and to be got to, from somewhere on a straight stretch? link = the way you drew it runs along:
+  -- nothing counts from a travel line, where you're on a flying mount (owner's ask, 1.80.0)
+  local function covers(p, a, b, within, link)
+    if link == "travel" or off(p, a, b) > within then return false end
+    local seen = net and net.views[p]
+    if not seen then return true end
+    local vx, vy = b.x - a.x, b.y - a.y          -- the part of it within range, cell by cell
+    local l = vx * vx + vy * vy
+    local t1, t2 = 0, 0
+    if l > 0 then
+      local mid = ((p.x - a.x) * vx + (p.y - a.y) * vy) / l
+      local gap = (a.x + mid * vx - p.x) ^ 2 + (a.y + mid * vy - p.y) ^ 2
+      local half = math.sqrt(math.max(0, within * within - gap) / l)
+      t1, t2 = math.max(0, mid - half), math.min(1, mid + half)
+    end
+    local cw, ch, S = net.cw, net.ch, net.S
+    local x, y = (a.x + t1 * vx) / cw, (a.y + t1 * vy) / ch
+    local dx, dy = (t2 - t1) * vx / cw, (t2 - t1) * vy / ch
+    local c, row = math.max(0, math.min(COLS - 1, math.floor(x))), math.max(0, math.min(net.rows - 1, math.floor(y)))
+    local i = (row + 1) * S + c + 2
+    if seen[i] then return true end
+    local sx, sy = dx > 0 and 1 or -1, dy > 0 and S or -S
+    local ex, ey = dx ~= 0 and math.abs(1 / dx) or math.huge, dy ~= 0 and math.abs(1 / dy) or math.huge
+    local tx = dx ~= 0 and (dx > 0 and c + 1 - x or x - c) * ex or math.huge
+    local ty = dy ~= 0 and (dy > 0 and row + 1 - y or y - row) * ey or math.huge
+    while tx < 1 or ty < 1 do
+      if tx <= ty then i, tx = i + sx, tx + ex else i, ty = i + sy, ty + ey end
+      if seen[i] then return true end
+    end
+    return false
+  end
+
   -- is a place within sight of the way between two stops?
   local function inSight(p, a, b, within)
     if not net then return off(p, a, b) <= within end
     local way = leg(a, b)
     if flat(p, a) + flat(p, b) > way.len + 2 * within + 1 then return false end      -- too far from any way that long
-    for i = 1, #way - 1 do if off(p, way[i], way[i + 1]) <= within then return true end end
+    for i = 1, #way - 1 do if covers(p, way[i], way[i + 1], within, way[i].link) then return true end end
     return false
   end
 
   -- where to stand for every place: on the painted route when that's within sight of it; else the place itself, or the
-  -- nearest ground within sight when it's painted over or cut off. -> the places that can be seen, a stop for each
+  -- ground beside it when it's painted over. -> the places that can be ridden to, a stop for each
   local function standing(places, within)
     if not net then return places, places end
     local W, S = net.W, net.S
-    local function nearest(p, land, road)
+    local function nearest(p, land, road, view)
       breathe()
       local least, at
       local x1, x2 = math.max(0, math.floor((p.x - within) / net.cw)), math.min(COLS - 1, math.floor((p.x + within) / net.cw))
       for row = math.max(0, math.floor((p.y - within) / net.ch)), math.min(net.rows - 1, math.floor((p.y + within) / net.ch)) do
         for c = x1, x2 do
           local i = (row + 1) * S + c + 2
-          if W[i] and (not land or land[i]) and (not road or W[i] == 1) then
+          if W[i] and (not land or land[i]) and (not road or W[i] == 1) and (not view or view[i]) then
             local d = ((c + 0.5) * net.cw - p.x) ^ 2 + ((row + 0.5) * net.ch - p.y) ^ 2
             if d <= within * within and (not least or d < least) then least, at = d, i end
           end
@@ -967,11 +1063,16 @@ do
     end
     local seen, stand = {}, {}
     for _, p in ipairs(main and places or {}) do
-      local i = net.roads and nearest(p, main.land, true)
-      local q = i and middle(i) or main.land[cellAt(p.x, p.y)] and p
-      if not q then
-        i = nearest(p, main.land)
-        q = i and middle(i)
+      local sight = view(p, main.land, within)
+      local q
+      if sight ~= false then
+        net.views[p] = sight
+        local i = net.roads and nearest(p, main.land, true, sight)
+        q = i and middle(i) or main.land[cellAt(p.x, p.y)] and p
+        if not q then
+          i = nearest(p, main.land, false, sight)
+          q = i and middle(i)
+        end
       end
       if q then seen[#seen + 1] = p; stand[#stand + 1] = q end
     end
@@ -1154,7 +1255,8 @@ do
         for y = math.ceil((p.y - within - shift) / STEP), math.floor((p.y + within - shift) / STEP) do
           local q = { x = x * STEP + shift, y = y * STEP + shift }
           local key = x * 10000 + y
-          if flat(p, q) <= within - 1 and (spotsAt[key] or q.x >= 0 and q.y >= 0
+          local sight = net and net.views[p]
+          if flat(p, q) <= within - 1 and (not sight or q.x >= 0 and q.y >= 0 and sight[cellAt(q.x, q.y)]) and (spotsAt[key] or q.x >= 0 and q.y >= 0
             and (not net or q.x < COLS * net.cw and q.y < net.rows * net.ch and net.land[cellAt(q.x, q.y)])) then
             if not spotsAt[key] then spotsAt[key] = { at = q }; keys[#keys + 1] = key end
             table.insert(spotsAt[key], k)
@@ -1228,6 +1330,8 @@ do
         end
         local s, a, b = {}, v[i], v[i % #v + 1]
         seen[i] = s
+        if a.link == "travel" then return end
+        local views = net and net.views
         local ax, ay, vx, vy, far = a.x, a.y, b.x - a.x, b.y - a.y, within * within
         local l = vx * vx + vy * vy
         for k = 1, #spotsHere do                 -- off(), written out: this runs the most
@@ -1236,7 +1340,7 @@ do
           local t = l == 0 and 0 or (x * vx + y * vy) / l
           if t > 1 then t = 1 elseif t < 0 then t = 0 end
           x, y = x - t * vx, y - t * vy
-          if x * x + y * y <= far then s[k] = true; count[k] = (count[k] or 0) + 1 end
+          if x * x + y * y <= far and (not views or not views[p] or covers(p, a, b, within)) then s[k] = true; count[k] = (count[k] or 0) + 1 end
         end
       end
       for i = 1, #v do look(i, 1) end
@@ -1267,7 +1371,7 @@ do
                   must = must or only(h, i)
                   local ok = true
                   for _, p in ipairs(must) do
-                    if off(p, a, q) > within and off(p, q, b) > within then ok = false; break end
+                    if not covers(p, a, q, within) and not covers(p, q, b, within) then ok = false; break end
                   end
                   if ok then now, to = c, q end
                 end
@@ -1288,7 +1392,7 @@ do
         breathe()
         local h, a, b = (i - 2) % #v + 1, v[(i - 2) % #v + 1], v[i % #v + 1]
         local ok = not held(i) and price(a, b) <= price(a, v[i]) + price(v[i], b) + 0.01
-        if ok then for _, p in ipairs(only(h, i)) do if off(p, a, b) > within then ok = false; break end end end
+        if ok then for _, p in ipairs(only(h, i)) do if not covers(p, a, b, within) then ok = false; break end end end
         if ok then
           look(h, -1); look(i, -1)
           table.remove(v, i); table.remove(seen, i)
@@ -1302,6 +1406,14 @@ do
     return t
   end
 
+  local function sighted(t, spotsHere, within)
+    local n = 0
+    for _, p in ipairs(spotsHere) do
+      for i = 1, #t do if covers(p, t[i], t[i % #t + 1], within + 0.01, t[i].link) then n = n + 1; break end end
+    end
+    return n
+  end
+
   -- places in yards -> the loop's corners: the shortest of loops through the veins begun at up to 8 places, loops
   -- through few lookouts, and the route there was
   -- (`old`), so leaving spots out never makes it longer
@@ -1310,7 +1422,7 @@ do
     local all = {}
     for i, p in ipairs(stand) do             -- spots within 30 yards of another need no stop of their own
       local near30 = false
-      for _, q in ipairs(all) do if flat(p, q) <= 30 and flat(q, spotsHere[i]) <= within then near30 = true; break end end
+      for _, q in ipairs(all) do if flat(p, q) <= 30 and covers(spotsHere[i], q, q, within) then near30 = true; break end end
       if not near30 then all[#all + 1] = p end
     end
     local few = {}
@@ -1324,7 +1436,9 @@ do
     local short, shortest
     local function try(t)
       if #t < 2 then return end
-      t = tighten(outline(shorten(t, spotsHere, within)), spotsHere, within)
+      local line = outline(shorten(t, spotsHere, within))
+      t = tighten(line, spotsHere, within)
+      if net and sighted(t, spotsHere, within) < #spotsHere then t = line end
       local l = total(t)
       if l > 60 and (not shortest or l < shortest) then short, shortest = t, l end
     end
@@ -1363,14 +1477,6 @@ do
     return short or {}
   end
 
-  local function sighted(t, spotsHere, within)
-    local n = 0
-    for _, p in ipairs(spotsHere) do
-      for i = 1, #t do if off(p, t[i], t[i % #t + 1]) <= within + 0.01 then n = n + 1; break end end
-    end
-    return n
-  end
-
   -- cut the stretches that cost more yards for each spot only they see than `worth`, the biggest gain first
   local function trim(t, spotsHere, within, worth)
     within = within + 0.01
@@ -1381,7 +1487,7 @@ do
         breathe()
         seen[i] = {}
         for k, p in ipairs(spotsHere) do
-          if off(p, v[i], v[i % n + 1]) <= within then table.insert(seen[i], k); count[k] = (count[k] or 0) + 1 end
+          if covers(p, v[i], v[i % n + 1], within, v[i].link) then table.insert(seen[i], k); count[k] = (count[k] or 0) + 1 end
         end
       end
       for i = 1, n do                            -- from corner i straight to the one after the next m
@@ -1406,7 +1512,7 @@ do
               local mid = math.floor(all / 2) + 1
               for x = 0, all - 1 do
                 local k = gone[(mid + x - 1) % all + 1]
-                if off(spotsHere[k], v[i], b) > within then g = g - worth; if g <= gain then break end end
+                if not covers(spotsHere[k], v[i], b, within) then g = g - worth; if g <= gain then break end end
               end
               if g > gain then gain, at, run = g, i, m end
             end
@@ -1449,7 +1555,7 @@ do
       local some, places, from = {}, {}, {}
       for k, p in ipairs(spotsHere) do
         for i = 1, #cut do
-          if off(p, cut[i], cut[i % #cut + 1]) <= within + 0.01 then some[#some + 1] = p; places[#places + 1] = stand[k]; break end
+          if covers(p, cut[i], cut[i % #cut + 1], within + 0.01, cut[i].link) then some[#some + 1] = p; places[#places + 1] = stand[k]; break end
         end
       end
       if #some < 3 then break end
@@ -2271,6 +2377,12 @@ do
     for i = #kinds + 1, #rp.types do rp.types[i]:Hide() end
   end
 
+  local function older(r, map)                   -- would today's planner do better? (3 differs only with paint or drawn ways)
+    if r.v ~= 2 then return r.v ~= PLANNER end
+    local a = area(map)
+    return a and a.n.block > 0 or #links(map) > 0
+  end
+
   function ns.RefreshRoutesPage()
     if not (rp.frame and rp.frame:IsVisible()) then return end
     local U = ns.UI
@@ -2340,15 +2452,15 @@ do
       rp.info:SetText(string.format("%s yards round, about %d min on a 100%% mount without stops. Passes within %d yards of %s.",
         ns.num(r.len or 0), math.max(1, math.floor((r.len or 0) / 14 / 60 + 0.5)), r.within or 0,
         r.eff and (r.past or 0) .. " of " .. (r.spots or 0) .. " spots"
-          or r.left and "all but " .. r.left .. " cut-off spot" .. (r.left == 1 and "" or "s") or "every spot"))
+          or r.left and "all but " .. r.left .. " spot" .. (r.left == 1 and "" or "s") .. " you can't ride to" or "every spot"))
     else rp.info:SetText("No route yet: press Show.") end
     local efficiently = opts().routeEfficient or false
     local other = has and (r.eff or false) ~= efficiently
-    local stale = has and (other or r.within ~= WITHIN or r.v ~= PLANNER or r.sig ~= select(2, active(sel.map)))
+    local stale = has and (other or r.within ~= WITHIN or older(r, sel.map) or r.sig ~= select(2, active(sel.map)))
     local new = has and r.sig and sel.use - (r.spots or 0) or 0
     rp.rebuild:SetShown(has and true or false); rp.turn:SetShown(has and not r.oneWay or false)
     rp.rebuild.label:SetText(not stale and "Rebuild" or other and (efficiently and "Rebuild (efficient)" or "Rebuild (every spot)") or r.within ~= WITHIN and "Rebuild at " .. WITHIN .. " yards"
-      or new > 0 and "Rebuild (+" .. new .. (new == 1 and " spot)" or " spots)") or r.v ~= PLANNER and "Rebuild (shorter)" or "Rebuild (changed)")
+      or new > 0 and "Rebuild (+" .. new .. (new == 1 and " spot)" or " spots)") or older(r, sel.map) and (r.v == 2 and "Rebuild (better)" or "Rebuild (shorter)") or "Rebuild (changed)")
     U.paint(rp.rebuild.label, stale and C.gold or C.text)
     rp.eff.on = efficiently
     rp.eff:SetShown(sel ~= nil and sel.use >= 3)
@@ -2375,13 +2487,13 @@ do
       or "Clear unpathable")
     rp.foot:SetText("Mouse wheel zooms, middle-drag moves the map, Shift + wheel sizes the brush. " .. (
       rp.areaMode == "block" and "Left-drag to paint where you can't ride: routes go round it. Right-drag erases. "
-        .. "Veins inside still count if the route can pass within " .. WITHIN .. " yards."
+        .. "Veins behind it only count from where you can ride to them within " .. WITHIN .. " yards."
       or rp.areaMode == "road" and "Left-drag to paint where the route should go: it keeps to it wherever that brings "
         .. "it within " .. WITHIN .. " yards of the spots. Right-drag erases."
       or rp.areaMode == "oneway" and "Left-drag from where you go in to where you come out: the route may cross there that way only, "
         .. "also over unpathable ground. Paint the ledge itself Unpathable. Right-click a line to remove it."
       or rp.areaMode == "travel" and "Left-drag from one spot to another: the route may go straight between them, both ways, "
-        .. "also over unpathable ground. Right-click a line to remove it."
+        .. "also over unpathable ground. Veins seen on the way don't count. Right-click a line to remove it."
       or "Left-drag over spots to ignore them, right-drag to use them again; or click one. "
         .. "Vein type buttons count for every zone. Needs Mining."))
     rp.back2:SetShown(out > 0 and not rp.areaMode)
