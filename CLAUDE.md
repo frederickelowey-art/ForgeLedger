@@ -203,6 +203,10 @@ that context.
   1,428 -> 361, 794 -> 247 yd of danger. Without danger painted the routes are the same. Not run in game yet.
   1.82.0 (owner's ask): nothing paints over unpathable, unpathable paints over all; danger and preferred replace each other. The
   right button only erases the selected paint, and only removes lines of the selected kind.
+  1.83.0 (owner: the route dipped into an alcove whose veins show from the road): a vein seen within 180 yd counts when the ride to
+  it is up to RIDE 450 yd (1.80.0 had 180). Measured on their Hyjal: alcove veins <= 391 yd from the best place on the road, across
+  the ridge they complained about >= 1,359. PLANNER 4. Rebuild with Efficiency also shortens the route there was and keeps it unless
+  the new one is worth over 3% more (near ties dropped a whole arm). Hyjal: 9,899 -> 9,665 yd, still 361 spots. Not run in game yet.
   Run here with stubbed game calls, not in game yet.
 - `fl/gathering.py`: the Gathering tab (owner's ask): refine or sell raw, for Mining (recipes
   making a "... Bar", plus any craft made only from mined materials: ore, uncrafted stone, Coal,

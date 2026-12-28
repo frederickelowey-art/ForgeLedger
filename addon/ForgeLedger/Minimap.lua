@@ -507,7 +507,9 @@ do
   -- pulled in between the veins (1.74.0) while every spot stays in sight. They may run over themselves. Straight lines: the game gives addons no terrain. Kept in ForgeLedgerAccount.oreRoutes[map] =
   -- { on, pts = "x:y;x:y...", len, spots, within, sig }; a route only changes when you rebuild it.
   local WITHIN, ROUTE = 180, { 1, 0.42, 0.80 }
-  local PLANNER = 3                              -- raised when routes get better, so older ones offer Rebuild
+  local RIDE = 450                               -- ... and a vein seen past painted ground counts when it's at most this far to ride (1.83.0:
+                                                 -- 180 sent routes into alcoves whose veins show from the road)
+  local PLANNER = 4                              -- raised when routes get better, so older ones offer Rebuild
 
   local function routes()
     ForgeLedgerAccount = ForgeLedgerAccount or {}
@@ -943,7 +945,7 @@ do
   end
 
   -- which cells a spot is any use from (owner's ask, 1.80.0): a vein behind a painted ridge shows on the minimap, but it's a
-  -- long way round to it. So it counts only from where it can be ridden to within `within` yards: straight, or round what's
+  -- long way round to it. So it counts only from where it can be ridden to within RIDE yards: straight, or round what's
   -- painted, or down a one-way skip (never along a travel line: you can't land). net.views[p] = { [cell] = true }, or nothing
   -- when no paint is near, and then distance alone decides. False when the spot itself can't be ridden to.
   local function view(p, land, within)
@@ -952,11 +954,15 @@ do
     local x1, x2 = math.max(0, math.floor((p.x - within) / cw)), math.min(COLS - 1, math.floor((p.x + within) / cw))
     local y1, y2 = math.max(0, math.floor((p.y - within) / ch)), math.min(net.rows - 1, math.floor((p.y + within) / ch))
     local start, least, paint = cellAt(p.x, p.y), nil, false
+    local todo, left = {}, 0                     -- the cells in range: once all are reached the rest is of no use
     if not land[start] then start = nil end
     for row = y1, y2 do
       for c = x1, x2 do
         local i = (row + 1) * S + c + 2
-        if not open[i] then paint = true end
+        if not open[i] then paint = true
+        elseif ((c + 0.5) * cw - p.x) ^ 2 + ((row + 0.5) * ch - p.y) ^ 2 <= (within + cw) ^ 2 then
+          todo[i] = true; left = left + 1
+        end
         if not start or least then               -- painted over: from the nearest ground beside it, 30 yards at most
           local d = ((c + 0.5) * cw - p.x) ^ 2 + ((row + 0.5) * ch - p.y) ^ 2
           if land[i] and d <= 900 and (not least or d < least) then least, start = d, i end
@@ -966,7 +972,7 @@ do
     if not start then return false end
     if not paint then return nil end
     local from = least and middle(start) or p
-    local seen, far, limit = {}, { [start] = 0 }, within / cw * 10
+    local seen, done, far, limit = {}, {}, { [start] = 0 }, RIDE / cw * 10
     local lists, d = { [0] = { start } }, 0
     local near, slant = { 1, -1, S, -S }, { S + 1, S - 1, 1 - S, -S - 1 }
     local side1, side2 = { S, S, -S, -S }, { 1, -1, 1, -1 }
@@ -976,10 +982,12 @@ do
         if lists[nd] then table.insert(lists[nd], j) else lists[nd] = { j } end
       end
     end
-    while d <= limit do
+    while d <= limit and left > 0 do
+      if d % 40 == 0 then breathe() end
       for _, i in ipairs(lists[d] or {}) do
-        if far[i] == d then
-          seen[i] = true
+        if far[i] == d and not done[i] then
+          done[i] = true
+          if todo[i] then seen[i] = true; left = left - 1 end
           for k = 1, 4 do
             local j = i + near[k]
             if open[j] then to(j, d + 10) end
@@ -1585,7 +1593,7 @@ do
   local DEAR = 1.5
   -- With danger painted this runs without Efficiency too (owner's ask, 1.81.0), and then only spots in or behind danger
   -- may go (`only`). What a spot is worth is counted in yards without the danger, or a dangerous loop would excuse itself.
-  local function efficient(t, spotsHere, stand, within, only)
+  local function efficient(t, spotsHere, stand, within, only, old)
     local ride = 0
     for i = 1, #t do
       local a, b = t[i], t[i % #t + 1]
@@ -1624,6 +1632,20 @@ do
         if #new >= 2 and value(new) > most + 1 then best, most = new, value(new) end
       end
       if most == before then break end
+    end
+    -- the route there was, made shorter for the spots it passes, unless the new one is worth clearly more, over 3% (1.83.0)
+    if old and #old >= 3 and not only then
+      if net then net.targets, net.raw, net.legs = old, {}, {} end
+      local line, some, places = outline(old), {}, {}
+      for k, p in ipairs(spotsHere) do
+        for i = 1, #line do
+          if covers(p, line[i], line[i % #line + 1], within + 0.01, line[i].link) then some[#some + 1] = p; places[#places + 1] = stand[k]; break end
+        end
+      end
+      if #some >= 3 then
+        local kept = plan(some, places, within, old, true)
+        if #kept >= 2 and value(kept) > most - 0.03 * math.abs(most) then best = kept end
+      end
     end
     return best
   end
@@ -1680,7 +1702,7 @@ do
       end
       local t = plan(seen, stand, WITHIN, old)
       if #t < 2 then return nil end
-      if eff then t = efficient(t, seen, stand, WITHIN)
+      if eff then t = efficient(t, seen, stand, WITHIN, nil, old)
       elseif net and net.risk and next(net.risky) then t = efficient(t, seen, stand, WITHIN, net.risky) end
       local danger = 0                           -- yards of it through danger
       for i = 1, net and net.risk and #t or 0 do
@@ -2444,8 +2466,8 @@ do
     for i = #kinds + 1, #rp.types do rp.types[i]:Hide() end
   end
 
-  local function older(r, map)                   -- would today's planner do better? (3 differs only with paint or drawn ways)
-    if r.v ~= 2 then return r.v ~= PLANNER end
+  local function older(r, map)                   -- would today's planner do better? (3 and 4 differ only with paint or drawn ways)
+    if (r.v or 0) < 2 or r.v == PLANNER then return r.v ~= PLANNER end
     local a = area(map)
     return a and a.n.block > 0 or #links(map) > 0
   end
@@ -2528,7 +2550,7 @@ do
     local new = has and r.sig and sel.use - (r.spots or 0) or 0
     rp.rebuild:SetShown(has and true or false); rp.turn:SetShown(has and not r.oneWay or false)
     rp.rebuild.label:SetText(not stale and "Rebuild" or other and (efficiently and "Rebuild (efficient)" or "Rebuild (every spot)") or r.within ~= WITHIN and "Rebuild at " .. WITHIN .. " yards"
-      or new > 0 and "Rebuild (+" .. new .. (new == 1 and " spot)" or " spots)") or older(r, sel.map) and (r.v == 2 and "Rebuild (better)" or "Rebuild (shorter)") or "Rebuild (changed)")
+      or new > 0 and "Rebuild (+" .. new .. (new == 1 and " spot)" or " spots)") or older(r, sel.map) and ((r.v or 0) >= 2 and "Rebuild (better)" or "Rebuild (shorter)") or "Rebuild (changed)")
     U.paint(rp.rebuild.label, stale and C.gold or C.text)
     rp.eff.on = efficiently
     rp.eff:SetShown(sel ~= nil and sel.use >= 3)
@@ -2556,7 +2578,7 @@ do
       or "Clear unpathable")
     rp.foot:SetText("Mouse wheel zooms, middle-drag moves the map, Shift + wheel sizes the brush. " .. (
       rp.areaMode == "block" and "Left-drag to paint where you can't ride: routes go round it. It goes over any other paint, and none goes over it. Right-drag erases. "
-        .. "Veins behind it only count from where you can ride to them within " .. WITHIN .. " yards."
+        .. "Veins behind it only count from where it's " .. RIDE .. " yards or less to ride to them."
       or rp.areaMode == "danger" and "Left-drag to paint where the enemies are trouble: a yard there counts as " .. DANGER .. ", so the route "
         .. "goes round when it can, and skips the veins in there unless there are enough of them. Right-drag erases danger only."
       or rp.areaMode == "road" and "Left-drag to paint where the route should go: it keeps to it wherever that brings "
