@@ -168,7 +168,11 @@ that context.
   Spots painted over or cut off count if unpainted ground within 180 yd sees them, else they're left out (route `left`).
   Without paint the planner is as before. The page's background is the game's minimap pictures (ForgeLedgerTerrain in
   Data.lua, fl/terrain.py: file numbers read from the player's own MapUtils install, GPL, never copied into the repo), the
-  drawn zone map without it. Run here with stubbed game calls, not in game yet. Run here with stubbed game calls.
+  drawn zone map without it. 1.73.0 (owner's ask): the page's map zooms (wheel, up to 8x at the mouse; middle-drag pans;
+  Shift + wheel sizes the brush), the paint grid is 256 wide ("256|" in front; 1.72.0's 128 is read doubled), and
+  "Preferred route" paint (ForgeLedgerAccount.oreRoads): a yard off it counts as OFFROAD 4, and spots within 180 yd of it
+  get their stop on it. A cell is unpathable or preferred, the last paint wins. rough() = grid costs for comparing orders,
+  leg() = the pulled way. Run here with stubbed game calls, not in game yet. Run here with stubbed game calls.
 - `fl/gathering.py`: the Gathering tab (owner's ask): refine or sell raw, for Mining (recipes
   making a "... Bar", plus any craft made only from mined materials: ore, uncrafted stone, Coal,
   Pitchblende, e.g. sharpening stones and blasting powder) and Skinning (Leatherworking recipes curing hides or combining leather).
