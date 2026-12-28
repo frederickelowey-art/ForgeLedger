@@ -201,6 +201,8 @@ that context.
   the others (net.risky: only from danger, or behind it) may be left out even without Efficiency (efficient()'s `only`), when they
   cost over DEAR times the loop's average yards a spot (route `skipped`, `danger` = yards through it). Test boxes: 415 -> 1,
   1,428 -> 361, 794 -> 247 yd of danger. Without danger painted the routes are the same. Not run in game yet.
+  1.82.0 (owner's ask): nothing paints over unpathable, unpathable paints over all; danger and preferred replace each other. The
+  right button only erases the selected paint, and only removes lines of the selected kind.
   Run here with stubbed game calls, not in game yet.
 - `fl/gathering.py`: the Gathering tab (owner's ask): refine or sell raw, for Mining (recipes
   making a "... Bar", plus any craft made only from mined materials: ore, uncrafted stone, Coal,

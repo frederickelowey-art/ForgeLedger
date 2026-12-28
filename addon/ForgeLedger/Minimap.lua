@@ -531,9 +531,10 @@ do
 
   local function setCell(a, kind, i, on)
     if (a[kind][i] or false) == on then return false end
+    if on and kind ~= "block" and a.block[i] then return false end       -- nothing goes over unpathable (owner's ask, 1.82.0)
     a[kind][i] = on or nil
     a.n[kind], a.sum[kind] = a.n[kind] + (on and 1 or -1), a.sum[kind] + (on and 1 or -1) * i * i
-    if on then                                   -- a place is one of them
+    if on then                                   -- a place is one of them: unpathable, else the last painted
       for other in pairs(SAVED) do if other ~= kind then setCell(a, other, i, false) end end
     end
     return true
@@ -2114,7 +2115,7 @@ do
     for i = n + 1, #rp.ways do rp.ways[i]:Hide() end
   end
 
-  local function endWay(s)                       -- a drawn way is let go of; the right button takes the nearest one off
+  local function endWay(s)                       -- a drawn way is let go of; the right button takes the nearest of its kind off
     local list, out = links(s.map), {}
     for i, l in ipairs(list) do out[i] = l end
     if s.button == "LeftButton" then
@@ -2125,7 +2126,7 @@ do
       local least, k
       for i, l in ipairs(list) do
         local d = off({ x = s.x, y = s.y }, { x = l.x1 * rp.wide, y = l.y1 * rp.high }, { x = l.x2 * rp.wide, y = l.y2 * rp.high })
-        if d <= 10 and (not least or d < least) then least, k = d, i end
+        if l.kind == s.way and d <= 10 and (not least or d < least) then least, k = d, i end
       end
       if not k then return end
       table.remove(out, k)
@@ -2554,12 +2555,12 @@ do
       or rp.areaMode == "oneway" and "Clear one-way skips" or rp.areaMode == "travel" and "Clear travel lines"
       or "Clear unpathable")
     rp.foot:SetText("Mouse wheel zooms, middle-drag moves the map, Shift + wheel sizes the brush. " .. (
-      rp.areaMode == "block" and "Left-drag to paint where you can't ride: routes go round it. Right-drag erases. "
+      rp.areaMode == "block" and "Left-drag to paint where you can't ride: routes go round it. It goes over any other paint, and none goes over it. Right-drag erases. "
         .. "Veins behind it only count from where you can ride to them within " .. WITHIN .. " yards."
       or rp.areaMode == "danger" and "Left-drag to paint where the enemies are trouble: a yard there counts as " .. DANGER .. ", so the route "
-        .. "goes round when it can, and skips the veins in there unless there are enough of them. Right-drag erases."
+        .. "goes round when it can, and skips the veins in there unless there are enough of them. Right-drag erases danger only."
       or rp.areaMode == "road" and "Left-drag to paint where the route should go: it keeps to it wherever that brings "
-        .. "it within " .. WITHIN .. " yards of the spots. Right-drag erases."
+        .. "it within " .. WITHIN .. " yards of the spots. Right-drag erases preferred only."
       or rp.areaMode == "oneway" and "Left-drag from where you go in to where you come out: the route may cross there that way only, "
         .. "also over unpathable ground. Paint the ledge itself Unpathable. Right-click a line to remove it."
       or rp.areaMode == "travel" and "Left-drag from one spot to another: the route may go straight between them, both ways, "
