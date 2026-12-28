@@ -146,6 +146,11 @@ that context.
   hollow frames in the ore's colour at every distance (owner's ask, 1.65.1): the game draws Find Minerals dots under all
   addon frames, so an icon would cover them. Characters with Mining only; `/forgeledger ore` toggles. Not run
   in game yet.
+  Find Minerals range circle (owner's ask, 1.66.0; Minimap.lua): 90 short lines round the minimap's centre while the
+  tracking (C_Minimap.GetTrackingInfo spellID 2580) is active. The range isn't published: two Forever addons
+  (GatherCirlceForever, GatherRoutes) use 100 yd, Farm Route Planner 185, old player tests 80-125; default 100, not measured
+  here. `/forgeledger range here` with the mouse on a dot that just appeared measures it (ForgeLedgerAccount.oreRange),
+  `range <yards>` / `range reset` set it, `range` toggles. Not run in game yet.
 - `fl/gathering.py`: the Gathering tab (owner's ask): refine or sell raw, for Mining (recipes
   making a "... Bar", plus any craft made only from mined materials: ore, uncrafted stone, Coal,
   Pitchblende, e.g. sharpening stones and blasting powder) and Skinning (Leatherworking recipes curing hides or combining leather).

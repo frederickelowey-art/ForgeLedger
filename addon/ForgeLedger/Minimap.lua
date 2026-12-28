@@ -371,6 +371,116 @@ do
     end
   end
 
+  -- the range of Find Minerals as a circle round you (owner's ask, 1.66.0), while that tracking is on. Blizzard gives no
+  -- figure and players disagree (80 to 185 yards; two Forever addons use 100), so it can be measured:
+  -- /forgeledger range here, with the mouse on a dot that has just appeared. Drawn from short lines, so it stays thin at
+  -- any size and can be cut off at a square map's edge.
+  local RANGE, SEGMENTS, FIND_MINERALS = 100, 90, 2580
+  local ring, drawn = {}, nil
+
+  local function rangeYards()
+    return tonumber(ForgeLedgerAccount and ForgeLedgerAccount.oreRange) or RANGE
+  end
+
+  local tracking = false
+  local function readTracking()
+    local count = C_Minimap and C_Minimap.GetNumTrackingTypes and C_Minimap.GetNumTrackingTypes() or 0
+    for i = 1, count do
+      local t = C_Minimap.GetTrackingInfo(i)
+      if type(t) == "table" and not secret(t.spellID) and t.spellID == FIND_MINERALS then
+        tracking = not secret(t.active) and t.active and true or false
+        return
+      end
+    end
+    tracking = false
+  end
+
+  local function hideRing()
+    drawn = nil
+    for _, l in ipairs(ring) do l:Hide() end
+  end
+
+  local function drawRing()
+    local view = C_Minimap and C_Minimap.GetViewRadius and C_Minimap.GetViewRadius()
+    if opts().range == false or not tracking or not view or view <= 0 then
+      if drawn then hideRing() end
+      return
+    end
+    local half = Minimap:GetWidth() / 2
+    local r = rangeYards() / view * half
+    local round = (GetMinimapShape and GetMinimapShape() or "ROUND") ~= "SQUARE"
+    local tall = half - math.max(0, (select(3, Minimap:GetHitRectInsets())) or 0)
+    local key = string.format("%.1f:%.1f:%.1f:%s", r, half, tall, tostring(round))
+    if key == drawn then return end
+    local function inside(x, y)
+      if round then return x * x + y * y <= half * half end
+      return math.abs(x) <= half and math.abs(y) <= tall
+    end
+    for i = 1, SEGMENTS do
+      local l = ring[i]
+      if not l then
+        l = canvas:CreateLine(nil, "BACKGROUND")
+        l:SetThickness(1.5)
+        l:SetColorTexture(0.96, 0.77, 0, 0.6)
+        ring[i] = l
+      end
+      local a, b = (i - 1) / SEGMENTS * 2 * math.pi, i / SEGMENTS * 2 * math.pi
+      local x1, y1, x2, y2 = r * math.cos(a), r * math.sin(a), r * math.cos(b), r * math.sin(b)
+      if inside(x1, y1) and inside(x2, y2) then
+        l:SetStartPoint("CENTER", canvas, x1, y1)
+        l:SetEndPoint("CENTER", canvas, x2, y2)
+        l:Show()
+      else
+        l:Hide()
+      end
+    end
+    drawn = key
+  end
+
+  local function guardRing(fn)
+    local ok, err = pcall(fn)
+    if not ok then
+      tracking = false
+      pcall(hideRing)
+      if ns.debug then ns.say("range circle: " .. tostring(err)) end
+    end
+  end
+
+  -- /forgeledger range [yards | here | reset]; without a word: on / off
+  function ns.OreRange(arg)
+    local set = tonumber(arg)
+    if arg == "here" then
+      local view = C_Minimap and C_Minimap.GetViewRadius and C_Minimap.GetViewRadius()
+      local cx, cy = Minimap:GetCenter()
+      if not view or not cx or not Minimap:IsMouseOver() then
+        ns.say("put the mouse on a dot on the minimap first, then press Enter on /forgeledger range here.")
+        return
+      end
+      local mx, my = GetCursorPosition()
+      local s = Minimap:GetEffectiveScale()
+      set = math.sqrt((mx / s - cx) ^ 2 + (my / s - cy) ^ 2) / (Minimap:GetWidth() / 2) * view
+    elseif arg == "reset" then
+      set = RANGE
+    elseif arg ~= "" and not set then
+      ns.say("/forgeledger range (on / off) | range 100 (yards) | range here (mouse on a dot) | range reset.")
+      return
+    end
+    if set then
+      if set < 20 or set > 400 then
+        ns.say(string.format("%.0f yards can't be right (20 to 400). Nothing changed.", set))
+        return
+      end
+      ForgeLedgerAccount = ForgeLedgerAccount or {}
+      ForgeLedgerAccount.oreRange = math.floor(set + 0.5)
+      opts().range = true
+    else
+      opts().range = opts().range == false
+    end
+    ns.say("the Find Minerals circle is " .. (opts().range and "on, at " .. rangeYards() .. " yards" or "off") .. ".")
+    if canvas then guardRing(readTracking); guardRing(drawRing) end
+    if opts().range and not tracking then ns.say("it shows while Find Minerals is on.") end
+  end
+
   function ns.RefreshOre()
     if not canvas then return end
     guard(gather)
@@ -395,8 +505,8 @@ do
       canvas:EnableMouse(false)
       canvas:SetScript("OnUpdate", function(_, elapsed)
         slow, fast = slow + elapsed, fast + elapsed
-        if slow >= 1 then slow = 0; guard(gather) end
-        if fast >= 0.04 then fast = 0; guard(draw) end
+        if slow >= 1 then slow = 0; guard(gather); guardRing(readTracking) end
+        if fast >= 0.04 then fast = 0; guard(draw); guardRing(drawRing) end
       end)
       return
     end

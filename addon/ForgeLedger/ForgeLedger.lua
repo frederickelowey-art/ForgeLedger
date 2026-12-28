@@ -568,6 +568,8 @@ SlashCmdList.FORGELEDGER = function(msg)
     say("ore spots on the minimap are " .. (opts().ore and "on" or "off") .. (ns.OreCount and
         " (" .. ns.OreCount() .. " recorded)" or "") .. ".")
     if ns.RefreshOre then ns.RefreshOre() end
+  elseif msg == "range" or msg:match("^range ") then
+    if ns.OreRange then ns.OreRange(strtrim(msg:sub(6))) end
   elseif msg == "skillup" then
     opts().skillup = opts().skillup == false
     say("the Skill up panel in the profession window is " .. (opts().skillup and "on" or "off") .. ".")
@@ -576,7 +578,7 @@ SlashCmdList.FORGELEDGER = function(msg)
     opts().tooltip = opts().tooltip == false
     say("item tooltips are " .. (opts().tooltip and "on" or "off") .. ".")
   else
-    say("/forgeledger (window) | scan | send | auto on | auto off | tooltip | skillup | ore | helper | overtime | sell | sellcheck | farm | ahtrace." .. waiting())
+    say("/forgeledger (window) | scan | send | auto on | auto off | tooltip | skillup | ore | range | helper | overtime | sell | sellcheck | farm | ahtrace." .. waiting())
   end
 end
 
