@@ -178,8 +178,20 @@ def normalize(raw: dict) -> dict | None:
     }
 
 
+HOUR, NEAR_HOUR = 3600, 60
+
+
+def round_hour(dur: int) -> int:
+    """A session that ended within a minute of a full hour counts as that hour (owner's ask, 1.75.0)."""
+    hours = round(dur / HOUR)
+    return hours * HOUR if hours and abs(dur - hours * HOUR) <= NEAR_HOUR else dur
+
+
 def load() -> dict:
-    return store._load(FILE, {"sessions": []})
+    data = store._load(FILE, {"sessions": []})
+    for s in data["sessions"]:
+        s["dur"] = round_hour(s["dur"])
+    return data
 
 
 def add(sessions: list[dict]) -> int:

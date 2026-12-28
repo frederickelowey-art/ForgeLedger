@@ -11,7 +11,7 @@
 -- Kiwi Farm's own history is copied in once while it is loaded (acct().farmKiwi = when).
 --
 -- Counting (owner's ask, 1.44.0): only between Start and End, both by hand; the clock runs all that time (Pause
--- stops it). End saves the session in ForgeLedgerDB.farm with what the app needs to file it under a grind spot
+-- stops it, and it pauses by itself at every full hour: owner's ask, 1.75.0). End saves the session in ForgeLedgerDB.farm with what the app needs to file it under a grind spot
 -- (fl/grind.py): drops with their value then, vendor price and item class, mobs killed by name, sub-zones,
 -- gathering / fishing casts and instances. The app takes them like the scans (collect), then they go here.
 --
@@ -109,17 +109,28 @@ local function recs()
 end
 
 -- ------------------------------------------------------------------ the clock
--- time counted so far comes into every record; `last` = up to when it was counted
+-- time counted so far comes into every record; `last` = up to when it was counted. At every full hour of the session
+-- the clock pauses itself, on the hour exactly; Start goes on
+local HOUR = 3600
+local hourUp
 local function credit()
   local f = o()
   local now = time()
+  local full
   if f.on and f.last then
     local el = now - f.last
-    if el > 0 and el < 3600 then
+    if el > 0 and el < HOUR then
+      local dur = f.s.dur or 0
+      local mark = (math.floor(dur / HOUR) + 1) * HOUR
+      if dur + el >= mark then el, full = mark - dur, mark / HOUR end
       for _, r in ipairs(recs()) do r.dur = (r.dur or 0) + el end
     end
   end
   f.last = now
+  if full then
+    f.on, f.paused = false, true
+    hourUp(full)
+  end
 end
 
 -- counting only while a session is on (started by hand)
@@ -127,7 +138,7 @@ local function activity()
   local f = o()
   if not f.on then return false end
   credit()
-  return true
+  return f.on                                    -- the hour may have just filled up
 end
 
 -- where it happened (sub-zone and zone counts, for the app to name the spot)
@@ -142,6 +153,14 @@ end
 local function refresh()
   if ns.RefreshMeter then ns.RefreshMeter() end
   if ns.RefreshFarmPage then ns.RefreshFarmPage() end
+end
+
+function hourUp(n)
+  if ns.say then
+    ns.say(string.format("farming clock paused at %d hour%s. End saves the session; Start goes on counting.", n, n == 1 and "" or "s"))
+  end
+  if PlaySound and SOUNDKIT and SOUNDKIT.READY_CHECK then pcall(PlaySound, SOUNDKIT.READY_CHECK, "Master") end
+  refresh()
 end
 
 local function add(field, amount, id, n, value)
@@ -944,7 +963,7 @@ local function buildMeter()
     GameTooltip:SetOwner(self, "ANCHOR_LEFT")
     GameTooltip:AddLine("ForgeLedger farming")
     GameTooltip:AddLine("Shift-click: reset instances. Right-click: details. Drag to move.", 0.8, 0.8, 0.8, true)
-    GameTooltip:AddLine("Counts only between Start and End. Consumables you use are taken off the total and gold an hour.", 0.6, 0.6, 0.6, true)
+    GameTooltip:AddLine("Counts only between Start and End, and pauses at every full hour. Consumables you use are taken off the total and gold an hour.", 0.6, 0.6, 0.6, true)
     GameTooltip:Show()
   end)
   M:SetScript("OnLeave", function() GameTooltip:Hide() end)

@@ -1172,6 +1172,9 @@ class GrindTests(unittest.TestCase):
         self.assertEqual((v["n"], v["o"], v["items"][0]["per"]), (3, 7, 2.0))
         self.assertEqual(grind.source_text(v), "3 veins, mined 7 times")
         self.assertEqual((v["count"], round(v["each"], 2)), (3, 233.33))          # per vein, not per swing
+        # within a minute of a full hour = that hour (1.75.0)
+        self.assertEqual([grind.round_hour(d) for d in (3540, 3539, 3605, 3660, 3661, 7170, 10618, 45, 0)],
+                         [3600, 3539, 3600, 3600, 3661, 7200, 10618, 45, 0])
         # rares and trash apart (1.71.0): by the game's or RareScanner's word, and by the share of the gold
         few = grind.sources([self.session(kills={"Big": 9, "Spy": 1, "Balgarr": 1}, info={5001: "100:15:0:1"}, names={},
                                           src=["mob|1|Big|9|9|0=9700=9", "mob|7036|Spy|1|1|0=70=1",
