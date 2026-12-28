@@ -187,7 +187,10 @@ that context.
   routeEfficient, route `eff`, `past` = spots in sight): efficient() / trim() cut stretches whose spots cost over DEAR 1.5
   times the loop's average yards a spot (at 1 it shrank to a circle round one cluster). Measured: Eastern Plaguelands
   12,407 -> 9,731 yd for 143 of 159 spots, others 3-20% shorter for 1-10% fewer. Planning time: OBS's Lua is LuaJIT, the
-  game's has no JIT (10x slower): time with jit.off(). No new starting point after 480 frames (The Barrens 45 s -> 10 s).
+  game's has no JIT (10x slower): time with jit.off(). 1.78.0 (owner's ask: faster): dropStops() keeps
+  what each stretch sees between drops (rechecking it took 80% of the time), the hot loops are written out, 16 ms of work a
+  frame while the page is open (8 otherwise), no new starting point after 2.5 s of work. Frames without JIT: Mount Hyjal
+  589 -> 80, The Barrens 605 -> 151, same lengths.
   Run here with stubbed game calls, not in game yet.
 - `fl/gathering.py`: the Gathering tab (owner's ask): refine or sell raw, for Mining (recipes
   making a "... Bar", plus any craft made only from mined materials: ore, uncrafted stone, Coal,

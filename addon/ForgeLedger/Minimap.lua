@@ -641,9 +641,10 @@ do
   end
 
   -- long work is spread over frames
-  local began, pauses = 0, 0
+  local began, spent, share = 0, 0, 8            -- when this frame's part began, ms worked in all, ms a frame
   local function breathe()
-    if debugprofilestop() - began > 8 then pauses = pauses + 1; coroutine.yield() end
+    local ms = debugprofilestop() - began
+    if ms > share then spent = spent + ms; coroutine.yield() end
   end
 
   -- ways over a painted map, while a route is worked out; nil when nothing's painted, and then every way is the straight
@@ -784,8 +785,9 @@ do
     end
     best[start], from[start] = 0, start
     local lists, d, last, done = { [0] = { start } }, 0, 0, 0
+    local best, from, outs = best, from, net.out
     local near = { 1, -1, S, -S }
-    local slant = { { S + 1, S, 1 }, { S - 1, S, -1 }, { 1 - S, -S, 1 }, { -S - 1, -S, -1 } }
+    local slant, side1, side2 = { S + 1, S - 1, 1 - S, -S - 1 }, { S, S, -S, -S }, { 1, -1, 1, -1 }
     while d <= last and left > 0 do
       local list = lists[d]
       if list then
@@ -796,8 +798,9 @@ do
             if done % 200 == 0 then breathe() end
             if wanted[i] then wanted[i] = nil; left = left - 1 end
             local v = W[i]
-            for _, l in ipairs(net.out[i] or {}) do
-              local j, nd = l[1], d + l[2]
+            local ways = outs[i]
+            for x = 1, ways and #ways or 0 do
+              local j, nd = ways[x][1], d + ways[x][2]
               if nd < best[j] then
                 best[j], from[j] = nd, -i        -- below 0: along a drawn way
                 local to = lists[nd]
@@ -807,8 +810,9 @@ do
             end
             for k = 1, 4 do
               local j = i + near[k]
-              if W[j] then
-                local nd = d + 5 * (v + W[j])
+              local w = W[j]
+              if w then
+                local nd = d + 5 * (v + w)
                 if nd < best[j] then
                   best[j], from[j] = nd, i
                   local to = lists[nd]
@@ -816,10 +820,10 @@ do
                   if nd > last then last = nd end
                 end
               end
-              local q = slant[k]                 -- not diagonally past an unpathable corner
-              j = i + q[1]
-              if W[j] and W[i + q[2]] and W[i + q[3]] then
-                local nd = d + 7 * (v + W[j])
+              j = i + slant[k]                   -- not diagonally past an unpathable corner
+              w = W[j]
+              if w and best[j] > d + 7 * (v + w) and W[i + side1[k]] and W[i + side2[k]] then
+                local nd = d + 7 * (v + w)
                 if nd < best[j] then
                   best[j], from[j] = nd, i
                   local to = lists[nd]
@@ -919,12 +923,13 @@ do
     return net.raw[a][b] and net.raw[a][b].cost or 1e6 + flat(a, b)
   end
 
-  -- how far a place is from the way between two stops
-  local function away(p, a, b)
-    if not net then return off(p, a, b) end
-    local way, least = leg(a, b), math.huge
-    for i = 1, #way - 1 do least = math.min(least, off(p, way[i], way[i + 1])) end
-    return least
+  -- is a place within sight of the way between two stops?
+  local function inSight(p, a, b, within)
+    if not net then return off(p, a, b) <= within end
+    local way = leg(a, b)
+    if flat(p, a) + flat(p, b) > way.len + 2 * within + 1 then return false end      -- too far from any way that long
+    for i = 1, #way - 1 do if off(p, way[i], way[i + 1]) <= within then return true end end
+    return false
   end
 
   -- where to stand for every place: on the painted route when that's within sight of it; else the place itself, or the
@@ -981,25 +986,37 @@ do
   end
 
   local function improve(t)
-    local n = #t
+    local n, sqrt = #t, math.sqrt
+    local last, size = {}, {}                    -- a stop's way to the next, as measured last
     local changed, rounds = true, 0
     while changed and rounds < 40 do
       changed, rounds = false, rounds + 1
       for i = 1, n - 2 do                        -- 2-opt: uncross two lines
         breathe()
+        local a, b, ab
         for j = i + 2, n do
           if not (i == 1 and j == n) then
-            local a, b, c, d = t[i], t[i + 1], t[j], t[j % n + 1]
-            local now = rough(a, b) + rough(c, d) - 0.01
+            local c, d = t[j], t[j % n + 1]
+            if not ab then
+              a, b = t[i], t[i + 1]
+              ab = rough(a, b) - 0.01
+            end
+            local cd = last[c] == d and size[c]
+            if not cd then
+              cd = rough(c, d)
+              last[c], size[c] = d, cd
+            end
+            local now = ab + cd
             -- (the straight lines first: a way round is never shorter)
-            local better = flat(a, c) + flat(b, d) < now and rough(a, c) + rough(b, d)
+            local better = sqrt((a.x - c.x) ^ 2 + (a.y - c.y) ^ 2)
+            better = better < now and better + sqrt((b.x - d.x) ^ 2 + (b.y - d.y) ^ 2) < now and rough(a, c) + rough(b, d)
             if better and net and net.directed then        -- what's between is ridden the other way
               for k = i + 1, j - 1 do better = better + rough(t[k + 1], t[k]) - rough(t[k], t[k + 1]) end
             end
             if better and better < now then
               local lo, hi = i + 1, j
               while lo < hi do t[lo], t[hi] = t[hi], t[lo]; lo, hi = lo + 1, hi - 1 end
-              changed = true
+              changed, ab = true, nil
             end
           end
         end
@@ -1014,8 +1031,14 @@ do
             local k = j % n + 1
             if j ~= i and k ~= i then
               local limit = math.min(gain - 0.01, best or math.huge)
-              if flat(t[j], p) + flat(p, t[k]) - rough(t[j], t[k]) < limit then
-                local cost = rough(t[j], p) + rough(p, t[k]) - rough(t[j], t[k])
+              local u, w = t[j], t[k]
+              local uw = last[u] == w and size[u]
+              if not uw then
+                uw = rough(u, w)
+                last[u], size[u] = w, uw
+              end
+              if sqrt((u.x - p.x) ^ 2 + (u.y - p.y) ^ 2) + sqrt((w.x - p.x) ^ 2 + (w.y - p.y) ^ 2) - uw < limit then
+                local cost = rough(u, p) + rough(p, w) - uw
                 if cost < limit then best, after = cost, t[j] end
               end
             end
@@ -1036,50 +1059,82 @@ do
     for _, p in ipairs(spotsHere) do
       local ok = false
       for i = 1, #t do
-        if away(p, t[i], t[i % #t + 1]) <= within then ok = true; break end
+        if inSight(p, t[i], t[i % #t + 1], within) then ok = true; break end
       end
       if not ok then return false end
     end
     return true
   end
 
-  -- drop the stop that saves the most while every spot stays in sight; false when none can go
-  local function dropOne(t, spotsHere, within)
-    local n = #t
-    if n <= 2 then return false end              -- two stops: out and back over the same ground
-    local seen, count = {}, {}
-    for i = 1, n do
-      breathe()
-      seen[i] = {}
-      for k, p in ipairs(spotsHere) do
-        if away(p, t[i], t[i % n + 1]) <= within then seen[i][k] = true; count[k] = (count[k] or 0) + 1 end
-      end
+  -- drop the stop that saves the most while every spot stays in sight, again and again until none can go. What each stretch
+  -- sees is kept from one drop to the next: checking it all again took 80% of a route's time (1.78.0)
+  local function dropStops(t, spotsHere, within)
+    local seen, count = {}, {}                   -- seen[i] = the spots (numbers) in sight from stop i to the next
+    local function look(a, b)
+      local out = {}
+      for k, p in ipairs(spotsHere) do if inSight(p, a, b, within) then out[#out + 1] = k end end
+      return out
     end
-    local best, at
-    for i = 1, n do
+    for i = 1, #t do
       breathe()
-      local h = (i - 2) % n + 1
-      local a, b = t[h], t[i % n + 1]
-      local save = dist(a, t[i]) + dist(t[i], b)
-      if not best or save - flat(a, b) > best then save = save - dist(a, b) else save = nil end
-      if save and (not best or save > best) then
-        local ok = true
-        for k, p in ipairs(spotsHere) do
-          local left = (count[k] or 0) - (seen[h][k] and 1 or 0) - (seen[i][k] and 1 or 0)
-          if left < 1 and away(p, a, b) > within then ok = false; break end
+      seen[i] = look(t[i], t[i % #t + 1])
+      for _, k in ipairs(seen[i]) do count[k] = (count[k] or 0) + 1 end
+    end
+    local function fits(h, i, a, b)              -- does a straight to b still see what only those two stretches do?
+      for _, k in ipairs(seen[h]) do count[k] = count[k] - 1 end
+      for _, k in ipairs(seen[i]) do count[k] = count[k] - 1 end
+      local ok = true
+      for _, list in ipairs({ seen[h], seen[i] }) do
+        for _, k in ipairs(list) do
+          if count[k] < 1 and not inSight(spotsHere[k], a, b, within) then ok = false; break end
         end
-        if ok then best, at = save, i end
+        if not ok then break end
+      end
+      for _, k in ipairs(seen[h]) do count[k] = count[k] + 1 end
+      for _, k in ipairs(seen[i]) do count[k] = count[k] + 1 end
+      return ok
+    end
+    local can = {}                               -- [stop] = what dropping it saves, false = it can't go; nil = not worked out
+    while #t > 2 do                              -- two stops: out and back over the same ground
+      local n, best, at = #t, nil, nil
+      for i = 1, n do
+        local p = t[i]
+        if can[p] == nil then
+          breathe()
+          local h = (i - 2) % n + 1
+          local a, b = t[h], t[i % n + 1]
+          can[p] = fits(h, i, a, b) and dist(a, p) + dist(p, b) - dist(a, b) or false
+        end
+        if can[p] and (not best or can[p] > best) then best, at = can[p], i end
+      end
+      if not at then return end
+      local h = (at - 2) % n + 1
+      local a, b = t[h], t[at % n + 1]
+      local new, again = look(a, b), {}
+      for _, k in ipairs(seen[h]) do count[k] = count[k] - 1; again[k] = true end
+      for _, k in ipairs(seen[at]) do count[k] = count[k] - 1; again[k] = true end
+      for _, k in ipairs(new) do count[k] = count[k] + 1; again[k] = true end
+      seen[h] = new
+      can[t[at]] = nil
+      table.remove(t, at); table.remove(seen, at)
+      -- the two stops beside it, and those whose stretches share a spot with what changed
+      n = #t
+      can[a], can[b] = nil, nil
+      for i = 1, n do
+        if can[t[i]] ~= nil then
+          for _, list in ipairs({ seen[(i - 2) % n + 1], seen[i] }) do
+            for _, k in ipairs(list) do if again[k] then can[t[i]] = nil; break end end
+            if can[t[i]] == nil then break end
+          end
+        end
       end
     end
-    if not at then return false end
-    table.remove(t, at)
-    return true
   end
 
   -- a tour made shorter: stops dropped and the rest put in a better order while every spot stays in sight
   local function shorten(t, spotsHere, within)
     for _ = 1, 3 do
-      while dropOne(t, spotsHere, within) do end
+      dropStops(t, spotsHere, within)
       local tidy = {}
       for i, p in ipairs(t) do tidy[i] = p end
       improve(tidy)
@@ -1171,9 +1226,17 @@ do
           for k in pairs(seen[i]) do count[k] = count[k] - 1 end
           return
         end
-        seen[i] = {}
-        for k, p in ipairs(spotsHere) do
-          if off(p, v[i], v[i % #v + 1]) <= within then seen[i][k] = true; count[k] = (count[k] or 0) + 1 end
+        local s, a, b = {}, v[i], v[i % #v + 1]
+        seen[i] = s
+        local ax, ay, vx, vy, far = a.x, a.y, b.x - a.x, b.y - a.y, within * within
+        local l = vx * vx + vy * vy
+        for k = 1, #spotsHere do                 -- off(), written out: this runs the most
+          local p = spotsHere[k]
+          local x, y = p.x - ax, p.y - ay
+          local t = l == 0 and 0 or (x * vx + y * vy) / l
+          if t > 1 then t = 1 elseif t < 0 then t = 0 end
+          x, y = x - t * vx, y - t * vy
+          if x * x + y * y <= far then s[k] = true; count[k] = (count[k] or 0) + 1 end
         end
       end
       for i = 1, #v do look(i, 1) end
@@ -1183,6 +1246,8 @@ do
         for k in pairs(seen[i]) do if not seen[h][k] and count[k] < 2 then out[#out + 1] = spotsHere[k] end end
         return out
       end
+      local turnX, turnY = {}, {}
+      for d = 1, 8 do turnX[d], turnY[d] = math.cos(d * math.pi / 4), math.sin(d * math.pi / 4) end
       for _, step in ipairs({ 160, 80, 40, 20, 8 }) do
         for _ = 1, 8 do
           local moved = false
@@ -1192,10 +1257,11 @@ do
             local now = price(a, v[i]) + price(v[i], b)
             local must, to
             for d = held(i) and 9 or 0, 8 do
-              local q
-              if d == 0 then q = { x = (a.x + b.x) / 2, y = (a.y + b.y) / 2 }
-              else q = { x = v[i].x + step * math.cos(d * math.pi / 4), y = v[i].y + step * math.sin(d * math.pi / 4) } end
-              if flat(a, q) + flat(q, b) < now - 0.5 then
+              local x, y
+              if d == 0 then x, y = (a.x + b.x) / 2, (a.y + b.y) / 2
+              else x, y = v[i].x + step * turnX[d], v[i].y + step * turnY[d] end
+              if math.sqrt((a.x - x) ^ 2 + (a.y - y) ^ 2) + math.sqrt((b.x - x) ^ 2 + (b.y - y) ^ 2) < now - 0.5 then
+                local q = { x = x, y = y }
                 local c = price(a, q) + price(q, b)
                 if c < now - 0.5 then
                   must = must or only(h, i)
@@ -1290,8 +1356,8 @@ do
     for _, places in ipairs(few) do if #places > 1 then both(tour(places, 1)) end end
     local starts = quick and 0 or math.min(STARTS, #all)
     for s = 1, starts do
-      -- most of the time goes here, in a crowded zone for 2% at best: no new start after 480 frames, about 8 s (1.77.0)
-      if s > 1 and pauses > 480 then break end
+      -- in a crowded zone these win 2% at best: no new one after 2.5 s of work
+      if s > 1 and spent > 2500 then break end
       both(tour(all, math.floor((s - 1) * #all / starts) + 1))
     end
     return short or {}
@@ -1414,6 +1480,7 @@ do
   end
 
   local working, again                           -- the zone being worked out; one asked for meanwhile
+  local rp = { rows = {}, offset = 0, dots = {}, strokes = {}, tiles = {}, types = {}, runs = {} }      -- the window's Routes page
   local worker = CreateFrame("Frame")
   worker:Hide()
   local buildRoute
@@ -1430,7 +1497,7 @@ do
     if not w or not h or w <= 0 or h <= 0 then ns.say("the game gives no size for this map, so no route."); return end
     local places = {}
     for i, s in ipairs(list) do places[i] = { x = s.x * w, y = s.y * h } end
-    working, pauses = map, 0
+    working, spent = map, 0
     local eff = opts().routeEfficient or false
     local co = coroutine.create(function()
       local was = before and stops(map)
@@ -1468,6 +1535,7 @@ do
     end)
     worker:SetScript("OnUpdate", function(self)
       began = debugprofilestop()
+      share = rp.frame and rp.frame:IsVisible() and 16 or 8      -- quicker while you're waiting for it on the page
       local ok, pts, len, left, oneWay, past = coroutine.resume(co)
       if ok and coroutine.status(co) ~= "dead" then return end
       self:Hide()
@@ -1617,7 +1685,6 @@ do
   end
 
   -- the window's Routes page: the zones on the left, the chosen one's loop over its map on the right
-  local rp = { rows = {}, offset = 0, dots = {}, strokes = {}, tiles = {}, types = {}, runs = {} }
   local LISTED, PV = 17, 560
   local MODES = { false, "block", "road", "oneway", "travel" }                 -- what the mouse does on the page's map
   local WAYS = { oneway = { 1, 0.72, 0.15 }, travel = { 0.25, 0.95, 0.85 } }   -- the drawn ways' colours
