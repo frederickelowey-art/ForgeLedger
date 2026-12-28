@@ -982,12 +982,138 @@ do
     rp.foot = text(p, "GameFontHighlightSmall", C.dim)
     rp.foot:SetPoint("BOTTOMLEFT", 14, 10); rp.foot:SetPoint("BOTTOMRIGHT", -14, 10)
     rp.foot:SetWordWrap(true); rp.foot:SetHeight(28); rp.foot:SetJustifyV("BOTTOM")
-    rp.foot:SetText("Click a dot to ignore that spot, a vein type to ignore all of its kind in every zone: both leave the route "
-      .. "and the minimap. The lines are straight: ride round cliffs, lava and water and join the loop again behind them. " ..
-      "Shown to characters with Mining.")
+    rp.foot:SetText("Left-drag over spots to ignore them, right-drag to use them again, mouse wheel for the brush size; or click one. "
+      .. "Vein type buttons count for every zone. Lines are straight: ride round cliffs and lava. Needs Mining.")
+  end
+
+  local function look(t)                         -- a spot on the page's map: its ore's colour, small and grey when ignored
+    local o, out = t.spot.ore, ignored(t.spot)
+    t:SetSize(out and 5 or 7, out and 5 or 7)
+    if out then t:SetColorTexture(0.45, 0.45, 0.48, 0.8)
+    else t:SetColorTexture(o and o[3] or 1, o and o[4] or 1, o and o[5] or 1, 1) end
+  end
+
+  -- painting (owner's ask, 1.70.0: clusters were too tight to click spot by spot). Hold the left button and drag to
+  -- ignore everything the brush passes over, the right button to use it again; a click without dragging switches the
+  -- nearest spot; the wheel sizes the brush.
+  local BRUSH_MIN, BRUSH_MAX = 5, 60
+  local function cursor()                        -- where the mouse is on the map, from its top left corner
+    local s = rp.over:GetEffectiveScale()
+    local x, y = GetCursorPosition()
+    return x / s - rp.over:GetLeft(), rp.over:GetTop() - y / s
+  end
+
+  local function nearestDot(x, y)
+    local best, at
+    for _, t in ipairs(rp.dots) do
+      if t:IsShown() then
+        local d = (t.px - x) ^ 2 + (t.py - y) ^ 2
+        if d <= 100 and (not best or d < best) then best, at = d, t end
+      end
+    end
+    return at
+  end
+
+  local function mark(t, out)
+    if ignores().types[t.spot.name] then return false end          -- its type's button brings it back
+    local k = keyOf(t.spot)
+    if (ignores().spots[k] or false) == out then return false end
+    ignores().spots[k] = out or nil
+    look(t)
+    return true
+  end
+
+  local function drawBrush(x, y, erase)
+    local r = opts().routeBrush or 12
+    for i = 1, 24 do
+      local l = rp.brush[i]
+      if not l then
+        l = rp.paint:CreateLine(nil, "OVERLAY"); l:SetThickness(1.5)
+        rp.brush[i] = l
+      end
+      if x then
+        local a, b = (i - 1) / 12 * math.pi, i / 12 * math.pi
+        if erase then l:SetColorTexture(0.30, 0.85, 0.39, 0.95) else l:SetColorTexture(1, 1, 1, 0.8) end
+        l:SetStartPoint("TOPLEFT", rp.paint, x + r * math.cos(a), -y + r * math.sin(a))
+        l:SetEndPoint("TOPLEFT", rp.paint, x + r * math.cos(b), -y + r * math.sin(b))
+      end
+      l:SetShown(x ~= nil)
+    end
+  end
+
+  local function dotTip(t)
+    if rp.tip == t then return end
+    rp.tip = t
+    if not t then GameTooltip:Hide(); return end
+    local q = t.spot
+    GameTooltip:SetOwner(rp.paint, "ANCHOR_CURSOR")
+    GameTooltip:SetText(q.name, q.ore and q.ore[3] or 1, q.ore and q.ore[4] or 1, q.ore and q.ore[5] or 1)
+    GameTooltip:AddLine(string.format("%.1f, %.1f", q.x * 100, q.y * 100), 0.7, 0.7, 0.7)
+    GameTooltip:AddLine(ignores().types[q.name] and "Ignored with its type (see the buttons below the map)"
+      or ignored(q) and "Ignored. Click to use it again" or "Click to ignore this spot", 1, 1, 1)
+    GameTooltip:Show()
+  end
+
+  local function endPaint()
+    local s = rp.stroke
+    if not s then return end
+    rp.stroke = nil
+    if not s.moved then
+      local t = nearestDot(s.x, s.y)
+      if t then s.any = mark(t, s.button == "LeftButton" and not (ignores().spots[keyOf(t.spot)] or false)) end
+    end
+    rp.tip = nil
+    if s.any then changed() end
+  end
+
+  local function paintTick()
+    local s = rp.stroke
+    if s and not IsMouseButtonDown(s.button) then endPaint(); s = nil end
+    if not s and not rp.paint:IsMouseOver() then drawBrush(nil); return end
+    local x, y = cursor()
+    if s then
+      if not s.moved and (x - s.x) ^ 2 + (y - s.y) ^ 2 > 9 then s.moved = true end
+      if s.moved then
+        local r = opts().routeBrush or 12
+        local a, b = { x = s.x, y = s.y }, { x = x, y = y }
+        for _, t in ipairs(rp.dots) do             -- along the way since the last frame, so quick strokes miss nothing
+          if t:IsShown() and off({ x = t.px, y = t.py }, a, b) <= r and mark(t, s.button == "LeftButton") then s.any = true end
+        end
+        s.x, s.y = x, y
+      end
+      dotTip(nil)
+    else
+      dotTip(nearestDot(x, y))
+    end
+    drawBrush(x, y, s and s.button == "RightButton")
+  end
+
+  local function buildPaint()
+    rp.brush = {}
+    local f = CreateFrame("Frame", nil, rp.over)
+    rp.paint = f
+    f:SetAllPoints()
+    f:SetFrameLevel(rp.over:GetFrameLevel() + 3)
+    f:EnableMouse(true)
+    f:EnableMouseWheel(true)
+    f:SetScript("OnMouseDown", function(_, button)
+      if rp.stroke or (button ~= "LeftButton" and button ~= "RightButton") then return end
+      local x, y = cursor()
+      rp.stroke = { button = button, x = x, y = y }
+    end)
+    f:SetScript("OnMouseUp", function(_, button)
+      if rp.stroke and rp.stroke.button == button then endPaint() end
+    end)
+    f:SetScript("OnMouseWheel", function(_, d)
+      opts().routeBrush = math.max(BRUSH_MIN, math.min(BRUSH_MAX, (opts().routeBrush or 12) + d * 3))
+    end)
+    f:SetScript("OnUpdate", paintTick)
+    f:SetScript("OnLeave", function() dotTip(nil) end)
+    f:SetScript("OnHide", function() endPaint(); dotTip(nil) end)
   end
 
   local function preview(map)
+    if not rp.paint then buildPaint() end
     local U = ns.UI
     for _, t in ipairs(rp.tiles) do t:Hide() end
     for _, t in ipairs(rp.dots) do t:Hide() end
@@ -1016,34 +1142,11 @@ do
     for i, s in ipairs((zoneSpots(map))) do
       local t = rp.dots[i]
       if not t then
-        t = CreateFrame("Button", nil, rp.over)
-        t:SetSize(14, 14)
-        t:SetFrameLevel(rp.over:GetFrameLevel() + 2)
-        t.dot = U.tex(t, "#ffffff", "OVERLAY"); t.dot:SetPoint("CENTER")
-        t:SetScript("OnClick", function(self)
-          if ignores().types[self.spot.name] then return end      -- its type's button brings it back
-          local k = keyOf(self.spot)
-          ignores().spots[k] = not ignores().spots[k] or nil
-          changed()
-          if self:IsMouseOver() then self:GetScript("OnEnter")(self) end
-        end)
-        t:SetScript("OnEnter", function(self)
-          local q = self.spot
-          GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-          GameTooltip:SetText(q.name, q.ore and q.ore[3] or 1, q.ore and q.ore[4] or 1, q.ore and q.ore[5] or 1)
-          GameTooltip:AddLine(string.format("%.1f, %.1f", q.x * 100, q.y * 100), 0.7, 0.7, 0.7)
-          GameTooltip:AddLine(ignores().types[q.name] and "Ignored with its type (see the buttons below the map)"
-            or ignored(q) and "Ignored. Click to use it again" or "Click to ignore this spot", 1, 1, 1)
-          GameTooltip:Show()
-        end)
-        t:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        t = U.tex(rp.over, "#ffffff", "OVERLAY")
         rp.dots[i] = t
       end
-      local o, out = s.ore, ignored(s)
-      t.spot = s
-      t.dot:SetSize(out and 5 or 7, out and 5 or 7)
-      if out then t.dot:SetColorTexture(0.45, 0.45, 0.48, 0.8)
-      else t.dot:SetColorTexture(o and o[3] or 1, o and o[4] or 1, o and o[5] or 1, 1) end
+      t.spot, t.px, t.py = s, s.x * PV, s.y * high
+      look(t)
       t:ClearAllPoints(); t:SetPoint("CENTER", rp.over, "TOPLEFT", s.x * PV, -s.y * high)
       t:Show()
     end

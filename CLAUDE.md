@@ -160,7 +160,9 @@ that context.
   spots, within} and changed only by Rebuild (never swap a route under the player). Straight lines, no terrain. The page
   previews the loop over the zone's map art. Ignoring (owner's ask, 1.68.0): a button per vein type (all zones) and a click on
   a spot in the preview, ForgeLedgerAccount.oreIgnore {types, spots["map:x:y"]}; ignored spots leave the routes and the
-  minimap, the chosen zone's route is redone at once, others offer Rebuild (`sig`). Run here with stubbed game calls.
+  minimap, the chosen zone's route is redone at once, others offer Rebuild (`sig`). 1.70.0 (owner's ask: clusters were too tight to
+  click): painting on the preview, left-drag ignores, right-drag uses again, the wheel sizes the brush (opts routeBrush); the
+  route is redone when the button is let go. Run here with stubbed game calls.
 - `fl/gathering.py`: the Gathering tab (owner's ask): refine or sell raw, for Mining (recipes
   making a "... Bar", plus any craft made only from mined materials: ore, uncrafted stone, Coal,
   Pitchblende, e.g. sharpening stones and blasting powder) and Skinning (Leatherworking recipes curing hides or combining leather).
