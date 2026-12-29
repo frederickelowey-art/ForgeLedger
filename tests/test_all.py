@@ -982,7 +982,7 @@ class AddonTests(unittest.TestCase):
     def test_collect_keeps_mined_veins(self):
         from fl import veins
         now = int(time.time()) - 60
-        row = f"{now - 9}:{{}}:1428:0.46300:0.40300:51543-8137065:175404:00004A1B2C:Rich Thorium Vein"
+        row = f"{now - 9}:{{}}:1428:0.46300:0.40300:1798505442:175404:00004A1B2C:Rich Thorium Vein"
         for last, n in ((now - 5, 1), (now, 0), (now, 0)):   # written again, then with a later swing: still one vein
             text = self.lua([]).replace('["scans"] = {\n},',
                                         '["scans"] = {\n},\n["veins"] = {\n"' + row.format(last) + '", -- [1]\n"bad",\n},')
@@ -993,7 +993,7 @@ class AddonTests(unittest.TestCase):
             self.assertEqual(self.addon.collect({"faction": "Horde"}, progress=lambda m: None)["veins"], n)
         v, = veins.load()
         self.assertEqual((v["first"], v["last"], v["layer"], v["name"]),
-                         (now - 9, now, "51543-8137065", "Rich Thorium Vein"))
+                         (now - 9, now, "1798505442", "Rich Thorium Vein"))
         self.assertIn(f"= {now}", (self.wow / "Interface" / "AddOns" / "ForgeLedger" / "Collected.lua").read_text())
 
     def test_collect_takes_recorded_crafts(self):
@@ -1755,6 +1755,8 @@ local badlands = {
         # without a layer: not used
         c = veins.check([self.vein(0, .1, .1), self.vein(60, .2, .1, "")], g)
         self.assertEqual((c["placed"], c["no_layer"], c["pairs"]), (1, 1, 0))
+        # 1.86.0's scrambled numbers are no layer
+        self.assertEqual(veins.rows(["1:2:1428:0.1:0.1:51543-8137065:1:a:Tin Vein"])[0]["layer"], "")
         # on one layer: against the group
         c = veins.check([self.vein(0, .1, .1), self.vein(60, .2, .1)], g)
         self.assertEqual((c["pairs"], [s[0] for s in c["same"]], [x[0] for x in c["gaps"]]), (1, [55], [55]))

@@ -2,8 +2,9 @@
 one vein up at a time, the next one coming at another place of the group a few minutes after it's mined.
 
 The owner swaps layers, and every layer has its own veins, so two veins say something about a group only when both were on
-the same layer. The addon (Minimap.lua) records "first swing:last swing:map:x:y:layer:object:spawn:name"; the rows are kept
-in veins.json, one per vein (its spawn id).
+the same layer. The game hides which layer that is (the numbers in object ids are scrambled since 20 Nov 2026) but announces
+every move to another, so "layer" here is a stay: the time from one move, zone change or loading screen to the next. The
+addon (Minimap.lua) records "first swing:last swing:map:x:y:stay:object:spawn:name"; the rows are kept in veins.json.
 
 Which places form a group isn't known. The TMB addon names groups (from a Classic server's database, its licence doesn't
 let us pass them on), so they're read from the player's own install and only as the thing to be tested. Two places of one
@@ -41,7 +42,8 @@ def rows(raw) -> list[dict]:
             v = {"first": int(bits[0]), "last": int(bits[1]), "map": int(bits[2]), "x": float(bits[3]), "y": float(bits[4])}
         except ValueError:
             continue
-        out.append({**v, "layer": bits[5], "object": bits[6], "spawn": bits[7], "name": bits[8]})
+        # 1.86.0 wrote the scrambled "server-zone" there: worth nothing
+        out.append({**v, "layer": bits[5] if bits[5].isdigit() else "", "object": bits[6], "spawn": bits[7], "name": bits[8]})
     return out
 
 
@@ -154,8 +156,8 @@ def check(veins: list[dict], groups: list[dict], close: int = CLOSE) -> dict:
 
 
 def report(veins: list[dict], groups: list[dict]) -> str:
-    layers = {v["layer"] for v in veins if v["layer"]}
-    out = [f"{len(veins)} veins recorded, {sum(1 for v in veins if v['layer'])} with their layer ({len(layers)} layers)."]
+    stays = {v["layer"] for v in veins if v["layer"]}
+    out = [f"{len(veins)} veins recorded, over {len(stays)} stays on a layer."]
     if not groups:
         return out[0] + "\nNo groups to test: the TMB addon isn't installed."
     c = check(veins, groups)

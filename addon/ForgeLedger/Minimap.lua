@@ -2756,15 +2756,17 @@ end
 -- ---------------------------------------------------------------- vein recorder
 -- (owner's ask, 1.86.0) Do veins share spawn groups, one up at a time? The owner swaps layers, and every layer has veins of
 -- its own, so only veins mined on the same layer can be compared. Every vein mined goes to ForgeLedgerDB.veins as
--- "first swing:last swing:map:x:y:layer:object:spawn:name"; the app keeps them (fl/veins.py). The layer is the server and
--- zone number inside the vein's own id (GameObject-0-server-instance-zone-object-spawn), as layer addons read it from
--- creatures; empty when the game doesn't give the id. /forgeledger veins = what has been recorded.
+-- "first swing:last swing:map:x:y:stay:object:spawn:name"; the app keeps them (fl/veins.py). A layer can't be named: since
+-- 20 Nov 2026 the game scrambles the numbers in every creature's and object's id, each one differently (1.86.0 read the
+-- layer there). It does announce every move to another layer (SHARD_TRANSFER), so a "stay" is the time since the last
+-- move, zone change or loading screen: one stay = one layer for certain, two stays = unknown. /forgeledger veins.
 do
   local MINING = { [2575] = true, [2576] = true, [3564] = true, [10248] = true }
   local KEEP = 3000
   local target, cast                           -- the vein being mined; { name, at, map, x, y } once a swing is done
-  local rowOf = {}                             -- [vein's id] = its row, so later swings only move the last time
-  local told, warned
+  local open                                   -- the last vein's row, so later swings only move its last time
+  local AGAIN, SAME = 60, 0.004                -- a swing this soon and this near (part of the map) is the same vein
+  local told
 
   local function plain(v)
     if v == nil or (issecretvalue and issecretvalue(v)) or (canaccessvalue and not canaccessvalue(v)) then return nil end
@@ -2797,31 +2799,34 @@ do
     end
   end
 
+  -- the stay is kept over a /reload, which doesn't change the layer
+  local function newStay()
+    ns.opts().veinStay = math.max(time(), (ns.opts().veinStay or 0) + 1)
+  end
+
   local function record(guid)
     local c, now = cast, time()
-    local layer, object, spawn = "", "", ""
+    local object, spawn = "", ""
     if guid then
-      local _, _, server, _, zone, id, uid = strsplit("-", guid)
-      if server and zone and uid then layer, object, spawn = server .. "-" .. zone, id, uid end
+      local _, _, _, _, _, id, uid = strsplit("-", guid)
+      object, spawn = id or "", uid or ""
     end
-    local list, key = rows(), guid or string.format("%s:%d:%.3f:%.3f", c.name, c.map, c.x, c.y)
-    local r = rowOf[key]
-    -- without its id a vein is known by its place, and that only for as long as one takes to mine
-    if r and list[r.i] == r.row and (guid or now - r.last < 60) then
+    if not ns.opts().veinStay then newStay() end
+    local stay, list, r = ns.opts().veinStay, rows(), open
+    if r and list[r.i] == r.row and r.stay == stay and r.map == c.map and r.name == c.name and now - r.last < AGAIN
+      and math.abs(r.x - c.x) < SAME and math.abs(r.y - c.y) < SAME then
       r.last = now
     else
-      r = { i = #list + 1, first = now, last = now, map = c.map, x = c.x, y = c.y }
-      rowOf[key] = r
+      r = { i = #list + 1, first = now, last = now, map = c.map, x = c.x, y = c.y, stay = stay, name = c.name,
+        object = object, spawn = spawn }
+      open = r
     end
-    r.row = string.format("%d:%d:%d:%.5f:%.5f:%s:%s:%s:%s", r.first, r.last, r.map, r.x, r.y, layer, object, spawn, c.name)
+    r.row = string.format("%d:%d:%d:%.5f:%.5f:%d:%s:%s:%s", r.first, r.last, r.map, r.x, r.y, stay, r.object, r.spawn, r.name)
     list[r.i] = r.row
-    if #list > KEEP then table.remove(list, 1); wipe(rowOf) end
-    if layer ~= "" and not told then
+    if #list > KEEP then table.remove(list, 1); open = nil end
+    if not told then
       told = true
-      ns.say("vein recorder on: " .. c.name .. ", layer " .. layer .. ". /forgeledger veins shows the count.")
-    elseif layer == "" and not warned then
-      warned = true
-      ns.say("vein recorder: the game didn't give this vein's layer, so it can't be compared with others.")
+      ns.say("vein recorder on. /forgeledger veins shows the count.")
     end
   end
 
@@ -2835,29 +2840,33 @@ do
 
   -- /forgeledger veins
   function ns.VeinReport()
-    local all, known, layers, count = 0, 0, {}, 0
-    local last
+    local all, now, last = 0, 0, nil
+    local stay = tostring(ns.opts().veinStay or "")
     for _, row in ipairs(rows()) do
       all = all + 1
-      local at, layer, name = row:match("^%d+:(%d+):[^:]*:[^:]*:[^:]*:([^:]*):[^:]*:[^:]*:(.*)$")
-      if layer and layer ~= "" then
-        known = known + 1
-        if not layers[layer] then layers[layer] = true; count = count + 1 end
-      end
-      if at then last = name .. " " .. date("%H:%M", tonumber(at)) .. (layer ~= "" and " on layer " .. layer or ", layer unknown") end
+      local at, on, name = row:match("^%d+:(%d+):[^:]*:[^:]*:[^:]*:([^:]*):[^:]*:[^:]*:(.*)$")
+      if on == stay then now = now + 1 end
+      if at then last = name .. " " .. date("%H:%M", tonumber(at)) end
     end
-    ns.say(all == 0 and "no veins recorded since the app last collected them. Mine one."
-      or string.format("%d vein%s recorded since the app last collected them, %d with a layer (%d layer%s). Last: %s.",
-        all, all == 1 and "" or "s", known, count, count == 1 and "" or "s", last or "?"))
+    local since = tonumber(stay) and ("On this layer since " .. date("%H:%M", tonumber(stay)) .. ".") or ""
+    ns.say((all == 0 and "no veins recorded since the app last collected them. "
+      or string.format("%d vein%s recorded since the app last collected them, %d on this layer. Last: %s. ",
+        all, all == 1 and "" or "s", now, last or "?")) .. since)
   end
 
   local ev = CreateFrame("Frame")
-  for _, e in ipairs({ "UNIT_SPELLCAST_SENT", "UNIT_SPELLCAST_SUCCEEDED", "LOOT_READY", "LOOT_OPENED" }) do
+  for _, e in ipairs({ "UNIT_SPELLCAST_SENT", "UNIT_SPELLCAST_SUCCEEDED", "LOOT_READY", "LOOT_OPENED",
+    "SHARD_TRANSFER", "ZONE_CHANGED_NEW_AREA", "PLAYER_ENTERING_WORLD" }) do
     pcall(ev.RegisterEvent, ev, e)
   end
   ev:SetScript("OnEvent", function(_, event, unit, a, b, c)
     if event == "LOOT_READY" or event == "LOOT_OPENED" then
       if cast then pcall(onLoot, event == "LOOT_OPENED") end
+      return
+    elseif event == "SHARD_TRANSFER" or event == "ZONE_CHANGED_NEW_AREA" then
+      return newStay()
+    elseif event == "PLAYER_ENTERING_WORLD" then      -- first login, after a /reload
+      if a ~= true then newStay() end
       return
     end
     if plain(unit) ~= "player" then return end

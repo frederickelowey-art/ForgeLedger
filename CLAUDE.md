@@ -221,12 +221,18 @@ that context.
   1.86.0 (owner's ask): vein recorder, to test whether veins share spawn groups (one up at a time) before any group timers
   are built. The owner swaps layers, so older finds (ForgeLedgerAccount.ore: last time only, no layer) can't be used for
   timing: a 191 s "respawn" turned out to be a layer swap. End of Minimap.lua: ForgeLedgerDB.veins "first swing:last
-  swing:map:x:y:layer:object:spawn:name", layer = server-zone from the vein's own GUID in the loot window (empty if the game
-  hides it; it says so in chat once), collected into veins.json merged by spawn id. `python -m fl.veins` compares pairs mined
-  within 3 min on one layer with the groups in the TMB addon (read from the owner's install; its licence forbids passing
-  them on; they come from a Classic server database, unproven for Forever). ~20 such pairs with none in one group = about 1%
-  luck. `/forgeledger veins` = the count in game. Run here with stubbed game calls, not in game yet: check that the layer
-  matches LayerSwap's log (SavedVariables LayerSwap.lua, kind "layer").
+  swing:map:x:y:stay:object:spawn:name", collected into veins.json. 1.87.0: 1.86.0 took the layer from the vein's GUID, but
+  since the 20 Nov 2026 hotfix the server, zone and spawn numbers in creature AND object GUIDs are scrambled, each one
+  differently (LayerSwap's ids and letters mean nothing on Forever either: 47 players answering in Burning Steppes gave 48
+  numbers, no two alike). No addon can name a layer. The game does fire SHARD_TRANSFER at every move, so a "stay" (from one move,
+  zone change or loading screen to the next; a /reload keeps it) is what veins share. `python -m fl.veins` compares pairs
+  mined within 3 min in one stay with the groups in the TMB addon (read from the owner's install; its licence forbids
+  passing them on; they come from a Classic server database, unproven for Forever). ~20 such pairs with none in one group =
+  about 1% luck. `/forgeledger veins` = the count in game. Run here with stubbed game calls, not in game yet.
+  Layer addons on Forever (looked into for the owner, 28 Dec 2026; no swap addon of ours built yet): LayerSwap (All Rights
+  Reserved; its licence also forbids working round its rules), Layer Anarchy (GPL-3.0), VoidLayer (MIT). All swap by a
+  host's group invite; 10 moves per zone and hour. Population: only players seen near you (nameplates, target, mouseover),
+  a minimum; VoidLayer compares it between its users' layers ("quietest layer").
 - `fl/gathering.py`: the Gathering tab (owner's ask): refine or sell raw, for Mining (recipes
   making a "... Bar", plus any craft made only from mined materials: ore, uncrafted stone, Coal,
   Pitchblende, e.g. sharpening stones and blasting powder) and Skinning (Leatherworking recipes curing hides or combining leather).
