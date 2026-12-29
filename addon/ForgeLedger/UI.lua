@@ -2145,7 +2145,7 @@ local function buildFarm(parent)
 
   local tw = math.floor((CENTER_W - 32 - 3 * 8) / 4)
   fm.tiles = {}
-  for i, cap in ipairs({ "Earned", "Gold an hour", "Bags are worth", "Bank is worth" }) do
+  for i, cap in ipairs({ "Earned", "Gold an hour", "Items in bags", "Items in bank" }) do
     local t = tile(p, cap)
     t:SetWidth(tw)
     t:SetPoint("TOPLEFT", 16 + (i - 1) * (tw + 8), -78)
@@ -2296,9 +2296,9 @@ function ns.RefreshFarmPage()
   fm.tiles[1]:Set(smoney(earned), C.gold, "Earned, " .. ns.Farm.hms(r.dur or 0):gsub(":%d%d$", "") .. " farming")
   fm.tiles[2]:Set(ph and smoney(ph) or "-", ph and C.gold or C.dim)
   local bags, bank, bankT = worthNow()
-  fm.tiles[3]:Set(smoney(bags), C.text, "Bags are worth (now)")
+  fm.tiles[3]:Set(smoney(bags), C.text, "Items in bags, worth now")
   fm.tiles[4]:Set(bankT and smoney(bank) or "-", bankT and C.text or C.dim,
-    bankT and ("Bank, as of " .. ago(bankT)) or "Bank: open it once")
+    bankT and ("Items in bank, as of " .. ago(bankT)) or "Bank: open it once")
   fm.sum1:SetText(string.format("Gold looted %s   ·   Items %s   ·   Quests %s   ·   Consumables used %s   ·   Items at the vendor %s",
     smoney(r.cash or 0), smoney(r.items or 0), smoney(r.quests or 0), smoney(-(r.spent or 0)), smoney(r.vendor or 0)))
   local xph = (r.dur or 0) >= 60 and (r.xp or 0) > 0 and math.floor(r.xp * 3600 / r.dur) or nil
@@ -2428,13 +2428,18 @@ local function build()
   F:SetScript("OnShow", function() ns.Refresh() end)
 end
 
+-- the gold you carry, what the items in the bags and the bank are worth (owner's ask, 1.43.0; "Bags" alone read as
+-- gold, 1.90.0), then how fresh the app's prices are
+local function headerLine()
+  local d = ForgeLedgerData
+  local bags, bank, bankT = worthNow()
+  F.prices:SetText("|cff8b8b93Gold|r " .. smoney(GetMoney()) .. "   |cff8b8b93Items in bags|r " .. smoney(bags) .. "   |cff8b8b93Items in bank|r " .. (bankT and smoney(bank) or "-") .. "      " ..
+    (d and d.prices and d.prices > 0 and ("Prices " .. ago(d.prices)) or "No prices from the app yet"))
+end
+
 function ns.Refresh()
   if not (F and F:IsShown()) then return end
-  local d = ForgeLedgerData
-  -- what the bags and the bank are worth (owner's ask, 1.43.0), then how fresh the app's prices are
-  local bags, bank, bankT = worthNow()
-  F.prices:SetText("|cff8b8b93Bags|r " .. smoney(bags) .. "   |cff8b8b93Bank|r " .. (bankT and smoney(bank) or "-") .. "      " ..
-    (d and d.prices and d.prices > 0 and ("Prices " .. ago(d.prices)) or "No prices from the app yet"))
+  headerLine()
   for key, b in pairs(nav) do
     local on = key == state.page
     b.bg:SetShown(on); b.bar:SetShown(on)
@@ -2472,6 +2477,10 @@ function ns.Refresh()
     ns.RefreshScans()
   end
 end
+
+local moneyEv = CreateFrame("Frame")
+moneyEv:RegisterEvent("PLAYER_MONEY")
+moneyEv:SetScript("OnEvent", function() if F and F:IsShown() then headerLine() end end)
 
 -- the Arbitrage page's "buy here / post here" line and search button follow the auction house opening and closing
 local abEv = CreateFrame("Frame")

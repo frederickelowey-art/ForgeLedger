@@ -3963,7 +3963,7 @@ class App(tk.Tk):
         tiles = self.lg_grid = ui.TileGrid(page)
         tiles.pack(fill="x", padx=12, pady=10)
         self.lg_tiles = [tiles.add(ui.Tile(tiles, "", self.f, name=l)) for l in
-                         ("Gold now", "Bags worth", "Bank worth", "Gold change", "Sales", "Purchases",
+                         ("Gold now", "Items in bags", "Items in bank", "Gold change", "Sales", "Purchases",
                           "Other income", "Expenses")]
 
         ui.Section(page, "Gold, all characters", self.f, "").pack(fill="x", padx=12, pady=(2, 4))
