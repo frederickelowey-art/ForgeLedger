@@ -1203,6 +1203,23 @@ class GrindTests(unittest.TestCase):
             f.parent.mkdir(parents=True)
             f.write_text('M:AddMinimapTiles("forever", 2991, "5=6,7=8")', "utf-8")
             self.assertEqual(addon.parse_saved(terrain.lua([d]))["ForgeLedgerTerrain"], {2991: "5=6,7=8"})
+        # what each ore place can be (1.85.0): kinds at one place together, commonest first; a moved zone's converted
+        from fl import orespots
+        raw = {"maps": {"1428": {"kinds": {"Mithril Deposit": {"pts": "10,20,0.15 50,50,0.2"},
+                                           "Dark Iron Deposit": {"pts": "10.1,20.1,0.03"}, "Peacebloom": {"pts": "1,1,1"}}},
+                        "1423": {"kinds": {"Rich Thorium Vein": {"pts": "50,50,0.2"}}},
+                        "1415": {"kinds": {"Tin Vein": {"pts": "5,5,1"}}}}}
+        ores = orespots.parse(raw, least=1)
+        self.assertEqual(ores["zones"][1428], [[0.1, 0.2, ["Mithril Deposit", "Dark Iron Deposit"]], [0.5, 0.5, ["Mithril Deposit"]]])
+        self.assertEqual((ores["old"], sorted(ores["zones"])), ({1423: [[0.5, 0.5]]}, [1423, 1428]))
+        self.assertEqual(ores["zones"][1423][0][:2], [0.4334, 0.4124])
+        with self.assertRaises(RuntimeError):
+            orespots.parse(raw)                              # far too few: the list from before stays
+        for o in (ores, json.loads(json.dumps(ores))):       # as saved, too
+            back = addon.parse_saved(orespots.lua(o))["ForgeLedgerOres"]
+            self.assertEqual(back["zones"][1428], "1000:2000:2,1;5000:5000:2")
+            self.assertEqual(back["old"][1423], "5000:5000")
+        self.assertEqual(orespots.lua({}), "")
         # the Farm view's order (1.69.0): by average value, by count, by name; item-only columns keep the worth order
         gs = list(got.values())
         order = lambda key, desc: [(g["k"], g["name"]) for g in grind.sort_sources(gs, key, desc)]

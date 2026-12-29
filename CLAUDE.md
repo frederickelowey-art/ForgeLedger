@@ -208,6 +208,16 @@ that context.
   the ridge they complained about >= 1,359. PLANNER 4. Rebuild with Efficiency also shortens the route there was and keeps it unless
   the new one is worth over 3% more (near ties dropped a whole arm). Hyjal: 9,899 -> 9,665 yd, still 361 spots. Not run in game yet.
   Run here with stubbed game calls, not in game yet.
+  1.85.0 (owner: a Dark Iron vein stood where the routes showed nothing): one place can be several ores; ForeverGather_Data
+  (= GatherMate2_Data v43) names one and has no Dark Iron at all, so ignoring Mithril hid Dark Iron places. `fl/orespots.py`
+  downloads Polestar's gathering-nodes.json (GPL-3.0, GitHub branch "next") weekly to ores.json, never into the repo, and
+  writes `ForgeLedgerOres` to Data.lua: 6,242 places with all their kinds. packageSpots() joins both (spot.kinds); lead(s) = the
+  first kind not ignored, a place is ignored only when all are; type buttons count a place for every kind; your find within
+  15 yd of a place is folded into it. Forever moved the map edges of Mulgore, Eastern Plaguelands and Redridge
+  (orespots.MOVED); ForeverGather lists 113 / 78 / 114 places there at the old position too: left out. Checked against the
+  owner's 250 finds. QuestieDB's extra places are not used: 111 of its 113 extra in Burning Steppes are within 180 yd of the
+  owner's finds and none of 125 finds was at one. Polestar's odds per kind aren't used either (its 3% Dark Iron was 26% of
+  the owner's finds). Addons can't tell when Find Minerals shows a dot (blocked by Blizzard since Nov 2026), so no ding.
 - `fl/gathering.py`: the Gathering tab (owner's ask): refine or sell raw, for Mining (recipes
   making a "... Bar", plus any craft made only from mined materials: ore, uncrafted stone, Coal,
   Pitchblende, e.g. sharpening stones and blasting powder) and Skinning (Leatherworking recipes curing hides or combining leather).

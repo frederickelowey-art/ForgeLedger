@@ -131,6 +131,8 @@ folder, separate from the program, so updating never loses anything.
 - `fl/store.py`: settings and the local recipe and price files
 - `fl/ui.py`: the dark theme and widgets
 - `fl/updater.py`: in-place updates from a zip or GitHub
+- `fl/orespots.py`: where ore comes up, from [Polestar](https://github.com/Polestar-Guides/polestar) (GPL-3.0; points from
+  Forever Nodes by Lvcid and GatherLite by Wuild, MIT), downloaded by the app
 - `fl/umbral.py`: Umbral Market API (7-day history, TSM sales data)
 - `fl/collector.py`: background price collection (`forgeledger.py --collect`)
 - `fl/shortcut.py`: Start menu and desktop shortcuts on Windows

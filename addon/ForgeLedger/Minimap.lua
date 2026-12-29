@@ -100,7 +100,8 @@ end
 -- ---------------------------------------------------------------- ore spots on the minimap
 -- (owner's ask, 1.65.0) Where you have mined before: ForeverGather's own list of your finds, copied at every login, and
 -- every vein mined since. Kept in ForgeLedgerAccount.ore = {[map id] = {"x:y:times:last:name", ...}} (x, y = 0-1 on that
--- map). ForeverGather's optional data package (ForeverGather_Data) is only read, never copied. They are places a vein has
+-- map). ForeverGather's optional data package (ForeverGather_Data) is only read, never copied; the app adds what else each
+-- place can be, and more places (ForgeLedgerOres in Data.lua, fl/orespots.py, 1.85.0). They are places a vein has
 -- been, not veins that are up now. The game draws its Find Minerals dots on the map itself, under every addon frame, so a
 -- spot is only a frame in its ore's colour with nothing inside it: the dot always shows through (owner's ask, 1.65.1).
 -- Shown to characters with Mining. /forgeledger ore = off.
@@ -129,11 +130,18 @@ do
     return tonumber(x), tonumber(y), tonumber(n) or 1, tonumber(t) or 0, name
   end
 
+  local oreNames = {}                          -- [vein name] = its row in ORES, false for none
   local function oreOf(name)
-    local low = name:lower()
-    for _, o in ipairs(ORES) do
-      if low:find(o[1], 1, true) then return o[2], o end
+    local o = oreNames[name]
+    if o == nil then
+      local low = name:lower()
+      o = false
+      for _, r in ipairs(ORES) do
+        if low:find(r[1], 1, true) then o = r; break end
+      end
+      oreNames[name] = o
     end
+    if o then return o[2], o end
   end
 
   -- add a spot, or bring the one already there up to date; mined = by you just now
@@ -197,19 +205,83 @@ do
     return spots
   end
 
-  local shared = {}                            -- [map id] = the data package's ore spots there
-  local function packageSpots(map)
-    local p = ForeverGatherCommunityData
-    if type(p) ~= "table" or p.schema ~= 1 or type(p.zones) ~= "table" then return nil end
-    if not shared[map] then
-      local out = {}
-      for _, n in ipairs(p.zones[map] or p.zones[tostring(map)] or {}) do
-        if type(n) == "table" and n.kind == "ore" and type(n.x) == "number" and type(n.y) == "number"
-          and type(n.name) == "string" then
-          out[#out + 1] = spot(map, n.x, n.y, 0, 0, n.name)
+  -- finds the nearest of the places added to it, up to NEAR yards away
+  local NEAR = 20
+  local function finder(map)
+    local w, h = C_Map.GetMapWorldSize(map)
+    if not w or not h or w <= 0 or h <= 0 then w, h = 4000, 2667 end
+    local cells, f = {}, {}
+    function f.add(p)
+      local k = math.floor(p.x * w / NEAR) * 4096 + math.floor(p.y * h / NEAR)
+      cells[k] = cells[k] or {}
+      table.insert(cells[k], p)
+    end
+    function f.near(x, y, yards)
+      local cx, cy = math.floor(x * w / NEAR), math.floor(y * h / NEAR)
+      local best, at = (yards or NEAR) ^ 2, nil
+      for i = cx - 1, cx + 1 do
+        for j = cy - 1, cy + 1 do
+          for _, p in ipairs(cells[i * 4096 + j] or {}) do
+            local d = ((p.x - x) * w) ^ 2 + ((p.y - y) * h) ^ 2
+            if d <= best then best, at = d, p end
+          end
         end
       end
-      shared[map] = out
+      return at
+    end
+    return f
+  end
+
+  local function addKind(kinds, name)
+    for _, k in ipairs(kinds) do if k == name then return end end
+    kinds[#kinds + 1] = name
+  end
+
+  -- the recorded places of a zone: ForeverGather's package and the app's list as one. A place can be several ores
+  -- (s.kinds, commonest first); the package names one of them. In three zones it also has places where Forever's map no
+  -- longer puts them (its edges moved): those are left out.
+  local shared, finders = {}, {}               -- [map id] = the places, and their finder
+  local function packageSpots(map)
+    local p, o = ForeverGatherCommunityData, ForgeLedgerOres
+    local theirs = type(p) == "table" and p.schema == 1 and type(p.zones) == "table"
+      and (p.zones[map] or p.zones[tostring(map)])
+    local ours = type(o) == "table" and o.zones and o.zones[map]
+    if not theirs and not ours then return nil end
+    if not shared[map] then
+      local out, places, known, moved = {}, {}, finder(map), finder(map)
+      for x, y, ks in (ours or ""):gmatch("(%d+):(%d+):([%d,]+)") do
+        local q = { x = x / 10000, y = y / 10000, kinds = {} }
+        for k in ks:gmatch("%d+") do q.kinds[#q.kinds + 1] = o.names[tonumber(k)] end
+        places[#places + 1] = q
+        known.add(q)
+      end
+      for x, y in (ours and o.old and o.old[map] or ""):gmatch("(%d+):(%d+)") do
+        moved.add({ x = x / 10000, y = y / 10000 })
+      end
+      for _, n in ipairs(type(theirs) == "table" and theirs or {}) do
+        if type(n) == "table" and n.kind == "ore" and type(n.x) == "number" and type(n.y) == "number"
+          and type(n.name) == "string" then
+          local q = known.near(n.x, n.y)
+          if q or not moved.near(n.x, n.y) then
+            local s = spot(map, n.x, n.y, 0, 0, n.name)
+            s.kinds = { n.name }
+            if q then
+              q.used = true
+              for _, k in ipairs(q.kinds) do addKind(s.kinds, k) end
+            end
+            out[#out + 1] = s
+          end
+        end
+      end
+      for _, q in ipairs(places) do
+        if not q.used then
+          local s = spot(map, q.x, q.y, 0, 0, q.kinds[1])
+          s.kinds = q.kinds
+          out[#out + 1] = s
+        end
+      end
+      shared[map], finders[map] = out, finder(map)
+      for _, s in ipairs(out) do finders[map].add(s) end
     end
     return shared[map]
   end
@@ -227,9 +299,24 @@ do
     s.key = s.key or string.format("%d:%.5f:%.5f", s.map, s.x, s.y)
     return s.key
   end
+  -- the vein a place is shown as: its first kind you haven't ignored, with its item and colours; nil when you ignore all
+  -- it can be (1.85.0: ignoring Mithril hid places where Dark Iron comes up too)
+  local function lead(s)
+    local types = ignores().types
+    if not types[s.name] then return s.name, s.item, s.ore end
+    for _, k in ipairs(s.kinds or {}) do
+      if not types[k] then return k, oreOf(k) end
+    end
+  end
+  local function others(s, name)               -- what else it can be, as text
+    local out = {}
+    for _, k in ipairs(s.kinds or {}) do
+      if k ~= name then out[#out + 1] = k .. (ignores().types[k] and " (ignored)" or "") end
+    end
+    return #out > 0 and table.concat(out, ", ") or nil
+  end
   local function ignored(s)
-    local g = ignores()
-    return g.types[s.name] or g.spots[keyOf(s)] or false
+    return ignores().spots[keyOf(s)] or not lead(s)
   end
 
   function ns.OreCount() return #mySpots() end
@@ -284,7 +371,11 @@ do
       local s = self.spot
       if not s then return end
       GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-      GameTooltip:SetText(s.name, s.ore and s.ore[3] or 1, s.ore and s.ore[4] or 1, s.ore and s.ore[5] or 1)
+      local name, item, ore = lead(s)
+      if not name then name, item, ore = s.name, s.item, s.ore end
+      GameTooltip:SetText(name, ore and ore[3] or 1, ore and ore[4] or 1, ore and ore[5] or 1)
+      local also = others(s, name)
+      if also then GameTooltip:AddLine("Can also be: " .. also, 0.7, 0.7, 0.7, true) end
       if s.times > 0 then
         local ago = s.last > 0 and time() - s.last
         -- no count: ForeverGather's counts every swing
@@ -292,9 +383,9 @@ do
           or ago < 172800 and math.floor(ago / 3600) .. " h ago" or math.floor(ago / 86400) .. " days ago")
           or "Mined before", 1, 1, 1)
       else
-        GameTooltip:AddLine("From ForeverGather's data package", 1, 1, 1)
+        GameTooltip:AddLine("Recorded by other players", 1, 1, 1)
       end
-      local value = s.item and ns.ItemValue and ns.ItemValue(s.item) or 0
+      local value = item and ns.ItemValue and ns.ItemValue(item) or 0
       if value > 0 then GameTooltip:AddLine("Ore: " .. ns.Money(value) .. " each", 0.96, 0.77, 0) end
       GameTooltip:AddLine("A recorded spot. The vein may not be up now.", 0.5, 0.5, 0.5, true)
       GameTooltip:Show()
@@ -309,9 +400,9 @@ do
   end
 
   local function dress(f, s)
-    if f.spot == s then return end
-    f.spot = s
-    local o = s.ore
+    local _, _, o = lead(s)
+    if f.spot == s and f.ore == o then return end
+    f.spot, f.ore = s, o
     for _, t in ipairs(f.edge) do
       if o then t:SetColorTexture(o[3], o[4], o[5], 0.9) else t:SetColorTexture(1, 1, 1, 0.9) end
     end
@@ -332,7 +423,9 @@ do
           if extra then                        -- the package's copy of one of your own
             for _, o in ipairs(near) do
               local oe, on = offset(o)
-              if oe and o.item == s.item and (oe - e) ^ 2 + (on - n) ^ 2 < 225 then known = true; break end
+              local same = o.name == s.name
+              for _, k in ipairs(s.kinds or {}) do same = same or k == o.name end
+              if oe and same and (oe - e) ^ 2 + (on - n) ^ 2 < 225 then known = true; break end
             end
           end
           if not known and #near < MAX then near[#near + 1] = s end
@@ -518,9 +611,15 @@ do
   end
 
   local function zoneSpots(map)
-    local out = {}
-    for _, s in ipairs(mySpots()) do if s.map == map then out[#out + 1] = s end end
-    for _, s in ipairs(packageSpots(map) or {}) do out[#out + 1] = s end
+    local out, theirs = {}, packageSpots(map)
+    for _, s in ipairs(mySpots()) do
+      if s.map == map then
+        -- your find at a recorded place is that place, and tells what it can be
+        local q = theirs and finders[map].near(s.x, s.y, 15)
+        if q then addKind(q.kinds, s.name) else out[#out + 1] = s end
+      end
+    end
+    for _, s in ipairs(theirs or {}) do out[#out + 1] = s end
     return out
   end
 
@@ -1895,6 +1994,7 @@ do
     for _, s in ipairs(mySpots()) do add(s.map) end
     local p = ForeverGatherCommunityData
     if type(p) == "table" and type(p.zones) == "table" then for map in pairs(p.zones) do add(tonumber(map)) end end
+    for map in pairs(type(ForgeLedgerOres) == "table" and ForgeLedgerOres.zones or {}) do add(map) end
     table.sort(out, function(a, b) if a.n ~= b.n then return a.n > b.n end; return a.name < b.name end)
     return out
   end
@@ -2030,7 +2130,8 @@ do
   end
 
   local function look(t)                         -- a spot on the page's map: its ore's colour, small and grey when ignored
-    local o, out = t.spot.ore, ignored(t.spot)
+    local _, _, o = lead(t.spot)
+    local out = ignored(t.spot)
     t:SetSize(out and 5 or 7, out and 5 or 7)
     if out then t:SetColorTexture(0.45, 0.45, 0.48, 0.8)
     else t:SetColorTexture(o and o[3] or 1, o and o[4] or 1, o and o[5] or 1, 1) end
@@ -2058,7 +2159,7 @@ do
   end
 
   local function mark(t, out)
-    if ignores().types[t.spot.name] then return false end          -- its type's button brings it back
+    if not lead(t.spot) then return false end                      -- its types' buttons bring it back
     local k = keyOf(t.spot)
     if (ignores().spots[k] or false) == out then return false end
     ignores().spots[k] = out or nil
@@ -2183,9 +2284,13 @@ do
     if not t then GameTooltip:Hide(); return end
     local q = t.spot
     GameTooltip:SetOwner(rp.paint, "ANCHOR_CURSOR")
-    GameTooltip:SetText(q.name, q.ore and q.ore[3] or 1, q.ore and q.ore[4] or 1, q.ore and q.ore[5] or 1)
+    local name, _, ore = lead(q)
+    if not name then ore = q.ore end
+    GameTooltip:SetText(name or q.name, ore and ore[3] or 1, ore and ore[4] or 1, ore and ore[5] or 1)
+    local also = others(q, name or q.name)
+    if also then GameTooltip:AddLine("Can also be: " .. also, 0.7, 0.7, 0.7, true) end
     GameTooltip:AddLine(string.format("%.1f, %.1f", q.x * 100, q.y * 100), 0.7, 0.7, 0.7)
-    if not rp.areaMode then GameTooltip:AddLine(ignores().types[q.name] and "Ignored with its type (see the buttons below the map)"
+    if not rp.areaMode then GameTooltip:AddLine(not name and "Ignored with its type (see the buttons below the map)"
       or ignored(q) and "Ignored. Click to use it again" or "Click to ignore this spot", 1, 1, 1) end
     GameTooltip:Show()
   end
@@ -2428,8 +2533,14 @@ do
     local C = U.C
     local count, kinds = {}, {}
     for _, s in ipairs(map and zoneSpots(map) or {}) do
-      if not count[s.name] then count[s.name] = 0; kinds[#kinds + 1] = s end
-      count[s.name] = count[s.name] + 1
+      for _, k in ipairs(s.kinds or { s.name }) do             -- a place counts for every ore it can be
+        if not count[k] then
+          local _, ore = oreOf(k)
+          count[k] = 0
+          kinds[#kinds + 1] = { name = k, ore = ore }
+        end
+        count[k] = count[k] + 1
+      end
     end
     table.sort(kinds, function(a, b)
       if count[a.name] ~= count[b.name] then return count[a.name] > count[b.name] end

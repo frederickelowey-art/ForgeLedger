@@ -8,7 +8,7 @@ import os
 import time
 from pathlib import Path
 
-from . import engine, seemeta, umbral, whatstraining, zephras
+from . import engine, orespots, seemeta, umbral, whatstraining, zephras
 from .blizzard import BlizzardClient
 
 PROFESSIONS = dict(zephras.PROFESSIONS)  # name -> skill line id (Blizzard, Zephras)
@@ -361,6 +361,23 @@ def leveling_due(now: float | None = None) -> bool:
     have = set(lv.get("recipes", {}))
     return bool(set(PROFESSIONS) - have) or \
         (now or time.time()) - (lv.get("updated") or 0) >= LEVELING_RETRY
+
+
+def load_ores() -> dict:
+    """{"updated", "zones", "old"} (orespots.parse)"""
+    return _load("ores.json", {})
+
+
+def ores_due(now: float | None = None) -> bool:
+    return (now or time.time()) - (load_ores().get("updated") or 0) >= LEVELING_RETRY
+
+
+def update_ores(progress=print, fetch=orespots.fetch) -> dict:
+    """The places ore comes up and what each can be, weekly; the list from before stays when it can't be read."""
+    progress("Reading where ore comes up…")
+    ores = {"updated": time.time(), **fetch()}
+    _save("ores.json", ores)
+    return ores
 
 
 def update_leveling(settings, progress=print, client=None, bz=None) -> dict:

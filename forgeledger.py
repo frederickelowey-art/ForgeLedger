@@ -29,7 +29,7 @@ from fl import farmview
 from fl import icons as icons_mod
 from fl import ledger as ledger_mod
 from fl import rares
-from fl import terrain as terrain_mod
+from fl import orespots, terrain as terrain_mod
 from fl import umbral as umbral_mod
 from fl import zephras as zephras_mod
 from fl.ui import (BAD, BG, BORDER, DIM, GOLD, GOLD_SOFT, GOOD, MUTED, PANEL, PANEL_2, QUALITY,
@@ -145,6 +145,7 @@ class App(tk.Tk):
         self.current_was, self.level = None, None
         self.wt = whatstraining.load(self.settings)
         self.leveling_data = store.load_leveling()
+        self.ores = store.load_ores()
         self.item_index = store.load_item_index().get("items") or {}
         self.ledger_names = (ledger_mod.load() or {}).get("names") or {}
 
@@ -234,7 +235,7 @@ class App(tk.Tk):
         key = (self.prices.get("updated"), self.leveling_data.get("updated"), works, tuple(sorted(ot_ranks)),
                trainer_only, len(self.settings.get("known", [])),
                addon_mod.addon_version(), getattr(self, "_rows_gen", 0), self._neutral_mtime(),
-               terrain_mod.stamp(addon_mod.wow_dirs(self.settings)))
+               terrain_mod.stamp(addon_mod.wow_dirs(self.settings)), self.ores.get("updated"))
         if key == getattr(self, "_addon_export_key", None):
             return
         try:
@@ -282,6 +283,7 @@ class App(tk.Tk):
             text += addon_mod.characters_lua(self.settings.get("characters") or [])
             text += self._addon_arb()
             text += terrain_mod.lua(addon_mod.wow_dirs(self.settings))
+            text += orespots.lua(self.ores)
             addon_mod.write_data(text, self.settings)
             self._addon_export_key = key
         except Exception:
@@ -4681,13 +4683,15 @@ class App(tk.Tk):
             self.after(30_000, self._casts_if_due)
             return
         if not store.casts_missing(self.recipes) and not store.vendor_due(self.recipes) \
-                and not store.leveling_due():
+                and not store.leveling_due() and not store.ores_due():
             return
 
         def fn(progress):
             jobs = [store.update_cast_times]
             if store.leveling_due():  # skill-up levels for the Leveling tab, weekly
                 jobs.append(lambda pr: store.update_leveling(self.settings, pr))
+            if store.ores_due():  # where ore comes up, for the addon's routes, weekly
+                jobs.append(store.update_ores)
             jobs.append(store.update_vendor_flags)
             for job in jobs:
                 try:
@@ -4699,6 +4703,7 @@ class App(tk.Tk):
         def done(db):
             self.recipes = db
             self.leveling_data = store.load_leveling()
+            self.ores = store.load_ores()
             self.wt = whatstraining.load(self.settings)
             self.refresh_all()
         self.run("Reading craft times, skill-up levels and vendor reagents…", fn, done,
