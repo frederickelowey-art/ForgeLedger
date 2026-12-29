@@ -979,6 +979,23 @@ class AddonTests(unittest.TestCase):
         self.assertEqual(s["loot"]["12345"]["name"], "Winterfall E'ko")
         self.assertEqual(grind.classify(s)["spot"], "Winterfall Village")
 
+    def test_collect_keeps_mined_veins(self):
+        from fl import veins
+        now = int(time.time()) - 60
+        row = f"{now - 9}:{{}}:1428:0.46300:0.40300:51543-8137065:175404:00004A1B2C:Rich Thorium Vein"
+        for last, n in ((now - 5, 1), (now, 0), (now, 0)):   # written again, then with a later swing: still one vein
+            text = self.lua([]).replace('["scans"] = {\n},',
+                                        '["scans"] = {\n},\n["veins"] = {\n"' + row.format(last) + '", -- [1]\n"bad",\n},')
+            self.assertIn('"veins"', text)
+            self.sv.write_text(text, "utf-8")
+            old = time.time() - 30
+            os.utime(self.sv, (old, old))
+            self.assertEqual(self.addon.collect({"faction": "Horde"}, progress=lambda m: None)["veins"], n)
+        v, = veins.load()
+        self.assertEqual((v["first"], v["last"], v["layer"], v["name"]),
+                         (now - 9, now, "51543-8137065", "Rich Thorium Vein"))
+        self.assertIn(f"= {now}", (self.wow / "Interface" / "AddOns" / "ForgeLedger" / "Collected.lua").read_text())
+
     def test_collect_takes_recorded_crafts(self):
         now = int(time.time()) - 60
         text = self.lua([]) + ""
@@ -1707,6 +1724,46 @@ class AddonPricesTests(unittest.TestCase):
                 else:
                     os.environ["FORGELEDGER_HOME"] = old
                 importlib.reload(store)
+
+
+class VeinTests(unittest.TestCase):
+    LUA = """local burning = {
+  { key = "bs1", name = "Group 1", color = {1.0,.8,.2}, pts = { {10.0,10.0}, {20.0,10.0}, {30.0, 10.0} } },
+  { key = "bs2", name = "Group 2", color = {1.0,.8,.2}, pts = { {10.0,50.0}, {20.0,50.0} } },
+}
+local badlands = {
+  { key="bd1", untimed=true, pts={ {1.0,1.0} } },
+}
+"""
+
+    def vein(self, t, x, y, layer="1-2", spawn=None):
+        return {"first": t, "last": t + 5, "map": 1428, "x": x, "y": y, "layer": layer, "object": "1",
+                "spawn": spawn or str(t), "name": "Rich Thorium Vein"}
+
+    def test_groups_are_read(self):
+        from fl import veins
+        g = veins.tmb_groups(self.LUA)
+        self.assertEqual([(x["key"], x["map"], len(x["pts"])) for x in g], [("bs1", 1428, 3), ("bs2", 1428, 2)])
+        self.assertEqual(g[1]["pts"][1], (0.2, 0.5))
+
+    def test_only_the_same_layer_counts(self):
+        from fl import veins
+        g = veins.tmb_groups(self.LUA)
+        # two places of one group 60 s apart, but a layer swap in between: says nothing
+        c = veins.check([self.vein(0, .1, .1), self.vein(60, .2, .1, "1-3")], g)
+        self.assertEqual((c["placed"], c["pairs"], c["same"], c["gaps"]), (2, 0, [], []))
+        # without a layer: not used
+        c = veins.check([self.vein(0, .1, .1), self.vein(60, .2, .1, "")], g)
+        self.assertEqual((c["placed"], c["no_layer"], c["pairs"]), (1, 1, 0))
+        # on one layer: against the group
+        c = veins.check([self.vein(0, .1, .1), self.vein(60, .2, .1)], g)
+        self.assertEqual((c["pairs"], [s[0] for s in c["same"]], [x[0] for x in c["gaps"]]), (1, [55], [55]))
+        # two groups on one layer: for it, a little (3 places of 5, so half by luck)
+        c = veins.check([self.vein(0, .1, .1), self.vein(60, .1, .5)], g)
+        self.assertEqual((c["pairs"], c["same"], c["luck"]), (1, [], 0.5))
+        # the same place again isn't a pair, but shows how soon a vein came back; far from every place = left out
+        c = veins.check([self.vein(0, .1, .1), self.vein(100, .1, .1), self.vein(120, .9, .9)], g)
+        self.assertEqual((c["placed"], c["pairs"], c["gaps"][0][0]), (2, 0, 95))
 
 
 class CraftLogTests(unittest.TestCase):

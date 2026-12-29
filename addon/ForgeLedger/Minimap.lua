@@ -2752,3 +2752,126 @@ do
     end
   end)
 end
+
+-- ---------------------------------------------------------------- vein recorder
+-- (owner's ask, 1.86.0) Do veins share spawn groups, one up at a time? The owner swaps layers, and every layer has veins of
+-- its own, so only veins mined on the same layer can be compared. Every vein mined goes to ForgeLedgerDB.veins as
+-- "first swing:last swing:map:x:y:layer:object:spawn:name"; the app keeps them (fl/veins.py). The layer is the server and
+-- zone number inside the vein's own id (GameObject-0-server-instance-zone-object-spawn), as layer addons read it from
+-- creatures; empty when the game doesn't give the id. /forgeledger veins = what has been recorded.
+do
+  local MINING = { [2575] = true, [2576] = true, [3564] = true, [10248] = true }
+  local KEEP = 3000
+  local target, cast                           -- the vein being mined; { name, at, map, x, y } once a swing is done
+  local rowOf = {}                             -- [vein's id] = its row, so later swings only move the last time
+  local told, warned
+
+  local function plain(v)
+    if v == nil or (issecretvalue and issecretvalue(v)) or (canaccessvalue and not canaccessvalue(v)) then return nil end
+    return v
+  end
+
+  local function rows()
+    local d = ns.db()
+    if type(d.veins) ~= "table" then d.veins = {} end
+    return d.veins
+  end
+
+  local function place()
+    local map = plain(C_Map.GetBestMapForUnit("player"))
+    local pos = map and C_Map.GetPlayerMapPosition(map, "player")
+    if not pos then return nil end
+    local x, y = pos:GetXY()
+    x, y = plain(x), plain(y)
+    if x and y then return map, x, y end
+  end
+
+  -- the id of the vein in the loot window: that of any slot's source that is an object
+  local function lootedVein()
+    for slot = 1, plain(GetNumLootItems()) or 0 do
+      local src = { GetLootSourceInfo(slot) }
+      for i = 1, #src, 2 do
+        local guid = plain(src[i])
+        if type(guid) == "string" and guid:match("^GameObject%-") then return guid end
+      end
+    end
+  end
+
+  local function record(guid)
+    local c, now = cast, time()
+    local layer, object, spawn = "", "", ""
+    if guid then
+      local _, _, server, _, zone, id, uid = strsplit("-", guid)
+      if server and zone and uid then layer, object, spawn = server .. "-" .. zone, id, uid end
+    end
+    local list, key = rows(), guid or string.format("%s:%d:%.3f:%.3f", c.name, c.map, c.x, c.y)
+    local r = rowOf[key]
+    -- without its id a vein is known by its place, and that only for as long as one takes to mine
+    if r and list[r.i] == r.row and (guid or now - r.last < 60) then
+      r.last = now
+    else
+      r = { i = #list + 1, first = now, last = now, map = c.map, x = c.x, y = c.y }
+      rowOf[key] = r
+    end
+    r.row = string.format("%d:%d:%d:%.5f:%.5f:%s:%s:%s:%s", r.first, r.last, r.map, r.x, r.y, layer, object, spawn, c.name)
+    list[r.i] = r.row
+    if #list > KEEP then table.remove(list, 1); wipe(rowOf) end
+    if layer ~= "" and not told then
+      told = true
+      ns.say("vein recorder on: " .. c.name .. ", layer " .. layer .. ". /forgeledger veins shows the count.")
+    elseif layer == "" and not warned then
+      warned = true
+      ns.say("vein recorder: the game didn't give this vein's layer, so it can't be compared with others.")
+    end
+  end
+
+  local function onLoot(opened)
+    if not cast or GetTime() - cast.at > 5 then cast = nil; return end
+    local guid = lootedVein()
+    if not guid and not opened then return end   -- LOOT_OPENED follows LOOT_READY and may know more
+    record(guid)
+    cast = nil
+  end
+
+  -- /forgeledger veins
+  function ns.VeinReport()
+    local all, known, layers, count = 0, 0, {}, 0
+    local last
+    for _, row in ipairs(rows()) do
+      all = all + 1
+      local at, layer, name = row:match("^%d+:(%d+):[^:]*:[^:]*:[^:]*:([^:]*):[^:]*:[^:]*:(.*)$")
+      if layer and layer ~= "" then
+        known = known + 1
+        if not layers[layer] then layers[layer] = true; count = count + 1 end
+      end
+      if at then last = name .. " " .. date("%H:%M", tonumber(at)) .. (layer ~= "" and " on layer " .. layer or ", layer unknown") end
+    end
+    ns.say(all == 0 and "no veins recorded since the app last collected them. Mine one."
+      or string.format("%d vein%s recorded since the app last collected them, %d with a layer (%d layer%s). Last: %s.",
+        all, all == 1 and "" or "s", known, count, count == 1 and "" or "s", last or "?"))
+  end
+
+  local ev = CreateFrame("Frame")
+  for _, e in ipairs({ "UNIT_SPELLCAST_SENT", "UNIT_SPELLCAST_SUCCEEDED", "LOOT_READY", "LOOT_OPENED" }) do
+    pcall(ev.RegisterEvent, ev, e)
+  end
+  ev:SetScript("OnEvent", function(_, event, unit, a, b, c)
+    if event == "LOOT_READY" or event == "LOOT_OPENED" then
+      if cast then pcall(onLoot, event == "LOOT_OPENED") end
+      return
+    end
+    if plain(unit) ~= "player" then return end
+    if event == "UNIT_SPELLCAST_SENT" then       -- unit, target's name, cast, spell
+      a, c = plain(a), plain(c)
+      target = c and MINING[c] and type(a) == "string" and a ~= "" and a or nil
+      cast = nil
+    else                                         -- unit, cast, spell
+      b = plain(b)
+      if target and b and MINING[b] then
+        local ok, map, x, y = pcall(place)
+        cast = ok and map and { name = (target:gsub(":", "")), at = GetTime(), map = map, x = x, y = y } or nil
+      end
+      target = nil
+    end
+  end)
+end

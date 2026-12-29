@@ -131,6 +131,7 @@ folder, separate from the program, so updating never loses anything.
 - `fl/store.py`: settings and the local recipe and price files
 - `fl/ui.py`: the dark theme and widgets
 - `fl/updater.py`: in-place updates from a zip or GitHub
+- `fl/veins.py`: every vein mined with its layer, to test whether veins share spawn groups (`python -m fl.veins`)
 - `fl/orespots.py`: where ore comes up, from [Polestar](https://github.com/Polestar-Guides/polestar) (GPL-3.0; points from
   Forever Nodes by Lvcid and GatherLite by Wuild, MIT), downloaded by the app
 - `fl/umbral.py`: Umbral Market API (7-day history, TSM sales data)

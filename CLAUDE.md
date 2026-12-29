@@ -218,6 +218,15 @@ that context.
   owner's 250 finds. QuestieDB's extra places are not used: 111 of its 113 extra in Burning Steppes are within 180 yd of the
   owner's finds and none of 125 finds was at one. Polestar's odds per kind aren't used either (its 3% Dark Iron was 26% of
   the owner's finds). Addons can't tell when Find Minerals shows a dot (blocked by Blizzard since Nov 2026), so no ding.
+  1.86.0 (owner's ask): vein recorder, to test whether veins share spawn groups (one up at a time) before any group timers
+  are built. The owner swaps layers, so older finds (ForgeLedgerAccount.ore: last time only, no layer) can't be used for
+  timing: a 191 s "respawn" turned out to be a layer swap. End of Minimap.lua: ForgeLedgerDB.veins "first swing:last
+  swing:map:x:y:layer:object:spawn:name", layer = server-zone from the vein's own GUID in the loot window (empty if the game
+  hides it; it says so in chat once), collected into veins.json merged by spawn id. `python -m fl.veins` compares pairs mined
+  within 3 min on one layer with the groups in the TMB addon (read from the owner's install; its licence forbids passing
+  them on; they come from a Classic server database, unproven for Forever). ~20 such pairs with none in one group = about 1%
+  luck. `/forgeledger veins` = the count in game. Run here with stubbed game calls, not in game yet: check that the layer
+  matches LayerSwap's log (SavedVariables LayerSwap.lua, kind "layer").
 - `fl/gathering.py`: the Gathering tab (owner's ask): refine or sell raw, for Mining (recipes
   making a "... Bar", plus any craft made only from mined materials: ore, uncrafted stone, Coal,
   Pitchblende, e.g. sharpening stones and blasting powder) and Skinning (Leatherworking recipes curing hides or combining leather).

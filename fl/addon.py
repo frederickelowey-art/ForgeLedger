@@ -23,7 +23,7 @@ import statistics
 import time
 from pathlib import Path
 
-from . import engine, grind, ledger, store, whatstraining
+from . import engine, grind, ledger, store, veins, whatstraining
 from .updater import APP_DIR
 
 NAME = "ForgeLedger"
@@ -376,7 +376,7 @@ def collect(settings, progress=print) -> dict:
     """Take every scan the addon saved into the app's data, then delete the saved files.
     -> {"scans": taken, "skipped": [reasons], "auctions": n, "files": n}"""
     result = {"scans": 0, "skipped": [], "auctions": 0, "files": 0, "latest": None, "crafts": 0,
-              "ledger": False, "sessions": 0, "neutral": 0}
+              "ledger": False, "sessions": 0, "neutral": 0, "veins": 0}
     files = pending(settings)
     if not files:
         return result
@@ -408,6 +408,12 @@ def collect(settings, progress=print) -> dict:
                     crafts.append(c)
                     newest = max(newest, c["t"])
                     result["crafts"] += 1
+            # mined veins with their layer (Minimap.lua, 1.86.0): merged by the vein's own id, so a row the game
+            # writes again changes nothing
+            mined = veins.rows((found.get("ForgeLedgerDB") or {}).get("veins"))
+            if mined:
+                result["veins"] += veins.add(mined)
+                newest = max(newest, max(v["last"] for v in mined))
             # ended farming sessions (Farm.lua), for the Grind spots tab
             fresh = [s for s in grind.taken_rows((found.get("ForgeLedgerDB") or {}).get("farm"))
                      if s["t1"] > state.get("collected", 0)]

@@ -499,6 +499,12 @@ frame:SetScript("OnEvent", function(_, event, arg)
       if (tonumber(tostring(c):match("^(%d+)")) or 0) > taken then crafts[#crafts + 1] = c end
     end
     db().crafts = crafts
+    -- and for mined veins (Minimap.lua): "first swing:last swing:..."
+    local veins = {}
+    for _, v in ipairs(type(db().veins) == "table" and db().veins or {}) do
+      if (tonumber(tostring(v):match("^%d+:(%d+)")) or 0) > taken then veins[#veins + 1] = v end
+    end
+    db().veins = veins
     -- ended farming sessions (Farm.lua) the app has taken: the same, by their end time
     local farm = {}
     for _, f in ipairs(type(db().farm) == "table" and db().farm or {}) do
@@ -568,6 +574,8 @@ SlashCmdList.FORGELEDGER = function(msg)
     say("ore spots on the minimap are " .. (opts().ore and "on" or "off") .. (ns.OreCount and
         " (" .. ns.OreCount() .. " recorded)" or "") .. ".")
     if ns.RefreshOre then ns.RefreshOre() end
+  elseif msg == "veins" then
+    if ns.VeinReport then ns.VeinReport() end
   elseif msg == "route" or msg == "routes" then
     ns.Toggle("routes")
   elseif msg == "range" or msg:match("^range ") then
@@ -580,7 +588,7 @@ SlashCmdList.FORGELEDGER = function(msg)
     opts().tooltip = opts().tooltip == false
     say("item tooltips are " .. (opts().tooltip and "on" or "off") .. ".")
   else
-    say("/forgeledger (window) | scan | send | auto on | auto off | tooltip | skillup | ore | range | routes | helper | overtime | sell | sellcheck | farm | ahtrace." .. waiting())
+    say("/forgeledger (window) | scan | send | auto on | auto off | tooltip | skillup | ore | veins | range | routes | helper | overtime | sell | sellcheck | farm | ahtrace." .. waiting())
   end
 end
 
