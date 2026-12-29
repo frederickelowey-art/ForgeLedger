@@ -377,6 +377,30 @@ def snapshot(raw: list[dict], tracked: set[int]) -> list[list]:
     return out
 
 
+def merge_sales(log: list[list], oldest: float) -> list[list]:
+    """One row per scan and price, from `oldest` on: units at one price in one scan add up (1.93.0; it was a row a listing,
+    735,000 of them in 12 days)."""
+    out: dict[tuple, list] = {}
+    for t, units, unit in log:
+        if t >= oldest:
+            row = out.setdefault((t, unit), [t, 0, unit])
+            row[1] += units
+    return list(out.values())
+
+
+def thin_history(rows: list[list], oldest: float) -> list[list]:
+    """[t, min, market, qty] points from `oldest` on, without repeats within the hour: Blizzard publishes hourly and the
+    collector runs every 20 minutes. The last point always stays."""
+    out: list[list] = []
+    for i, r in enumerate(rows):
+        if r[0] < oldest:
+            continue
+        if out and i < len(rows) - 1 and r[1:] == out[-1][1:] and 0 <= r[0] - out[-1][0] < 3000:
+            continue
+        out.append(r)
+    return out
+
+
 # a vanished listing that comes back as a new listing of the same quantity at this share of its price counts as
 # cancelled and reposted, not sold (owner, 1.47.6: cancel-and-repost made Runecloth Bags "sell" 334 a day)
 REPOST_BAND = (0.80, 1.05)
@@ -433,16 +457,19 @@ def detect_sales(prev: list[list], cur: list[list], gap_hours: float, reposts: b
     return sold
 
 
-def demand(sales_log: list[list], observed_hours: float, now: float, days: int = 7) -> dict:
-    """Summarise [ts, units, unit_price] sale events over the last `days` days."""
+def demand(sales_log: list[list], observed_hours: float, now: float, days: int = 7, fill: float | None = None) -> dict:
+    """Summarise [ts, units, unit_price] sale events over the last `days` days. fill: sold a day according to EverlookDB;
+    it counts for the hours our scans missed (owner's ask, 1.93.0), ours for the hours they saw ("own_per_day")."""
     cutoff = now - days * 86400
     recent = [s for s in sales_log if s[0] >= cutoff]
     units = sum(s[1] for s in recent)
     hours = min(observed_hours, days * 24)
     avg = round(sum(s[1] * s[2] for s in recent) / units) if units else None
+    own = (units / hours * 24) if hours >= 1 else None
     return {
         "units": units,
-        "per_day": (units / hours * 24) if hours >= 1 else None,
+        "per_day": own if fill is None else units / days + fill * (1 - hours / (days * 24)),
+        "own_per_day": own,
         "avg_price": avg,
         "last_sale": max((s[0] for s in recent), default=None),
         "hours": hours,

@@ -406,9 +406,14 @@ that context.
   a day, 163g average sale); our Horde counts are ~5x TSM's (median), so part of ours may be cancelled listings, part a busy
  house: not settled. 1.92.0 (owner's ask): white / green / blue BoE gear selling under 1 a day at your house shows
   the vendor price in the tooltip instead of auction prices (Tooltip.lua slowGear; gear with a recipe is exempt). The rate
-  is EverlookDB's (`fl/everlook.py`, sold.json every 6 h, `ForgeLedgerSold` in Data.lua): seven days of hourly snapshots with
+  is EverlookDB's (`fl/everlook.py`, sold.json daily, `ForgeLedgerSold` in Data.lua): seven days of hourly snapshots with
   no gaps, one keyless request a house (keys US-B113-Horde / US-B116-Neutral), every item; our own Horde scans track crafting
-  items only. Not used for Crafts / Plan / Arbitrage rates (owner not asked yet when written). Measured 29 Dec: of the units
+  items only. 1.93.0 (owner's decision: our scans primary, a daily download fills
+  the gaps): a rate = our units over the scanned hours + EverlookDB's rate for the rest of the 168 h (engine.demand fill,
+  store.fill_rates, both houses in sold.json, one download a house a day replacing the last, stale after 3 days); items we
+  don't scan use its rate alone; arbitrage counts an item it lists (3+ sales a week) as measured. Files: `_save` writes
+  without padding (settings.json excepted), sales are one row per scan and price for 14 days (merge_sales), history without
+  repeats within the hour (thin_history): prices.json was 75 MB after 12 days, the app used 615 MB. Measured 29 Dec: of the units
   leaving house 113 in a day 56% of commodities and 71% of gear had run out (neutral 61% / 82%), 35% / 9% sold, 9% / 20% taken
   down (auctionhouse.tk.gg, 24 h of hourly flows a house in one request, item history one at a time). engine.detect_sales
   already skips what could have run out. Our Horde rates are a median 1.4x tk.gg's and 1.6-2x EverlookDB's, neutral 1.1x /
@@ -448,7 +453,10 @@ that context.
   15 min of clicking it on the in-game Arbitrage page (ns.FlipIntent -> ForgeLedgerAccount.flipTags "id:t:route").
   flips.open_flips = FIFO leftovers so tagged, under 30 days; the Flips page's "Open (not sold yet)" chip values
   them at the cheapest listing where they'd sell (Arbitrage route's house, else yours) after the cut; "Not a flip"
-  untags one (settings flips_untagged, "id:t"). 1.49.1 (owner: after Send a new scan was waiting, or an old one
+  untags one (settings flips_untagged, "id:t"). 1.93.0 (owner: a looted Righteous Orb and potions showed as
+  flips of ones bought weeks before to use): a purchase is a flip only when the item was listed within a day of buying it
+  (flips.meant_to_sell, LIST_WITHIN; sales prove a listing too) or bought from the Arbitrage page; the same in the Sold view
+  (which took any purchase), the open view and Ledger.lua's OpenFlipLots; "Not a flip" works in both views. 1.49.1 (owner: after Send a new scan was waiting, or an old one
   seemed unsent): the game re-sends REPLICATE_ITEM_LIST_UPDATE for its kept answer (e.g. after a reload at the AH)
   and lastRead reset on reload, so the same answer became a new scan; now lastRead is saved (ForgeLedgerDB.lastRead)
   and an answer counts only within ANSWER (5 min) of askedAt unless another addon asks. Scans loaded at

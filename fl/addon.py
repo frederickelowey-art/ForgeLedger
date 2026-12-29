@@ -545,10 +545,9 @@ def _take(scan, prices, tracked, faction, state, progress) -> str | None:
         p = items.get(iid)
         if not p:
             continue
-        h = [x for x in history.get(str(iid), []) if x[0] >= cutoff]
-        h.append([t, p["min"], p["market"], p["qty"]])
+        h = history.get(str(iid), []) + [[t, p["min"], p["market"], p["qty"]]]
         h.sort(key=lambda x: x[0])
-        history[str(iid)] = h
+        history[str(iid)] = engine.thin_history(h, cutoff)
     # current prices: the newest reading wins, whether it came from the API or the game
     if t > (prices.get("updated") or 0):
         prices["items"] = {str(k): v for k, v in items.items()}

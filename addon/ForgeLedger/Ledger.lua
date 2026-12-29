@@ -100,7 +100,7 @@ local function houseTag()
 end
 
 -- ------------------------------------------------------------------ flips (owner's ask, 1.49.0)
--- Which purchases were bought to flip: (1) any you post again afterwards (ForgeLedgerAccount.posted = { [id] =
+-- Which purchases were bought to flip: (1) any you list within a day of buying (1.93.0; any later until then) (ForgeLedgerAccount.posted = { [id] =
 -- latest time it was posted or seen listed by you }), (2) a purchase made just after clicking the item on the
 -- Arbitrage page (ForgeLedgerAccount.flipTags = { "id:time:route", ... }). The app's Flips page reads both.
 local intent                    -- { id, route, t }: the Arbitrage row clicked last
@@ -224,9 +224,29 @@ function ns.OpenFlipLots(id)
   local h = ns.History(id)
   if not h then return {} end
   local now, window = time(), 30 * 86400
+  -- bought to flip (1.93.0, as the app's flips.py): listed within a day of buying, still within that day now (posting it
+  -- makes it one), or bought from the Arbitrage page. Anything else was bought to use, whatever is sold later
+  local a, listed, tagged = acct(), {}, {}
+  for _, r in ipairs(a.deposits or {}) do
+    local i, t = r:match("^(%d+):%d+:%d+:(%d+)")
+    if tonumber(i) == id then listed[#listed + 1] = tonumber(t) end
+  end
+  if a.posted and a.posted[id] then listed[#listed + 1] = a.posted[id] end
+  for _, s in ipairs(h.sales) do
+    if tostring(s.src or ""):find("^Auction") then listed[#listed + 1] = s.t end
+  end
+  for _, r in ipairs(a.flipTags or {}) do
+    local i, t = r:match("^(%d+):(%d+)")
+    if tonumber(i) == id then tagged[tonumber(t)] = true end
+  end
+  local function meant(t)
+    if tagged[t] or now - t <= 86400 then return true end
+    for _, x in ipairs(listed) do if x >= t and x <= t + 86400 then return true end end
+    return false
+  end
   local lots = {}
   for _, b in ipairs(h.buys) do
-    if tostring(b.src or ""):find("^Auction") then
+    if tostring(b.src or ""):find("^Auction") and meant(b.t) then
       lots[#lots + 1] = { qty = b.qty, left = b.qty, unit = b.unit, t = b.t, dep = 0,
                           house = (b.src:match("^Auction@(.+)$")) or nil }
     end

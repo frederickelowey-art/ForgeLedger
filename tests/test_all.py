@@ -1551,7 +1551,8 @@ class FlipsTests(unittest.TestCase):
         data = {"buys": [f"5:10:100:{1 * day}:Auction@Horde:A", f"5:10:200:{2 * day}:Auction@Neutral:A",
                          f"5:3:50:{3 * day}:Vendor:A", f"6:1:100:{1 * day}:Auction:A"],
                 "sales": [f"5:15:300:{4 * day}:Auction@Neutral:B", f"6:1:500:{2 * day}:Auction:B",
-                          f"7:4:100:{4 * day}:Auction@Horde:B", f"5:5:400:{100 * day}:Auction@Horde:B"]}
+                          f"7:4:100:{4 * day}:Auction@Horde:B", f"5:5:400:{100 * day}:Auction@Horde:B"],
+                "deposits": [f"5:15:0:{int(1.9 * day)}:Horde:24", f"5:15:0:{int(2.9 * day)}:Horde:24"]}
         got = flips.flips(data, "Horde")
         five = next(f for f in got if f["id"] == 5)
         self.assertEqual((five["qty"], five["cost"], five["buy_house"], five["sell_house"]), (15, 10 * 100 + 5 * 200,
@@ -1562,6 +1563,19 @@ class FlipsTests(unittest.TestCase):
         self.assertAlmostEqual(six["gain"], 500 * 0.95 - 100)
         self.assertEqual(len(got), 2)       # item 7 never bought; the late sale of 5 is past the 30-day window
         self.assertEqual(flips.totals(got)["by_route"]["Both → Neutral"]["n"], 1)
+        left = flips.flips(data, "Horde", untagged=[f"5:{1 * day}"])             # "Not a flip" on the first purchase
+        self.assertEqual(next(f["lots"] for f in left if f["id"] == 5)[0]["unit"], 200)
+
+    def test_bought_to_use_is_no_flip(self):
+        from fl import flips
+        day = 86400
+        # a Righteous Orb bought to use, then a looted one listed and sold 18 days later
+        data = {"buys": [f"9:2:59255:{day}:Auction:A"], "sales": [f"9:1:27599:{19 * day}:Auction@Horde:A"],
+                "deposits": [f"9:1:4000:{int(18.5 * day)}:Horde:8"], "posted": {"9": int(18.5 * day)}}
+        self.assertEqual(flips.flips(data), [])
+        self.assertEqual(flips.open_flips(data, now=20 * day), [])
+        data["flip_tags"] = [f"9:{day}:hh"]                       # bought from the Arbitrage page: always a flip
+        self.assertEqual(len(flips.flips(data)), 1)
 
 
 class ArbitrageTests(unittest.TestCase):
@@ -1655,9 +1669,33 @@ class EverlookTests(unittest.TestCase):
         store.update_sold(s, lambda m: None, fetch)
         store.update_sold(s, lambda m: None, fetch)
         self.assertEqual(calls, [("us", 113, "Horde")])
-        with self.assertRaises(ZeroDivisionError):
-            store.update_sold({**s, "house_id": 114}, lambda m: None, lambda *a: 1 / 0)
-        self.assertEqual(store.load_sold()["house"], 113)
+        tries = []
+        for _ in range(2):                                        # a failure: one try, and the other house stays
+            store.update_sold(s, lambda m: None, lambda *a: tries.append(a) or 1 / 0, neutral=116)
+        self.assertEqual(tries, [("us", 116, "Neutral")])
+        self.assertEqual(store.load_sold(113)["sold"], {"1": 2})
+        on = {"use_everlook": True}
+        self.assertEqual(store.fill_rates(on, 113), {"1": 2})
+        self.assertIsNone(store.fill_rates(on, 116))
+        self.assertIsNone(store.fill_rates(on, 113, time.time() + 4 * 86400))      # too old to fill gaps
+
+    def test_fills_only_the_hours_missed(self):
+        now = 86400 * 20000
+        prices = {"sales": {"1": [[now - 3600, 14, 100]]}, "observed": [[now - 3600 * k, 1] for k in range(84)]}
+        own = store.demand_for(prices, 1, now)
+        self.assertAlmostEqual(own["per_day"], 4)                 # 14 in 84 h
+        both = store.demand_for(prices, 1, now, fill={"1": 6.0})
+        self.assertAlmostEqual(both["per_day"], 2 + 3)            # 14 sold in our half of the week + 6 a day in the other
+        self.assertAlmostEqual(both["own_per_day"], 4)
+        self.assertAlmostEqual(store.demand_for(prices, 1, now, fill={})["per_day"], 2)
+        self.assertAlmostEqual(store.demand_for(prices, 2, now, fill={"2": 6.0}, scanned=False)["per_day"], 6)
+
+    def test_small_files_say_the_same(self):
+        log = [[100, 2, 50], [100, 3, 50], [100, 1, 60], [10, 9, 50]]
+        self.assertEqual(engine.merge_sales(log, 50), [[100, 5, 50], [100, 1, 60]])
+        rows = [[0, 5, 6, 7], [1200, 5, 6, 7], [2400, 5, 6, 7], [3600, 5, 6, 7], [4800, 4, 6, 7], [6000, 4, 6, 7]]
+        self.assertEqual([r[0] for r in engine.thin_history(rows, 0)], [0, 3600, 4800, 6000])
+        self.assertEqual([r[0] for r in engine.thin_history(rows, 3600)], [3600, 4800, 6000])
 
 
 class NeutralHouseTests(unittest.TestCase):

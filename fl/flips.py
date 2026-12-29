@@ -5,6 +5,10 @@ same item, oldest purchase first (FIFO, account-wide since items move between ch
 purchases from the `window` days before the sale; what a sale can't be paired with (crafted, farmed, bought before
 the records start or too long ago) isn't a flip and is left out.
 
+Only purchases meant to be sold count (1.93.0, owner: a looted Righteous Orb was paired with two bought 19 days before to
+use): the item was listed within LIST_WITHIN of buying it, or bought just after clicking it on the in-game Arbitrage page.
+On 29 Dec 2026 every real flip had been listed within a day, everything else after two days to three weeks.
+
 The house of each record comes from the addon (1.47.0): buys say where you stood, sales are told apart by the cut on
 the invoice (15% = neutral). Older records say just "Auction" (house unknown) and count as your own house.
 
@@ -19,6 +23,7 @@ from __future__ import annotations
 from . import engine, ledger
 
 WINDOW_DAYS = 30
+LIST_WITHIN = 86400
 NEUTRAL = "Neutral"
 
 
@@ -34,9 +39,39 @@ def cut_of(house: str) -> float:
     return engine.AH_CUT["Blackwater"] if house == NEUTRAL else engine.AH_CUT.get(house, 0.05)
 
 
-def flips(data: dict, own: str = "Horde", window: int = WINDOW_DAYS) -> list[dict]:
-    """Every flip, newest sale first. One row per auction sale record that could be paired (partly or wholly)."""
-    return _pair(data, own, window)[0]
+def flips(data: dict, own: str = "Horde", window: int = WINDOW_DAYS, untagged=()) -> list[dict]:
+    """Every flip, newest sale first. One row per auction sale record that could be paired (partly or wholly);
+    purchases untagged by hand ("Not a flip") don't count."""
+    return _pair(data, own, window, untagged=untagged)[0]
+
+
+def arbitrage_tags(data: dict) -> dict[tuple, str]:
+    """{(item, time bought): route} of purchases made just after clicking the item on the Arbitrage page."""
+    tags = {}
+    for r in data.get("flip_tags") or []:
+        p = r.split(":")
+        try:
+            tags[(int(p[0]), int(p[1]))] = p[2] if len(p) > 2 else ""
+        except (ValueError, IndexError):
+            continue
+    return tags
+
+
+def meant_to_sell(data: dict):
+    """f(item, time bought) -> was it bought to flip? (see the top of this file)"""
+    tags, listed = arbitrage_tags(data), {}
+    for r in data.get("deposits") or []:
+        p = r.split(":")
+        try:
+            listed.setdefault(int(p[0]), []).append(int(p[3]))
+        except (ValueError, IndexError):
+            continue
+    for k, t in (data.get("posted") or {}).items():
+        listed.setdefault(int(k), []).append(int(t))
+    for s in ledger.trades(data.get("sales", [])):       # posts are recorded since 1.53.0 only; a sale proves one
+        if (s["src"] or "").startswith("Auction"):
+            listed.setdefault(s["id"], []).append(s["t"])
+    return lambda iid, t: (iid, t) in tags or any(t <= x <= t + LIST_WITHIN for x in listed.get(iid, ()))
 
 
 def lost_deposits(data: dict, own: str = "Horde", now: float | None = None) -> dict[int, list[dict]]:
@@ -98,11 +133,12 @@ def lost_deposits(data: dict, own: str = "Horde", now: float | None = None) -> d
     return out
 
 
-def _pair(data: dict, own: str, window: int, now: float | None = None):
+def _pair(data: dict, own: str, window: int, now: float | None = None, untagged=()):
+    meant, untagged = meant_to_sell(data), set(untagged)
     buys: dict[int, list[dict]] = {}
     for b in sorted(ledger.trades(data.get("buys", [])), key=lambda r: r["t"]):
         h = house_of(b["src"], own)
-        if h:
+        if h and meant(b["id"], b["t"]) and tag_key(b["id"], b["t"]) not in untagged:
             buys.setdefault(b["id"], []).append({**b, "house": h[0], "known": h[1], "left": b["qty"], "dep": 0.0})
     losses = lost_deposits(data, own, now)
 
@@ -168,28 +204,17 @@ def tag_key(iid: int, t: int) -> str:
 
 def open_flips(data: dict, own: str = "Horde", window: int = WINDOW_DAYS, untagged=(), now: float | None = None
                ) -> list[dict]:
-    """Purchases bought to flip and not sold yet (1.49.0, owner's ask), newest first. A purchase counts when you
-    posted that item afterwards (ledger "posted": the latest post per item) or it was bought just after clicking it
-    on the in-game Arbitrage page ("flip_tags"). What earlier sales already paired (FIFO) is taken off; purchases
+    """Purchases bought to flip and not sold yet (1.49.0, owner's ask), newest first. A purchase counts
+    as in meant_to_sell. What earlier sales already paired (FIFO) is taken off; purchases
     older than `window` days are left out (a sale can't pair with them any more), as are ones untagged by hand."""
     now = now or __import__("time").time()
-    posted = {int(k): int(v) for k, v in (data.get("posted") or {}).items()}
-    tags = {}
-    for r in data.get("flip_tags") or []:
-        p = r.split(":")
-        try:
-            tags[(int(p[0]), int(p[1]))] = p[2] if len(p) > 2 else ""
-        except (ValueError, IndexError):
-            continue
-    untagged = set(untagged)
+    tags = arbitrage_tags(data)
     out = []
-    for iid, lots in _pair(data, own, window, now)[1].items():
+    for iid, lots in _pair(data, own, window, now, untagged)[1].items():
         for lot in lots:
-            if lot["left"] <= 0 or now - lot["t"] > window * 86400 or tag_key(iid, lot["t"]) in untagged:
+            if lot["left"] <= 0 or now - lot["t"] > window * 86400:
                 continue
             arb = (iid, lot["t"]) in tags
-            if not arb and posted.get(iid, 0) <= lot["t"]:
-                continue
             out.append({"id": iid, "qty": lot["left"], "bought": lot["qty"], "unit": lot["unit"], "t": lot["t"],
                         "who": lot["who"], "house": lot["house"], "known": lot["known"],
                         "cost": lot["left"] * lot["unit"], "deposits": lot["dep"],

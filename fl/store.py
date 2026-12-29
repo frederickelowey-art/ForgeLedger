@@ -46,7 +46,9 @@ def _load(name, default):
 def _save(name, obj):
     f = data_dir() / name
     tmp = f.with_suffix(".tmp")
-    tmp.write_text(json.dumps(obj, indent=1), "utf-8")
+    # only settings.json is meant to be read by people; the padding doubled the big files (1.93.0)
+    tmp.write_text(json.dumps(obj, indent=1) if name == "settings.json" else
+                   json.dumps(obj, separators=(",", ":")), "utf-8")
     tmp.replace(f)
 
 
@@ -514,6 +516,7 @@ ADDON_FRESH = 30 * 60  # how long an in-game scan's prices beat Blizzard's hourl
 NEUTRAL = "prices_neutral.json"
 NEUTRAL_EVERY = 45 * 60          # Blizzard publishes hourly
 NEUTRAL_DAYS = 60
+SALES_DAYS = 14                  # sales kept per house; the rates use the last 7 days
 NEUTRAL_SNAPSHOT = "snapshot_neutral.json"
 
 
@@ -546,9 +549,9 @@ def fold_neutral(data: dict, items: dict, t: float, source: str, tracked) -> Non
     for iid in tracked:
         p = items.get(iid)
         if p:
-            h = [x for x in history.get(str(iid), []) if x[0] >= cutoff and x[0] != t]
+            h = [x for x in history.get(str(iid), []) if x[0] != t]
             h.append([t, p["min"], p["market"], p["qty"]])
-            history[str(iid)] = sorted(h, key=lambda x: x[0])
+            history[str(iid)] = engine.thin_history(sorted(h, key=lambda x: x[0]), cutoff)
     daily = data.setdefault("daily", {})
     day = t // 86400 * 86400
     oldest = day - (NEUTRAL_DAYS - 1) * 86400
@@ -597,8 +600,8 @@ def update_neutral(settings, bz, ruleset_id, houses, progress=print, force=False
                     log.append([int(now), units, unit])
             observed.append([int(now), round(gap, 3)])
         _save(NEUTRAL_SNAPSHOT, {"t": now, "house_id": house["id"], "hash": digest, "data": snap})
-    keep = now - 30 * 86400
-    data["sales"] = {k: v for k, v in ((k, [s for s in v if s[0] >= keep]) for k, v in sales.items()) if v}
+    keep = now - SALES_DAYS * 86400
+    data["sales"] = {k: v for k, v in ((k, engine.merge_sales(v, keep)) for k, v in sales.items()) if v}
     data["observed"] = [o for o in observed if o[0] >= keep]
     data["house_id"], data["house_name"] = house["id"], f"{house['name']} (#{house['id']}, group {house.get('group')})"
     data["fetched"] = int(time.time())
@@ -635,9 +638,8 @@ def _update_prices(settings, progress=print, bz=None) -> dict:
         p = items.get(iid)
         if not p:
             continue
-        h = [x for x in history.get(str(iid), []) if x[0] >= cutoff]
-        h.append([int(now), p["min"], p["market"], p["qty"]])
-        history[str(iid)] = h
+        history[str(iid)] = engine.thin_history(
+            history.get(str(iid), []) + [[int(now), p["min"], p["market"], p["qty"]]], cutoff)
     # ---- sales: compare with the previous different snapshot of this house
     tracked |= {r["plan_item_id"] for r in load_recipes()["recipes"] if r.get("plan_item_id")}
     snap = engine.snapshot(raw, tracked)
@@ -661,8 +663,8 @@ def _update_prices(settings, progress=print, bz=None) -> dict:
             observed.append([int(now), round(gap, 3)])
         _save("snapshot.json", {"t": now, "house_id": settings["house_id"], "hash": digest,
                                 "data": snap})
-    keep = now - 30 * 86400
-    sales = {k: [s for s in v if s[0] >= keep] for k, v in sales.items()}
+    keep = now - SALES_DAYS * 86400
+    sales = {k: engine.merge_sales(v, keep) for k, v in sales.items()}
     sales = {k: v for k, v in sales.items() if v}
     observed = [o for o in observed if o[0] >= keep]
 
@@ -677,8 +679,9 @@ def _update_prices(settings, progress=print, bz=None) -> dict:
     _save("prices.json", data)
     progress(f"Prices saved: {len(items)} items, {len(raw)} listings, "
              f"{new_sales} units sold since the last scan")
+    neutral = None
     try:
-        update_neutral(settings, bz, ruleset_id, houses, progress)
+        neutral = update_neutral(settings, bz, ruleset_id, houses, progress)
     except Exception as e:  # a record for later; never fail the price update over it
         progress(f"Neutral house skipped: {e}")
     if settings.get("use_umbral", True):
@@ -688,30 +691,49 @@ def _update_prices(settings, progress=print, bz=None) -> dict:
             progress(f"Umbral Market history skipped: {e}")
     if settings.get("use_everlook", True):
         try:
-            update_sold(settings, progress)
+            update_sold(settings, progress, neutral=(neutral or {}).get("house_id"))
         except Exception as e:
             progress(f"EverlookDB sales skipped: {e}")
     return data
 
 
-SOLD_EVERY = 6 * 3600           # a seven-day average hardly moves in between
+SOLD_EVERY = 20 * 3600          # once a day (owner's ask, 1.93.0); each download replaces the last
+SOLD_RETRY = 2 * 3600
+SOLD_STALE = 3 * 86400          # an older list fills no gaps
 
 
-def load_sold() -> dict:
-    """{"ts", "house", "hours", "sold": {item id: a day}} (everlook.fetch)"""
-    return _load("sold.json", {})
+def load_sold(house) -> dict:
+    """{"ts", "hours", "sold": {item id: a day}} of one house (everlook.fetch), {} without one"""
+    return (_load("sold.json", {}).get("houses") or {}).get(str(house)) or {}
 
 
-def update_sold(settings, progress=print, fetch=everlook.fetch) -> dict:
-    """What sells a day at your house, every item (fl/everlook.py). After a failure the last list stays."""
-    old, house = load_sold(), int(settings["house_id"])
-    if old.get("house") == house and time.time() - (old.get("ts") or 0) < SOLD_EVERY:
-        return old
-    got = fetch(settings.get("region", "us"), house, settings.get("faction", "Horde"))
-    data = {"ts": time.time(), "house": house, **got}
-    _save("sold.json", data)
-    progress(f"EverlookDB: sales a day for {len(got['sold'])} items")
-    return data
+def fill_rates(settings, house, now: float | None = None) -> dict | None:
+    """{item id: sold a day} to fill the hours our scans missed; an item not in it sold under about three times in the
+    week. None without a fresh list."""
+    d = load_sold(house) if house and settings.get("use_everlook", True) else {}
+    return d["sold"] if d.get("sold") and (now or time.time()) - d["ts"] < SOLD_STALE else None
+
+
+def update_sold(settings, progress=print, fetch=everlook.fetch, neutral=None) -> None:
+    """What sells a day at your house and the neutral one, every item (fl/everlook.py). After a failure the last list
+    stays, and it's tried again after SOLD_RETRY."""
+    wanted = {str(int(settings["house_id"])): settings.get("faction", "Horde")}
+    if neutral:
+        wanted[str(int(neutral))] = "Neutral"
+    houses = {k: v for k, v in (_load("sold.json", {}).get("houses") or {}).items() if k in wanted}
+    now = time.time()
+    for house, faction in wanted.items():
+        old = houses.get(house) or {}
+        if now - (old.get("ts") or 0) < SOLD_EVERY or now - (old.get("tried") or 0) < SOLD_RETRY:
+            continue
+        try:
+            got = fetch(settings.get("region", "us"), int(house), faction)
+            houses[house] = {"ts": now, **got}
+            progress(f"EverlookDB: sales a day for {len(got['sold'])} items (house {house})")
+        except Exception as e:
+            houses[house] = {**old, "tried": now}
+            progress(f"EverlookDB sales of house {house} skipped: {e}")
+        _save("sold.json", {"houses": houses})
 
 
 def load_umbral() -> dict:
@@ -796,10 +818,13 @@ def observed_hours(prices: dict, now: float, days: int = 7) -> float:
     return sum(g for t, g in prices.get("observed", []) if t >= cutoff)
 
 
-def demand_for(prices: dict, item_id, now: float | None = None, days: int = 7) -> dict:
+def demand_for(prices: dict, item_id, now: float | None = None, days: int = 7, fill: dict | None = None,
+               scanned: bool = True) -> dict:
+    """fill: fill_rates of the same house. scanned False: our scans don't follow this item, so it's all filled."""
     now = now or time.time()
     return engine.demand(prices.get("sales", {}).get(str(item_id), []),
-                         observed_hours(prices, now, days), now, days)
+                         observed_hours(prices, now, days) if scanned else 0, now, days,
+                         None if fill is None else fill.get(str(item_id), 0.0))
 
 
 def sale_scans(prices: dict, item_id, now: float, days: int = 7) -> int:
