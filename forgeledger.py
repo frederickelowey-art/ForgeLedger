@@ -2533,16 +2533,21 @@ class App(tk.Tk):
             w = week.get(str(iid)) or {}
             return [[d, mn] for d, mn, _q, _m in addon_mod.daily_lows(own.get(str(iid), []), w.get("daily") or [],
                                                                      now)]
-        return n, n_hours, vendor_sell, per_day, sale_rate, daily
+        def seen(house, iid):
+            if house == arbitrage.NEUTRAL:
+                return store.sale_scans(n, iid, now)
+            own_rate = self._own_ready() or (self.tsm.get(str(iid)) or {}).get("sold_per_day") is None
+            return store.sale_scans(self.prices, iid, now) if own_rate else None
+        return n, n_hours, vendor_sell, per_day, sale_rate, daily, seen
 
     def _arb_opps(self):
         """(neutral record, hours of neutral sales observed, every trade both ways), for the tab and Data.lua."""
-        n, n_hours, vendor_sell, per_day, sale_rate, daily = self._arb_inputs()
+        n, n_hours, vendor_sell, per_day, sale_rate, daily, seen = self._arb_inputs()
         if not n.get("items"):
             return n, n_hours, []
         # the listing length from Settings, as on the Crafts tab (deposits)
         return n, n_hours, arbitrage.find(self.prices.get("items") or {}, n["items"], vendor_sell, per_day, sale_rate,
-                                          daily, time.time(), hours=int(self.settings.get("listing_hours", 24)))
+                                          daily, time.time(), hours=int(self.settings.get("listing_hours", 24)), seen=seen)
 
     def _addon_arb(self):
         """ForgeLedgerArb for the in-game Arbitrage page (owner's ask, 1.46.0): every trade, filtered there."""
@@ -2608,8 +2613,10 @@ class App(tk.Tk):
                 (f"{(dip - 1) * 100:+.0f}%" if dip else "—",
                  (GOOD if dip <= arbitrage.DIP else TEXT if dip <= 1 else MUTED) if dip else DIM),
                 # names the house (owner: "sold/day there" didn't say which market)
-                (((f"{o['per_day']:.1f}" if o["per_day"] < 10 else f"{o['per_day']:,.0f}") if o["per_day"]
-                  else "no data") + f" on {arbitrage.label(o['sell_house'])}", TEXT if o["measured"] else DIM),
+                # a sale or two seen isn't a rate (owner, 1.91.0)
+                ((f"{o['seen']} seen" if o.get("seen") and not o["measured"] else
+                  f"{o['per_day']:.1f}" if o["per_day"] and o["per_day"] < 10 else
+                  f"{o['per_day']:,.0f}" if o["per_day"] else "no data") + f" on {arbitrage.label(o['sell_house'])}", TEXT if o["measured"] else DIM),
                 (f"{(st - 1) * 100:+.0f}%" if st else "—",
                  (GOOD if st <= STEADY else BAD if st > 1.5 else GOLD_SOFT) if st else DIM)]})
         self.abt.set_sort(key, desc)
@@ -2628,7 +2635,8 @@ class App(tk.Tk):
             f"what sells there in a day. {meas} \"vs 7-day low\": the selling price against its usual daily low; "
             f"far above it, the gap may not last, so such sales are valued at the usual daily low instead "
             f"(\"Steady price\" hides them: it keeps prices within {(STEADY - 1) * 100:.0f}%, "
-            f"\"Sales measured\" those whose selling house's sales are measured). Low listings on the buying house "
+            f"\"Sales measured\" those without sales seen in at least {arbitrage.MIN_SEEN} scans of the selling house this "
+            f"week: fewer show as \"1 seen\", since a listing that's gone may also have been taken down). Low listings on the buying house "
             f"are always used, however low. Highlighted: deals (green, {arbitrage.DEAL_ROI * 100:.0f}%+ return and "
             f"1g+ profit) and big deals (yellow: {arbitrage.BIG_ROI * 100:.0f}%+ return, or a deal bought from a "
             f"listing at least {(1 - arbitrage.DIP) * 100:.0f}% under that house's usual daily low, \"Buy vs usual\"). "
@@ -2700,8 +2708,10 @@ class App(tk.Tk):
         else:
             lines.append(("Deposit", "unknown", "no vendor price for it", BAD))
         lines.append(("Net each", engine.gold(o["net"]), f"margin {engine.gold_short(o['each'])}", GOOD))
-        lines.append((f"Sold a day on {sell}", f"{o['per_day']:.1f}" if o["per_day"] else "not measured",
-                      "" if o["measured"] else f"capped at the {o['cap']:,} listed", TEXT if o["measured"] else DIM))
+        few = o.get("seen") and not o["measured"]
+        lines.append((f"Sold a day on {sell}", f"{o['seen']} seen this week" if few else
+                      f"{o['per_day']:.1f}" if o["per_day"] else "not measured",
+                      "too few for a rate" if few else "" if o["measured"] else f"capped at the {o['cap']:,} listed", TEXT if o["measured"] else DIM))
         if o["sell_median"]:
             lines.append((f"Usual daily low on {sell}", engine.gold(o["sell_median"]), "7-day median", MUTED))
         if o.get("buy_median"):

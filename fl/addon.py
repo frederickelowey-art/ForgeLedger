@@ -836,7 +836,8 @@ def names_lua(names: dict) -> str:
 
 def arb_lua(opps: list[dict], horde_at, neutral_at, neutral_hours: float, steady: float = 1.25) -> str:
     """ForgeLedgerArb for the in-game Arbitrage page (1.46.0): fl/arbitrage.py's trades, best first, each
-    "id:route:units:buy avg:buy top:sell:net:profit:sold a day there:measured:vs 7-day low" (route hn = buy on
+    "id:route:units:buy avg:buy top:sell:net:profit:sold a day there:measured:vs 7-day low" (then deal, dip, spread and in how many
+    scans sales were seen; route hn = buy on
     your faction's house and sell on the neutral one, nh the other way; copper; empty when unknown)."""
     def num(v, fmt="{:.0f}"):
         return "" if v is None else fmt.format(v)
@@ -849,7 +850,7 @@ def arb_lua(opps: list[dict], horde_at, neutral_at, neutral_hours: float, steady
             str(int(o["id"])), route, str(int(o["n"])), num(o["buy_avg"]), num(o["buy_top"]), num(o["sell"]),
             num(o["net"]), num(o["profit"]), num(o.get("per_day"), "{:.2f}"), "1" if o.get("measured") else "0",
             num(o.get("stable"), "{:.3f}"), str(int(o.get("deal") or 0)), num(o.get("dip"), "{:.3f}"),
-            num(o.get("spread"), "{:.3f}")])) + ",")
+            num(o.get("spread"), "{:.3f}"), num(o.get("seen"))])) + ",")
     out.append("},")
     out.append("}")
     return "\n".join(out) + "\n"

@@ -399,7 +399,13 @@ that context.
   "id:route(hn/nh):units:buy avg:buy top:sell:net:profit:sold a day:measured:vs low"), filtered there with the
   app's chips (route, Sales measured, Steady price, 1g+); clicking a row searches the open auction house (the
   auction window's Buy page via ns.AuctionBuySearch, else Blizzard's search bar); the left panel says "buy here" or
-  "post here" by ns.AtNeutral(). The export key includes the neutral file's mtime. 1.47.0 (owner's ask): the
+  "post here" by ns.AtNeutral(). The export key includes the neutral file's mtime. 1.91.0 (owner: how can 52 h of
+  scattered scans know a Hippogryph Hatchling sells 0.5 a day?): it was one listing gone in one scan; a rate now needs sales in
+  arbitrage.MIN_SEEN 3 different scans in 7 days, else "1 seen" and not "measured" (store.sale_scans, o["seen"], 15th field
+  of ForgeLedgerArb). Measured 29 Dec: TSM's figures are one regional average per item, the same for every house (Hatchling 0.0
+  a day, 163g average sale); our Horde counts are ~5x TSM's (median), so part of ours may be cancelled listings, part a busy
+  house: not settled. Scans lean to the evening (two thirds of the hours; ~24% more neutral sales an hour then).
+  1.47.0 (owner's ask): the
   Flips tab (fl/flips.py): auction sales paired FIFO with earlier auction purchases of the same item (any
   character, bought <= 30 days before); gain = sale x (1 - that house's cut) - cost; deposits lost on expired
   listings aren't counted. Ledger.lua (addon 1.30.0) tags auction rows with the house: buys "Auction@" + Neutral

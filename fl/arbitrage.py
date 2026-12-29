@@ -30,6 +30,11 @@ HORDE, NEUTRAL = "Horde", "Blackwater"
 # a selling price more than this far above the item's usual daily low is a momentary gap (owner, 1.47.4: Runecloth
 # Bags "at 50g" when one scan caught 3 left of the usual ~100 at 2g): such sales are valued at the usual low
 SPIKE = 1.25
+# a sales rate counts as measured once sales were seen in this many different scans within the week (owner, 1.91.0: a
+# Hippogryph Hatchling "sold 0.5 a day" from one listing gone in 52 h of scans, which may as well have been taken down;
+# several gone at once are one seller or buyer). Of neutral items with one sale in half the scans, about half had none in
+# the other half; with 3-5, a fifth.
+MIN_SEEN = 3
 DIRECTIONS = ((HORDE, NEUTRAL), (NEUTRAL, HORDE))
 SAME = (HORDE, NEUTRAL)          # same-house trades on each house (1.51.0)
 
@@ -170,11 +175,12 @@ def same_house(iid, p: dict, house: str, vendor_sell, per_day, sale_rate, usual,
 
 
 def find(horde: dict, neutral: dict, vendor_sell, per_day, sale_rate, daily, now: float,
-         days: float = 1.0, budget: int | None = None, hours: int = 24) -> list[dict]:
+         days: float = 1.0, budget: int | None = None, hours: int = 24, seen=None) -> list[dict]:
     """Every opportunity, both ways.
     horde / neutral: {item id str: aggregated price dict}; vendor_sell(id) -> copper or None;
     per_day(house, id) -> units sold a day or None; sale_rate(house, id) -> share of listings that sell or None;
-    daily(house, id) -> [[day, min, ...], ...] for the stability check."""
+    daily(house, id) -> [[day, min, ...], ...] for the stability check; seen(house, id) -> in how many scans sales were
+    seen, None when the rate isn't from our own scans: under MIN_SEEN it isn't "measured" (still capped by it)."""
     out = []
     for buy_house, sell_house in DIRECTIONS:
         buy_items = horde if buy_house == HORDE else neutral
@@ -213,6 +219,9 @@ def find(horde: dict, neutral: dict, vendor_sell, per_day, sale_rate, daily, now
             o["deal"] = deal(o)
             out.append(o)
     for o in out:
+        o["seen"] = seen(o["sell_house"], o["id"]) if seen and o["per_day"] else None
+        if o["seen"] is not None and o["seen"] < MIN_SEEN:
+            o["measured"] = False
         o["route"] = route_code(o["buy"], o["sell_house"])
     out.sort(key=lambda o: -o["profit"])
     return out

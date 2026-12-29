@@ -1585,7 +1585,7 @@ class ArbitrageTests(unittest.TestCase):
         o = arbitrage.opportunity(7, {"min": 100, "qty": 5}, {"min": 1000, "qty": 2}, arbitrage.NEUTRAL, 10, None, None)
         o.update(buy=arbitrage.HORDE, sell_house=arbitrage.NEUTRAL, stable=1.1)
         text = addon.arb_lua([o], 100, 200, 3.5)
-        self.assertIn('"7:hn:2:100:100:1000:820:1440::0:1.100:0::",', text)
+        self.assertIn('"7:hn:2:100:100:1000:820:1440::0:1.100:0:::",', text)
         self.assertIn("hours = 3.5,", text)
 
     def test_spike_valued_at_usual_low(self):
@@ -1608,6 +1608,21 @@ class ArbitrageTests(unittest.TestCase):
         self.assertEqual(routes, {(1, arbitrage.HORDE), (2, arbitrage.NEUTRAL)})
         two = next(o for o in got if o["id"] == 2)
         self.assertAlmostEqual(two["stable"], 5000 / 4800)
+        self.assertTrue(two["measured"])
+
+    def test_a_sale_or_two_seen_is_no_rate(self):
+        from fl import arbitrage, store
+        now = 86400 * 20000
+        log = {"sales": {"1": [[now - 50, 1, 9], [now - 50, 1, 9], [now - 50, 1, 9], [now - 9 * 86400, 1, 9]],
+                         "2": [[now - 50, 1, 9], [now - 4000, 1, 9], [now - 8000, 1, 9]]}}
+        self.assertEqual([store.sale_scans(log, i, now) for i in (1, 2, 3)], [1, 3, 0])   # one scan = one sighting
+        horde = {k: {"min": 100, "qty": 10} for k in "123"}
+        neutral = {k: {"min": 1000, "qty": 4} for k in "123"}
+        got = {o["id"]: o for o in arbitrage.find(
+            horde, neutral, lambda i: 0, lambda h, i: 0.5 if i < 3 else None, lambda h, i: None, lambda h, i: [], now,
+            seen=lambda h, i: store.sale_scans(log, i, now))}
+        self.assertEqual([(got[i]["measured"], got[i]["seen"]) for i in (1, 2, 3)], [(False, 1), (True, 3), (False, None)])
+        self.assertEqual(got[1]["n"], 1)          # still capped by the little that was seen
 
 
 class NeutralHouseTests(unittest.TestCase):

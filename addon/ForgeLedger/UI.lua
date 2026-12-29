@@ -1201,7 +1201,7 @@ local ACOLS = { { "Item", 164, "LEFT", "name" }, { "Sell on", 62, "LEFT", "route
                 { "Sell at", 64, "RIGHT", "sell" }, { "Margin", 60, "RIGHT", "each" }, { "Units", 38, "RIGHT", "n" },
                 { "Profit", 66, "RIGHT", "profit" }, { "Sells/day", 74, "RIGHT", "perDay" },
                 { "vs low", 46, "RIGHT", "stable" } }
-local AROWS = 19
+local AROWS = 18
 
 local function arbTrades()
   local out = {}
@@ -1214,7 +1214,8 @@ local function arbTrades()
       local x = { id = id, route = f[2], n = tonumber(f[3]) or 0, buy = tonumber(f[4]), top = tonumber(f[5]),
                   sell = tonumber(f[6]), net = tonumber(f[7]), profit = tonumber(f[8]) or 0,
                   perDay = tonumber(f[9]), measured = f[10] == "1", stable = tonumber(f[11]),
-                  deal = tonumber(f[12]) or 0, dip = tonumber(f[13]), spread = tonumber(f[14]) }
+                  deal = tonumber(f[12]) or 0, dip = tonumber(f[13]), spread = tonumber(f[14]),
+                  seen = tonumber(f[15]) }      -- in how many scans sales were seen (1.91.0); nil = not our own count
       x.each = (x.net and x.buy) and (x.net - x.buy) or nil
       -- route: first letter where to buy, second where to sell (h = your faction's house, n = neutral); "hh" / "nn"
       -- are same-house trades (1.51.0)
@@ -1276,7 +1277,7 @@ local function buildArb(parent)
     return function() ab[key] = not ab[key]; ab.offset = 0; ab.list = nil; ns.RefreshArb() end
   end
   ab.measuredChip = chip(p, "Sales measured", C.good, flag("measured"))
-  ab.measuredChip:SetPoint("LEFT", prev, "RIGHT", 14, 0)
+  ab.measuredChip:SetPoint("TOPLEFT", 16, -100)      -- a row of their own: one row ran over the edge (1.91.0)
   ab.steadyChip = chip(p, "Steady price", C.goldSoft, flag("steady"))
   ab.steadyChip:SetPoint("LEFT", ab.measuredChip, "RIGHT", 6, 0)
   ab.minChip = chip(p, "1g+ profit", C.gold, flag("min1g"))
@@ -1286,7 +1287,7 @@ local function buildArb(parent)
 
   local head = CreateFrame("Frame", nil, p)
   head:SetHeight(20)
-  head:SetPoint("TOPLEFT", 8, -108); head:SetPoint("RIGHT", -8, 0)
+  head:SetPoint("TOPLEFT", 8, -132); head:SetPoint("RIGHT", -8, 0)
   ab.heads = {}
   local x = 8
   for i, col in ipairs(ACOLS) do
@@ -1311,7 +1312,7 @@ local function buildArb(parent)
   for i = 1, AROWS do
     local r = CreateFrame("Button", nil, p)
     r:SetHeight(ROW_H)
-    r:SetPoint("TOPLEFT", 8, -130 - (i - 1) * ROW_H)
+    r:SetPoint("TOPLEFT", 8, -154 - (i - 1) * ROW_H)
     r:SetPoint("RIGHT", -8, 0)
     r.bg = tex(r, C.stripe); r.bg:SetAllPoints()
     r.sel = tex(r, C.sel); r.sel:SetAllPoints(); r.sel:Hide()
@@ -1414,7 +1415,7 @@ local function renderArbDetail()
   if x.sell then row(x.same and "Post at (next price up)" or "Post at (its cheapest)", smoney(x.sell), C.goldSoft) end
   if x.sell then row(string.format("After the %d%% cut", cut * 100), smoney(math.floor(x.sell * (1 - cut) + 0.5))) end
   if x.net then row("Net each (lost deposits off)", smoney(math.floor(x.net + 0.5))) end
-  row("Sells a day there", x.perDay and string.format(x.perDay < 10 and "%.1f" or "%.0f", x.perDay) or "not measured",
+  row("Sells a day on " .. x.sellHouse, x.seen and x.seen > 0 and not x.measured and (x.seen .. " seen, no rate") or x.perDay and string.format(x.perDay < 10 and "%.1f" or "%.0f", x.perDay) or "not measured",
     x.measured and C.text or C.dim)
   if x.stable then row("vs its 7-day low", string.format("%+d%%", math.floor((x.stable - 1) * 100 + 0.5))) end
   head("Result")
@@ -1512,7 +1513,7 @@ function ns.RefreshArb()
       c[6]:SetText(tostring(x.n)); paint(c[6], C.text)
       c[7]:SetText(smoney(math.floor(x.profit + 0.5)))
       paint(c[7], x.deal == 2 and C.big or C.good)
-      c[8]:SetText(x.perDay and string.format(x.perDay < 10 and "%.1f" or "%.0f", x.perDay) or "no data")
+      c[8]:SetText(x.seen and x.seen > 0 and not x.measured and (x.seen .. " seen") or x.perDay and string.format(x.perDay < 10 and "%.1f" or "%.0f", x.perDay) or "no data")
       paint(c[8], x.measured and C.text or C.dim)
       local st = x.stable
       c[9]:SetText(st and string.format("%+d%%", math.floor((st - 1) * 100 + 0.5)) or "-")
@@ -1527,7 +1528,7 @@ function ns.RefreshArb()
   else
     ab.note:SetText("Your house's prices " .. ago(data.horde ~= 0 and data.horde or nil) .. ", the neutral house's "
       .. ago(data.neutral ~= 0 and data.neutral or nil) .. ". Neutral sales measured over "
-      .. string.format("%.0f", data.hours or 0) .. " h (counted after 24 h). Click an item to search the open auction house.")
+      .. string.format("%.0f", data.hours or 0) .. " h of scans. \"1 seen\" = too few sales for a daily rate (3 scans with a sale needed). Click an item to search the open auction house.")
   end
   ab.foot:SetText(string.format("%d of %d trades  ·  %s profit if all sell  ·  travel and posting time not counted",
     #list, #all, smoney(math.floor(total + 0.5))))

@@ -776,6 +776,11 @@ def demand_for(prices: dict, item_id, now: float | None = None, days: int = 7) -
                          observed_hours(prices, now, days), now, days)
 
 
+def sale_scans(prices: dict, item_id, now: float, days: int = 7) -> int:
+    """In how many different scans sales of an item were seen over the last `days` days."""
+    return len({s[0] for s in prices.get("sales", {}).get(str(item_id), []) if s[0] >= now - days * 86400})
+
+
 def characters(settings) -> list[str]:
     """The saved characters (main and alts); older settings kept them comma-separated."""
     saved = [c.strip() for c in settings.get("characters") or [] if c and c.strip()]
