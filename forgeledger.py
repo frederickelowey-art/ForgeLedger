@@ -29,7 +29,7 @@ from fl import farmview
 from fl import icons as icons_mod
 from fl import ledger as ledger_mod
 from fl import rares
-from fl import orespots, terrain as terrain_mod
+from fl import everlook, orespots, terrain as terrain_mod
 from fl import umbral as umbral_mod
 from fl import zephras as zephras_mod
 from fl.ui import (BAD, BG, BORDER, DIM, GOLD, GOLD_SOFT, GOOD, MUTED, PANEL, PANEL_2, QUALITY,
@@ -284,6 +284,9 @@ class App(tk.Tk):
             text += self._addon_arb()
             text += terrain_mod.lua(addon_mod.wow_dirs(self.settings))
             text += orespots.lua(self.ores)
+            sold = store.load_sold() if self.settings.get("use_everlook", True) else {}
+            if sold.get("house") == self.settings.get("house_id"):
+                text += everlook.lua(sold, time.time())
             addon_mod.write_data(text, self.settings)
             self._addon_export_key = key
         except Exception:
@@ -4475,6 +4478,15 @@ class App(tk.Tk):
                          bg=PANEL, fg=MUTED, font=self.f.small, cursor="hand2")
         ulink.pack(side="left", padx=10)
         ulink.bind("<Button-1>", lambda e: webbrowser.open(umbral_mod.HOME))
+        self.v_everlook = tk.BooleanVar(value=s.get("use_everlook", True))
+        erow = tk.Frame(right, bg=PANEL)
+        erow.pack(fill="x", pady=(8, 0))
+        ui.Chip(erow, "Use EverlookDB data", ui.CHIP["profit"], self.v_everlook, self.f,
+                lambda: self.save_settings(quiet=True)).pack(side="left")
+        elink = tk.Label(erow, text="which dropped gear sells, for item tooltips · everlookdb.com ↗",
+                         bg=PANEL, fg=MUTED, font=self.f.small, cursor="hand2")
+        elink.pack(side="left", padx=10)
+        elink.bind("<Button-1>", lambda e: webbrowser.open(everlook.HOME))
 
         ui.Section(right, "In-game addon", self.f, "ForgeLedger").pack(fill="x", pady=(14, 6))
         label(right, "Reads the whole auction house each time you visit it (or reads wowfah "
@@ -4552,6 +4564,7 @@ class App(tk.Tk):
         s["characters"] = store.characters(s)
         s["character"] = ", ".join(s["characters"])
         s["use_umbral"] = bool(self.v_umbral.get())
+        s["use_everlook"] = bool(self.v_everlook.get())
         s["update_token"] = self.v_token.get().strip()
         name = self.v_house.get()
         h = next((h for h in self.houses if self._house_label(h) == name), None)

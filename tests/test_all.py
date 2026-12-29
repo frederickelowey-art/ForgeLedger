@@ -15,6 +15,7 @@ from fl import engine, seemeta, store  # noqa: E402
 from fl.blizzard import BlizzardClient  # noqa: E402
 
 store.DEFAULT_SETTINGS["use_umbral"] = False  # no network in tests; Umbral is tested with a fake
+store.DEFAULT_SETTINGS["use_everlook"] = False
 
 HOUSES = [{"id": 110, "name": "Alliance Auction House"}, {"id": 111, "name": "Alliance Auction House"},
           {"id": 113, "name": "Horde Auction House"}, {"id": 114, "name": "Horde Auction House"},
@@ -1623,6 +1624,40 @@ class ArbitrageTests(unittest.TestCase):
             seen=lambda h, i: store.sale_scans(log, i, now))}
         self.assertEqual([(got[i]["measured"], got[i]["seen"]) for i in (1, 2, 3)], [(False, 1), (True, 3), (False, None)])
         self.assertEqual(got[1]["n"], 1)          # still capped by the little that was seen
+
+
+class EverlookTests(unittest.TestCase):
+    ANSWER = {"columns": ["id", "suffix", "name", "quality", "icon", "sold_day"], "days": 7, "hours_7d": 167.0,
+              "rows": [[16713, 0, "Lightforge Belt", 3, 1, 125.9], [9801, 5, "Superior Belt", 2, 1, 0.4],
+                       [9801, 6, "Superior Belt", 2, 1, 0.7]]}
+
+    def test_fetch_and_export(self):
+        from fl import addon, everlook
+        asked = []
+        got = everlook.fetch("us", 113, "Horde", get=lambda u: (asked.append(u), self.ANSWER)[1], least=1)
+        self.assertIn("/US-B113-Horde/sales?", asked[0])
+        self.assertEqual(got["sold"], {"16713": 125.9, "9801": 1.1})      # versions of an item together
+        for bad, least in (({**self.ANSWER, "hours_7d": 20}, 1), ({**self.ANSWER, "columns": []}, 1), (self.ANSWER, 500)):
+            with self.assertRaises(RuntimeError):
+                everlook.fetch("us", 113, "Horde", get=lambda u, bad=bad: bad, least=least)
+        back = addon.parse_saved(everlook.lua({"ts": 1000, **got}, 2000))["ForgeLedgerSold"]
+        self.assertEqual(back["items"], "9801:1.1;16713:125.9")
+        self.assertEqual(everlook.lua({"ts": 1000, **got}, 1000 + 8 * 86400), "")
+
+    def test_kept_for_hours_and_after_a_failure(self):
+        store._save("sold.json", {})
+        calls = []
+
+        def fetch(region, house, faction):
+            calls.append((region, house, faction))
+            return {"hours": 167, "sold": {"1": 2}}
+        s = {"house_id": 113, "region": "us", "faction": "Horde"}
+        store.update_sold(s, lambda m: None, fetch)
+        store.update_sold(s, lambda m: None, fetch)
+        self.assertEqual(calls, [("us", 113, "Horde")])
+        with self.assertRaises(ZeroDivisionError):
+            store.update_sold({**s, "house_id": 114}, lambda m: None, lambda *a: 1 / 0)
+        self.assertEqual(store.load_sold()["house"], 113)
 
 
 class NeutralHouseTests(unittest.TestCase):

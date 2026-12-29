@@ -29,6 +29,28 @@ local function appPrice(id)
   return tonumber(v), tonumber(m), tonumber(sd), tonumber(avg), tonumber(rec)
 end
 
+-- how many of an item sell a day at your house over the last seven days (EverlookDB, through the app); nil without the
+-- list, 0 for an item not in it (under about three sales in the week)
+local soldList
+local function soldADay(id)
+  local d = ForgeLedgerSold
+  if not (d and d.items) then return nil end
+  if not soldList then
+    soldList = {}
+    for i, n in d.items:gmatch("(%d+):([%d%.]+)") do soldList[tonumber(i)] = tonumber(n) end
+  end
+  return soldList[id] or 0
+end
+
+-- white, green and blue gear that binds when equipped and sells less than once a day is worth what a vendor pays
+-- (owner's ask, 1.92.0). Gear the app has a recipe for keeps its auction price: that's for crafting it, not a drop.
+local function slowGear(id, craft)
+  local _, _, q, _, _, _, _, _, _, _, sell, class, _, bind = (C_Item and C_Item.GetItemInfo or GetItemInfo)(id)
+  if craft or not q or q > 3 or (class ~= 2 and class ~= 4) or bind ~= 2 or not sell or sell <= 0 then return nil end
+  local n = soldADay(id)
+  return n and n < 1 and n or nil
+end
+
 -- the craft that makes an item (the most profitable, when several do)
 local crafts, plans
 local function craftOf(id)
@@ -170,6 +192,13 @@ local function addLines(tt, id)
       MUTED[1], MUTED[2], MUTED[3])
   else
     tt:AddLine("ForgeLedger", GOLD[1], GOLD[2], GOLD[3])
+  end
+  local slow = slowGear(id, craft)
+  if slow then
+    tt:AddDoubleLine("Price: vendor" .. xs, sm(sell), GOLD[1], GOLD[2], GOLD[3], GOLD[1], GOLD[2], GOLD[3])
+    line(tt, slow > 0 and string.format("only %.1f a day sell on the auction house", slow)
+      or "hardly ever sells on the auction house", "", true, MUTED)
+    v, m, sd, avg, recent, live, sell = nil, nil, nil, nil, nil, nil, nil      -- no auction prices below
   end
   local basis = ForgeLedgerPrices and ForgeLedgerPrices.basis or "market"
   -- the price: the cheapest listing (owner's ask, 1.30.0), from whichever scan is newer, the in-game read

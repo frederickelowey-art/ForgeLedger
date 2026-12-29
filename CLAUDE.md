@@ -404,7 +404,15 @@ that context.
   arbitrage.MIN_SEEN 3 different scans in 7 days, else "1 seen" and not "measured" (store.sale_scans, o["seen"], 15th field
   of ForgeLedgerArb). Measured 29 Dec: TSM's figures are one regional average per item, the same for every house (Hatchling 0.0
   a day, 163g average sale); our Horde counts are ~5x TSM's (median), so part of ours may be cancelled listings, part a busy
-  house: not settled. Scans lean to the evening (two thirds of the hours; ~24% more neutral sales an hour then).
+ house: not settled. 1.92.0 (owner's ask): white / green / blue BoE gear selling under 1 a day at your house shows
+  the vendor price in the tooltip instead of auction prices (Tooltip.lua slowGear; gear with a recipe is exempt). The rate
+  is EverlookDB's (`fl/everlook.py`, sold.json every 6 h, `ForgeLedgerSold` in Data.lua): seven days of hourly snapshots with
+  no gaps, one keyless request a house (keys US-B113-Horde / US-B116-Neutral), every item; our own Horde scans track crafting
+  items only. Not used for Crafts / Plan / Arbitrage rates (owner not asked yet when written). Measured 29 Dec: of the units
+  leaving house 113 in a day 56% of commodities and 71% of gear had run out (neutral 61% / 82%), 35% / 9% sold, 9% / 20% taken
+  down (auctionhouse.tk.gg, 24 h of hourly flows a house in one request, item history one at a time). engine.detect_sales
+  already skips what could have run out. Our Horde rates are a median 1.4x tk.gg's and 1.6-2x EverlookDB's, neutral 1.1x /
+  1.6-2.2x. TSM's figures come from its users' own sales mail, not from snapshots, so expiries and cancels can't enter. Scans lean to the evening (two thirds of the hours; ~24% more neutral sales an hour then).
   1.47.0 (owner's ask): the
   Flips tab (fl/flips.py): auction sales paired FIFO with earlier auction purchases of the same item (any
   character, bought <= 30 days before); gain = sale x (1 - that house's cut) - cost; deposits lost on expired

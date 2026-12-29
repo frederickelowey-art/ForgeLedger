@@ -8,7 +8,7 @@ import os
 import time
 from pathlib import Path
 
-from . import engine, orespots, seemeta, umbral, whatstraining, zephras
+from . import engine, everlook, orespots, seemeta, umbral, whatstraining, zephras
 from .blizzard import BlizzardClient
 
 PROFESSIONS = dict(zephras.PROFESSIONS)  # name -> skill line id (Blizzard, Zephras)
@@ -102,6 +102,7 @@ DEFAULT_SETTINGS = {
     "update_repo": "frederickelowey-art/ForgeLedger",
     "character": "",
     "use_umbral": True,
+    "use_everlook": True,
     "character_synced": None,
     "update_token": "",
     "vendor_items": {str(k): v for k, v in DEFAULT_VENDOR_ITEMS.items()},
@@ -685,6 +686,31 @@ def _update_prices(settings, progress=print, bz=None) -> dict:
             update_umbral(settings, tracked, progress)
         except Exception as e:  # history is a bonus; never fail the price update over it
             progress(f"Umbral Market history skipped: {e}")
+    if settings.get("use_everlook", True):
+        try:
+            update_sold(settings, progress)
+        except Exception as e:
+            progress(f"EverlookDB sales skipped: {e}")
+    return data
+
+
+SOLD_EVERY = 6 * 3600           # a seven-day average hardly moves in between
+
+
+def load_sold() -> dict:
+    """{"ts", "house", "hours", "sold": {item id: a day}} (everlook.fetch)"""
+    return _load("sold.json", {})
+
+
+def update_sold(settings, progress=print, fetch=everlook.fetch) -> dict:
+    """What sells a day at your house, every item (fl/everlook.py). After a failure the last list stays."""
+    old, house = load_sold(), int(settings["house_id"])
+    if old.get("house") == house and time.time() - (old.get("ts") or 0) < SOLD_EVERY:
+        return old
+    got = fetch(settings.get("region", "us"), house, settings.get("faction", "Horde"))
+    data = {"ts": time.time(), "house": house, **got}
+    _save("sold.json", data)
+    progress(f"EverlookDB: sales a day for {len(got['sold'])} items")
     return data
 
 
