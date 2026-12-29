@@ -295,25 +295,60 @@ local function putAway()
   run("putting reagents in the bank", steps)
 end
 
--- take the gold and items from one mail (not cash on delivery), recording auction invoices first and
--- gold from players as income (not again when a refused mail is asked for once more)
-local function takeOne(i, again)
-  local _, _, sender, _, money, cod, _, items, _, _, _, canReply = GetInboxHeaderInfo(i)
-  if (cod or 0) > 0 or ((money or 0) == 0 and (items or 0) == 0) then return false end
+-- what was asked of the mailbox and what came back, for finding refused mail (1.89.0): the last LOG lines are saved in
+-- ForgeLedgerAccount.mailLog, "time|what|...". The requests are hooked, so other addons' show up too.
+local LOG = 300
+local mine = false                 -- the request being made is ours
+local function mailLog(...)
+  local l = ns.acct().mailLog
+  if type(l) ~= "table" then l = {}; ns.acct().mailLog = l end
+  local parts = { string.format("%.2f", GetTime()) }
+  for k = 1, select("#", ...) do parts[#parts + 1] = tostring((select(k, ...))) end
+  l[#l + 1] = table.concat(parts, "|")
+  while #l > LOG do table.remove(l, 1) end
+end
+if hooksecurefunc then
+  for _, name in ipairs({ "TakeInboxItem", "TakeInboxMoney", "AutoLootMailItem", "DeleteInboxItem", "CheckInbox" }) do
+    if _G[name] then
+      hooksecurefunc(name, function(i, a)
+        pcall(function()
+          if name == "CheckInbox" then mailLog(name); return end
+          local _, _, sender, subject, money, cod, days, items, read = GetInboxHeaderInfo(i)
+          local _, id, _, count = GetInboxItem(i, a or 1)
+          mailLog(name, mine and "ours" or "other", i .. "/" .. GetInboxNumItems(), a or "-", id or "-", count or "-",
+            money, cod, items, read, days, sender, subject)
+        end)
+      end)
+    end
+  end
+end
+
+-- take one thing out of mail i: "money", or the attachment in slot `what`. Auction invoices are recorded first, and
+-- gold from players as income (not `again`, when a refused request is made once more). Items one at a time, as the
+-- game's own Open All does; asked for again, all of the mail at once after marking it read (TSM's way).
+local function takeThing(i, what, again)
+  local _, _, sender, _, money, _, _, _, _, _, _, canReply = GetInboxHeaderInfo(i)
   ns.TakeInvoice(i)
-  local kind = GetInboxInvoiceInfo(i)
-  if not again and not kind and canReply and (money or 0) > 0 and sender then
+  if what == "money" and not again and not GetInboxInvoiceInfo(i) and canReply and sender then
     ns.RecordMoney("income", "Money Transfer", money, sender)
   end
-  if (items or 0) > 0 then AutoLootMailItem(i) else TakeInboxMoney(i) end
-  return true
+  mine = true
+  local ok, err = pcall(function()
+    if what == "money" then TakeInboxMoney(i)
+    elseif again then
+      if GetInboxText then GetInboxText(i) end
+      AutoLootMailItem(i)
+    else TakeInboxItem(i, what) end
+  end)
+  mine = false
+  if not ok then error(err, 0) end
 end
 
 -- open (take everything from) each mail that `want(i)` accepts, last first; all of them without it; `only` = just
--- that one. Goes down the list once and waits for each mail to be emptied before the next (1.88.0): looking for the
--- last full mail after every take asked for a mail again while the game still listed it, and the server answers
+-- that one. Goes down the list once, a thing at a time, and waits for the answer before the next (1.88.0): looking for
+-- the last full mail after every take asked for a mail again while the game still listed it, and the server answers
 -- that with "Internal mail database error". From the end down, a mail that disappears doesn't move the ones to come.
-local MAIL_WAIT, MAIL_GONE, MAIL_RETRY = 6, 0.5, 1.5   -- s without any answer; for an emptied mail to go; after a refusal
+local MAIL_WAIT, MAIL_RETRY = 6, 1                      -- s without any answer; pause after a refusal
 local mailFailed, mailTaken = false, false              -- MAIL_FAILED / MAIL_SUCCESS since the last request
 local function openAll(want, label, only)
   local function bagsFull()
@@ -324,13 +359,25 @@ local function openAll(want, label, only)
     return true
   end
   local i = only or GetInboxNumItems()
-  local asked                -- the request being waited for: { one = a single thing in it, left, t = last change, emptied }
+  local got = {}                           -- what's done with in mail i (taken or refused): the list may lag behind
+  local asked                              -- the request being waited for: { what, all = the whole mail at once, t }
   local tries, again, refused = 0, 0, 0
-  local listed = GetInboxNumItems()        -- how many the list has once every mail taken so far has left it
-  local function next_() i, tries, asked = i - 1, 0, nil end
+  local listed = GetInboxNumItems()        -- how many the list has once every mail emptied so far has left it
+  local function next_() i, tries, asked, got = i - 1, 0, nil, {} end
+  local function there(what)
+    if what == "money" then return ((select(5, GetInboxHeaderInfo(i))) or 0) > 0 end
+    local name, id = GetInboxItem(i, what)
+    return (name or id) and true or false
+  end
+  local function thing()                   -- the next thing to take from mail i
+    if not got.money and there("money") then return "money" end
+    for a = ATTACHMENTS_MAX_RECEIVE or 16, 1, -1 do
+      if not got[a] and there(a) then return a end
+    end
+  end
   local function finish()
     if refused > 0 and ns.say then
-      ns.say(refused .. (refused == 1 and " mail" or " mails") .. " couldn't be opened (the server refused); the rest is done.")
+      ns.say(refused .. (refused == 1 and " thing" or " things") .. " in the mail couldn't be taken (the server refused); the rest is done.")
     end
     return true
   end
@@ -338,36 +385,35 @@ local function openAll(want, label, only)
     if C_Mail and C_Mail.IsCommandPending and C_Mail.IsCommandPending() then return false end
     local now, n = GetTime(), GetInboxNumItems()
     if asked then
-      local _, _, _, _, money, _, _, items = GetInboxHeaderInfo(i)
-      local left = (money or 0) + (items or 0)
-      if mailTaken and asked.one and not mailFailed then                -- the server says so; the list may lag behind
-        listed = listed - 1; next_()
-      elseif n < listed then listed = n; next_()                        -- taken, and gone from the list
-      elseif left == 0 then                                             -- emptied: a letter stays, others go in a moment
-        asked.emptied = asked.emptied or now
-        if now - asked.emptied < MAIL_GONE then return false end
-        next_()
+      if n < listed then listed = n; next_()                            -- the mail is gone from the list
+      elseif not mailFailed and ((mailTaken and not asked.all) or not there(asked.what)) then
+        got[asked.what], asked, tries = true, nil, 0
+        if not thing() then                                             -- that was the last of it
+          if not got.refused then listed = listed - 1 end
+          next_()
+        end
       elseif mailFailed or now - asked.t > MAIL_WAIT then
+        if tries >= 2 then
+          refused, tries = refused + 1, 0
+          got[asked.what], got.refused = true, true
+        else again = now + MAIL_RETRY end
         mailFailed, asked = false, nil
-        if tries >= 2 then refused = refused + 1; next_() else again = now + MAIL_RETRY end
         return false
-      else
-        if left ~= asked.left then asked.left, asked.t = left, now end  -- one of several items came
-        return false
-      end
+      else return false end
     end
     if now < again then return false end
-    if i > n then i = n end
+    if i > n then i, got, tries = n, {}, 0 end
     while i >= 1 and not (only and i < only) do
-      local _, _, _, _, money, cod, _, items = GetInboxHeaderInfo(i)
-      if (cod or 0) == 0 and ((money or 0) > 0 or (items or 0) > 0) and (not want or want(i)) then
-        if (items or 0) > 0 and bagsFull() then
+      local cod = select(6, GetInboxHeaderInfo(i))
+      local what = (cod or 0) == 0 and (next(got) or not want or want(i)) and thing()
+      if what then
+        if what ~= "money" and bagsFull() then
           if ns.say then ns.say("bags are full; the rest of the mail stays.") end
           return finish()
         end
         tries, mailFailed, mailTaken = tries + 1, false, false
-        asked = { one = (money or 0) == 0 and items == 1 or (items or 0) == 0, left = (money or 0) + (items or 0), t = now }
-        takeOne(i, tries > 1)
+        asked = { what = what, all = tries > 1 and what ~= "money", t = now }
+        takeThing(i, what, tries > 1)
         return false
       end
       next_()
@@ -645,13 +691,20 @@ end
 
 local f = CreateFrame("Frame")
 for _, e in ipairs({ "BANKFRAME_OPENED", "BANKFRAME_CLOSED", "MAIL_SHOW", "MAIL_CLOSED", "MAIL_INBOX_UPDATE",
-                     "MAIL_SEND_SUCCESS", "MAIL_SUCCESS", "MAIL_FAILED", "MERCHANT_SHOW", "MERCHANT_CLOSED", "BAG_UPDATE_DELAYED",
+                     "MAIL_SEND_SUCCESS", "MAIL_SUCCESS", "MAIL_FAILED", "UI_ERROR_MESSAGE", "MERCHANT_SHOW", "MERCHANT_CLOSED", "BAG_UPDATE_DELAYED",
                      "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" }) do
   pcall(f.RegisterEvent, f, e)
 end
-f:SetScript("OnEvent", function(_, event, arg)
+f:SetScript("OnEvent", function(_, event, arg, arg2)
+  if event == "UI_ERROR_MESSAGE" then      -- (type, text): logged while the mailbox is open, nothing else to do
+    if ctx.mail then pcall(mailLog, "error", arg, arg2) end
+    return
+  end
   event = ns.Interaction(event, arg)
   if not event then return end
+  if event == "MAIL_SHOW" or event == "MAIL_SUCCESS" or event == "MAIL_FAILED" then
+    pcall(mailLog, event, arg, arg2, event == "MAIL_SHOW" and date("%d %H:%M:%S") or nil)
+  end
   if event == "BANKFRAME_OPENED" then ctx.bank = true
   elseif event == "BANKFRAME_CLOSED" then ctx.bank = false; if jobName == "taking from the bank" or jobName == "putting reagents in the bank" then stop() end
   elseif event == "MAIL_SHOW" then ctx.mail = true

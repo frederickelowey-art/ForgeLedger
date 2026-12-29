@@ -235,6 +235,11 @@ that context.
   CheckInbox waits while mail is opened or sent (as TSM on Forever). Repeated requests had also logged gold from players as
   income more than once. The inbox scan reads each invoice once (was 1,275 reads for 50 mails). Simulated mailbox, list 0.3 s
   behind: 23 s and 53 errors -> 10 s and 1 (a planted refusal). Not run in game; that the list lags is inferred from the error.
+  1.89.0 (owner: still erroring and slow with 1.88.0): the saved data showed every sale's gold taken at 15:23 while ten kinds of
+  expired items sat in the mail over an hour later, with only 20 kinds of items in the bags: the server refuses the items,
+  probably AutoLootMailItem on them. Items are now taken one at a time (TakeInboxItem, as the game's Open All); a refused one is
+  tried once more TSM's way (GetInboxText, then AutoLootMailItem), then left. Not confirmed in game. Every mail request (any
+  addon's), answer and red error at the mailbox goes to ForgeLedgerAccount.mailLog (last 300, written at /reload): read it first.
   Layer addons on Forever (looked into for the owner, 28 Dec 2026; no swap addon of ours built yet): LayerSwap (All Rights
   Reserved; its licence also forbids working round its rules), Layer Anarchy (GPL-3.0), VoidLayer (MIT). All swap by a
   host's group invite; 10 moves per zone and hour. Population: only players seen near you (nameplates, target, mouseover),
