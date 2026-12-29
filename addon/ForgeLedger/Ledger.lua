@@ -477,14 +477,23 @@ end
 -- the same hour, e.g. several of one item posted at one price), which of them it is in the inbox: they used to
 -- count once (1.47.5). Called for every mail when the inbox is read, and for each one just before Open all takes
 -- it. A sale whose item can't be named yet isn't marked as taken, so a later read tries again.
-function ns.TakeInvoice(i)
+-- `before` = { [key] = hours } of the mails above it, when all are read in one go (reading them again for every mail
+-- made 1,275 invoice reads of a full inbox, at every change).
+function ns.TakeInvoice(i, before)
   local a, now = acct(), time()
   local key, hour, itemName, bid, cut, n, sent = invoiceKey(i)
   if not key then return end
   local nth = 1
-  for j = 1, i - 1 do
-    local k2, h2 = invoiceKey(j)
-    if k2 == key and math.abs(h2 - hour) <= 1 then nth = nth + 1 end
+  if before then
+    local hours = before[key] or {}
+    before[key] = hours
+    for _, h2 in ipairs(hours) do if math.abs(h2 - hour) <= 1 then nth = nth + 1 end end
+    hours[#hours + 1] = hour
+  else
+    for j = 1, i - 1 do
+      local k2, h2 = invoiceKey(j)
+      if k2 == key and math.abs(h2 - hour) <= 1 then nth = nth + 1 end
+    end
   end
   local suffix = nth > 1 and ("#" .. nth) or ""
   for _, h in ipairs({ hour, hour - 1, hour + 1 }) do
@@ -511,7 +520,7 @@ end
 
 local function scanMail()
   if not GetInboxNumItems then return end
-  local mail = {}
+  local mail, before = {}, {}
   local a = acct()
   local now = time()
   for i = 1, GetInboxNumItems() do
@@ -519,7 +528,7 @@ local function scanMail()
       local ok, _, itemID, _, n = pcall(GetInboxItem, i, j)
       if ok and itemID then mail[itemID] = (mail[itemID] or 0) + (n or 1) end
     end
-    ns.TakeInvoice(i)
+    ns.TakeInvoice(i, before)
   end
   for k, t in pairs(a.seen) do
     if now - t > SEEN_DAYS * 86400 then a.seen[k] = nil end

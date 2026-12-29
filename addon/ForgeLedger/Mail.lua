@@ -495,8 +495,7 @@ local function buildInbox(p)
     r:SetScript("OnClick", function(self)
       local m = self.m
       if not m or ns.Mailing.busy() then return end
-      if C_Mail and C_Mail.IsCommandPending and C_Mail.IsCommandPending() then return end
-      ns.Mailing.takeOne(m.i)
+      ns.Mailing.open(nil, "opening mail", m.i)
     end)
     inbox.rows[k] = r
   end
@@ -1013,7 +1012,9 @@ local function build()
     if tick < 1 then return end
     tick = 0
     local now = GetTime()
-    if now - lastCheck >= CHECK_EVERY then
+    -- not while mail is being opened or sent (TSM holds its check back too): it's due again right after
+    if now - lastCheck >= CHECK_EVERY and not ns.Mailing.busy()
+       and not (C_Mail and C_Mail.IsCommandPending and C_Mail.IsCommandPending()) then
       lastCheck = now
       if CheckInbox then CheckInbox() end
     end

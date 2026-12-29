@@ -66,14 +66,14 @@ end
 
 -- ------------------------------------------------------------------ jobs
 -- a job is a list of steps; a step returns true when it's done, false to try again next tick
-local job, jobName, wait, jobMail = nil, nil, 0, false
+local job, jobName, wait, jobMail, jobTick = nil, nil, 0, false, 0.2
 
-local function run(name, steps, mail)
+local function run(name, steps, mail, tick)
   if job then
     if ns.say then ns.say("still busy: " .. jobName .. ".") end
     return
   end
-  job, jobName, wait, jobMail = steps, name, 0, mail and true or false
+  job, jobName, wait, jobMail, jobTick = steps, name, 0, mail and true or false, tick or 0.2
   ns.RefreshHelper()
 end
 
@@ -82,7 +82,7 @@ runner:SetScript("OnUpdate", function(_, e)
   if not job then return end
   wait = wait - e
   if wait > 0 then return end
-  wait = 0.2
+  wait = jobTick
   local step = job[1]
   if not step then
     job, jobName = nil, nil
@@ -296,47 +296,84 @@ local function putAway()
 end
 
 -- take the gold and items from one mail (not cash on delivery), recording auction invoices first and
--- gold from players as income
-local function takeOne(i)
+-- gold from players as income (not again when a refused mail is asked for once more)
+local function takeOne(i, again)
   local _, _, sender, _, money, cod, _, items, _, _, _, canReply = GetInboxHeaderInfo(i)
   if (cod or 0) > 0 or ((money or 0) == 0 and (items or 0) == 0) then return false end
   ns.TakeInvoice(i)
   local kind = GetInboxInvoiceInfo(i)
-  if not kind and canReply and (money or 0) > 0 and sender then
+  if not again and not kind and canReply and (money or 0) > 0 and sender then
     ns.RecordMoney("income", "Money Transfer", money, sender)
   end
   if (items or 0) > 0 then AutoLootMailItem(i) else TakeInboxMoney(i) end
   return true
 end
 
--- open (take everything from) each mail that `want(i)` accepts, last first; all of them without it
-local function openAll(want, label)
-  local free = 0
+-- open (take everything from) each mail that `want(i)` accepts, last first; all of them without it; `only` = just
+-- that one. Goes down the list once and waits for each mail to be emptied before the next (1.88.0): looking for the
+-- last full mail after every take asked for a mail again while the game still listed it, and the server answers
+-- that with "Internal mail database error". From the end down, a mail that disappears doesn't move the ones to come.
+local MAIL_WAIT, MAIL_GONE, MAIL_RETRY = 6, 0.5, 1.5   -- s without any answer; for an emptied mail to go; after a refusal
+local mailFailed, mailTaken = false, false              -- MAIL_FAILED / MAIL_SUCCESS since the last request
+local function openAll(want, label, only)
   local function bagsFull()
-    free = 0
     for _, bag in ipairs((ns.Containers())) do
       local f, family = C_Container.GetContainerNumFreeSlots(bag)
-      if (family or 0) == 0 then free = free + (f or 0) end
-    end
-    return free == 0
-  end
-  local step
-  step = function()
-    if C_Mail and C_Mail.IsCommandPending and C_Mail.IsCommandPending() then return false end
-    for i = GetInboxNumItems(), 1, -1 do
-      local _, _, sender, _, money, cod, _, items = GetInboxHeaderInfo(i)
-      if (cod or 0) == 0 and ((money or 0) > 0 or (items or 0) > 0) and (not want or want(i)) then
-        if (items or 0) > 0 and bagsFull() then
-          if ns.say then ns.say("bags are full; the rest of the mail stays.") end
-          return true
-        end
-        takeOne(i)
-        return false     -- the same step again for the next mail
-      end
+      if (family or 0) == 0 and (f or 0) > 0 then return false end
     end
     return true
   end
-  run(label or "opening mail", { step }, true)
+  local i = only or GetInboxNumItems()
+  local asked                -- the request being waited for: { one = a single thing in it, left, t = last change, emptied }
+  local tries, again, refused = 0, 0, 0
+  local listed = GetInboxNumItems()        -- how many the list has once every mail taken so far has left it
+  local function next_() i, tries, asked = i - 1, 0, nil end
+  local function finish()
+    if refused > 0 and ns.say then
+      ns.say(refused .. (refused == 1 and " mail" or " mails") .. " couldn't be opened (the server refused); the rest is done.")
+    end
+    return true
+  end
+  run(label or "opening mail", { function()
+    if C_Mail and C_Mail.IsCommandPending and C_Mail.IsCommandPending() then return false end
+    local now, n = GetTime(), GetInboxNumItems()
+    if asked then
+      local _, _, _, _, money, _, _, items = GetInboxHeaderInfo(i)
+      local left = (money or 0) + (items or 0)
+      if mailTaken and asked.one and not mailFailed then                -- the server says so; the list may lag behind
+        listed = listed - 1; next_()
+      elseif n < listed then listed = n; next_()                        -- taken, and gone from the list
+      elseif left == 0 then                                             -- emptied: a letter stays, others go in a moment
+        asked.emptied = asked.emptied or now
+        if now - asked.emptied < MAIL_GONE then return false end
+        next_()
+      elseif mailFailed or now - asked.t > MAIL_WAIT then
+        mailFailed, asked = false, nil
+        if tries >= 2 then refused = refused + 1; next_() else again = now + MAIL_RETRY end
+        return false
+      else
+        if left ~= asked.left then asked.left, asked.t = left, now end  -- one of several items came
+        return false
+      end
+    end
+    if now < again then return false end
+    if i > n then i = n end
+    while i >= 1 and not (only and i < only) do
+      local _, _, _, _, money, cod, _, items = GetInboxHeaderInfo(i)
+      if (cod or 0) == 0 and ((money or 0) > 0 or (items or 0) > 0) and (not want or want(i)) then
+        if (items or 0) > 0 and bagsFull() then
+          if ns.say then ns.say("bags are full; the rest of the mail stays.") end
+          return finish()
+        end
+        tries, mailFailed, mailTaken = tries + 1, false, false
+        asked = { one = (money or 0) == 0 and items == 1 or (items or 0) == 0, left = (money or 0) + (items or 0), t = now }
+        takeOne(i, tries > 1)
+        return false
+      end
+      next_()
+    end
+    return finish()
+  end }, true, 0.05)      -- it waits for the server's answers itself
 end
 
 -- steps that mail `list` (bag stacks) to `to`, ATTACHMENTS_MAX_SEND a mail, and `money` with the first
@@ -391,8 +428,7 @@ end
 
 -- for the mail window (Mail.lua)
 ns.Mailing = {
-  open = openAll,                                    -- (want(i), label)
-  takeOne = takeOne,
+  open = openAll,                                    -- (want(i), label, only)
   sendReagents = sendToAlts,
   reagentPlan = toSend,                              -- { [alt] = { stack } }, stacks
   send = function(to, list, subject, money, label)   -- bag stacks and/or copper to one character
@@ -531,7 +567,7 @@ local function rows()
   if ctx.mail and not (ns.MailWindowShown and ns.MailWindowShown()) then
     local n = mailWaiting()
     out[#out + 1] = { label = n > 0 and ("Open all mail (" .. n .. ")") or "No mail to open",
-      usable = n > 0, action = openAll,
+      usable = n > 0, action = function() openAll() end,
       tip = "Takes the gold and items from every mail (not cash on delivery). Auction sales go into your history first." }
     local plan, stacksN = toSend()
     local names = {}
@@ -609,7 +645,7 @@ end
 
 local f = CreateFrame("Frame")
 for _, e in ipairs({ "BANKFRAME_OPENED", "BANKFRAME_CLOSED", "MAIL_SHOW", "MAIL_CLOSED", "MAIL_INBOX_UPDATE",
-                     "MAIL_SEND_SUCCESS", "MAIL_FAILED", "MERCHANT_SHOW", "MERCHANT_CLOSED", "BAG_UPDATE_DELAYED",
+                     "MAIL_SEND_SUCCESS", "MAIL_SUCCESS", "MAIL_FAILED", "MERCHANT_SHOW", "MERCHANT_CLOSED", "BAG_UPDATE_DELAYED",
                      "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" }) do
   pcall(f.RegisterEvent, f, e)
 end
@@ -623,7 +659,9 @@ f:SetScript("OnEvent", function(_, event, arg)
   elseif event == "MERCHANT_SHOW" then ctx.merchant = true
   elseif event == "MERCHANT_CLOSED" then ctx.merchant = false; if jobName == "selling junk" or jobName == "buying reagents" then stop() end
   elseif event == "MAIL_SEND_SUCCESS" then ns.sentAt = nil
+  elseif event == "MAIL_SUCCESS" then mailTaken = true
   elseif event == "MAIL_FAILED" then
+    mailFailed = true
     if jobMail and ns.sentAt then ns.sentAt = nil; stop(); ClearSendMail(); if ns.say then ns.say("a mail failed; sending stopped.") end end
   end
   if H and H.pending then return end

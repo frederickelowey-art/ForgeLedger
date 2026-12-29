@@ -229,6 +229,12 @@ that context.
   mined within 3 min in one stay with the groups in the TMB addon (read from the owner's install; its licence forbids
   passing them on; they come from a Classic server database, unproven for Forever). ~20 such pairs with none in one group =
   about 1% luck. `/forgeledger veins` = the count in game. Run here with stubbed game calls, not in game yet.
+  1.88.0 (owner: "Internal mail database error" and slow mail opening): Open Mail (Helpers.lua openAll) looked for the last full
+  mail after every take, so it asked again for one the game still listed; the server refuses that. Now it goes down the list
+  once, moves on at MAIL_SUCCESS (single gold / item) or when the mail is emptied, asks a refused one once more, and Mail.lua's
+  CheckInbox waits while mail is opened or sent (as TSM on Forever). Repeated requests had also logged gold from players as
+  income more than once. The inbox scan reads each invoice once (was 1,275 reads for 50 mails). Simulated mailbox, list 0.3 s
+  behind: 23 s and 53 errors -> 10 s and 1 (a planted refusal). Not run in game; that the list lags is inferred from the error.
   Layer addons on Forever (looked into for the owner, 28 Dec 2026; no swap addon of ours built yet): LayerSwap (All Rights
   Reserved; its licence also forbids working round its rules), Layer Anarchy (GPL-3.0), VoidLayer (MIT). All swap by a
   host's group invite; 10 moves per zone and hour. Population: only players seen near you (nameplates, target, mouseover),
