@@ -8,7 +8,7 @@ import os
 import time
 from pathlib import Path
 
-from . import engine, everlook, orespots, seemeta, umbral, whatstraining, zephras
+from . import engine, everlook, orespots, seemeta, tkgg, umbral, whatstraining, zephras
 from .blizzard import BlizzardClient
 
 PROFESSIONS = dict(zephras.PROFESSIONS)  # name -> skill line id (Blizzard, Zephras)
@@ -105,6 +105,7 @@ DEFAULT_SETTINGS = {
     "character": "",
     "use_umbral": True,
     "use_everlook": True,
+    "use_hourly": True,
     "character_synced": None,
     "update_token": "",
     "vendor_items": {str(k): v for k, v in DEFAULT_VENDOR_ITEMS.items()},
@@ -691,49 +692,131 @@ def _update_prices(settings, progress=print, bz=None) -> dict:
             progress(f"Umbral Market history skipped: {e}")
     if settings.get("use_everlook", True):
         try:
-            update_sold(settings, progress, neutral=(neutral or {}).get("house_id"))
+            update_sold(settings, progress)
         except Exception as e:
             progress(f"EverlookDB sales skipped: {e}")
+    if settings.get("use_hourly", True):
+        try:
+            update_hourly(settings, settings["house_id"], data, tracked, progress)
+            if neutral and neutral.get("house_id"):
+                update_hourly(settings, neutral["house_id"], neutral, None, progress)
+        except Exception as e:
+            progress(f"Missed hours skipped: {e}")
     return data
 
 
-SOLD_EVERY = 20 * 3600          # once a day (owner's ask, 1.93.0); each download replaces the last
+SOLD_EVERY = 20 * 3600          # once a day; each download replaces the last
 SOLD_RETRY = 2 * 3600
-SOLD_STALE = 3 * 86400          # an older list fills no gaps
 
 
 def load_sold(house) -> dict:
-    """{"ts", "hours", "sold": {item id: a day}} of one house (everlook.fetch), {} without one"""
+    """{"ts", "hours", "sold": {item id: a day}} of your house (everlook.fetch), {} without one. For dropped gear's
+    tooltips only: a weekly average, so it takes no part in the sales rates (owner, 1.94.0)."""
     return (_load("sold.json", {}).get("houses") or {}).get(str(house)) or {}
 
 
-def fill_rates(settings, house, now: float | None = None) -> dict | None:
-    """{item id: sold a day} to fill the hours our scans missed; an item not in it sold under about three times in the
-    week. None without a fresh list."""
-    d = load_sold(house) if house and settings.get("use_everlook", True) else {}
-    return d["sold"] if d.get("sold") and (now or time.time()) - d["ts"] < SOLD_STALE else None
+def update_sold(settings, progress=print, fetch=everlook.fetch) -> None:
+    """What sells a day at your house, every item (fl/everlook.py). After a failure the last list stays, and it's tried
+    again after SOLD_RETRY."""
+    house, now = str(int(settings["house_id"])), time.time()
+    old = load_sold(house)
+    if now - (old.get("ts") or 0) < SOLD_EVERY or now - (old.get("tried") or 0) < SOLD_RETRY:
+        return
+    try:
+        new = {"ts": now, **fetch(settings.get("region", "us"), int(house), settings.get("faction", "Horde"))}
+        progress(f"EverlookDB: sales a day for {len(new['sold'])} items")
+    except Exception as e:
+        new = {**old, "tried": now}
+        progress(f"EverlookDB sales skipped: {e}")
+    _save("sold.json", {"houses": {house: new}})
 
 
-def update_sold(settings, progress=print, fetch=everlook.fetch, neutral=None) -> None:
-    """What sells a day at your house and the neutral one, every item (fl/everlook.py). After a failure the last list
-    stays, and it's tried again after SOLD_RETRY."""
-    wanted = {str(int(settings["house_id"])): settings.get("faction", "Horde")}
-    if neutral:
-        wanted[str(int(neutral))] = "Neutral"
-    houses = {k: v for k, v in (_load("sold.json", {}).get("houses") or {}).items() if k in wanted}
-    now = time.time()
-    for house, faction in wanted.items():
-        old = houses.get(house) or {}
-        if now - (old.get("ts") or 0) < SOLD_EVERY or now - (old.get("tried") or 0) < SOLD_RETRY:
-            continue
-        try:
-            got = fetch(settings.get("region", "us"), int(house), faction)
-            houses[house] = {"ts": now, **got}
-            progress(f"EverlookDB: sales a day for {len(got['sold'])} items (house {house})")
-        except Exception as e:
-            houses[house] = {**old, "tried": now}
-            progress(f"EverlookDB sales of house {house} skipped: {e}")
-        _save("sold.json", {"houses": houses})
+# ---- the hours our scans missed (fl/tkgg.py), kept in our own format: sales rows [time, units, unit price] and observed
+# hours, per house in hourly.json for HOURLY_DAYS. "slots": {hour: [snapshot time, kind]}, kind 1 = we missed it (it fills
+# every item), 0 = we scanned it (it fills only items we don't follow), -1 = tk.gg has nothing either. "gone": {item:
+# [times]} for items that had sold lately but were sold out at the download: those hours are unknown for them.
+HOURLY = "hourly.json"
+HOURLY_DAYS = 8
+HOURLY_EVERY = 20 * 3600        # a day's download, with some overlap
+HOURLY_LEAST = 3 * 3600         # sooner when hours were missed since (the PC was off); they ask for an hour at least
+
+
+def load_hourly(house) -> dict:
+    return _load(HOURLY, {}).get(str(house)) or {}
+
+
+def _scanned(observed: list, t: int) -> bool:
+    """Did our own scans cover the hour up to the snapshot of time t? Our times are when we read a snapshot, minutes
+    after it was made, so they're set back to it first."""
+    got = 0
+    for end, gap in observed:
+        end -= (end - t) % 3600
+        got += max(0, min(end, t) - max(end - gap * 3600, t - 3600))
+    return got >= 1800
+
+
+def hourly_due(data: dict, observed: list, now: float) -> bool:
+    last = max(data.get("ts") or 0, data.get("tried") or 0)
+    if now - last < HOURLY_LEAST:
+        return False
+    if now - (data.get("ts") or 0) >= HOURLY_EVERY:
+        return True
+    first = data["ts"] - 24 * 3600                       # the latest snapshot time, stepped back to now - 24 h
+    t = max((s[0] for s in data["slots"].values()), default=first)
+    t += (now - 1800 - t) // 3600 * 3600                 # the newest snapshot they can have by now
+    return any(str(int(x // 3600)) not in data["slots"] and not _scanned(observed, x)
+               for x in (t - 3600 * k for k in range(24)))
+
+
+def update_hourly(settings, house, own: dict, followed=None, progress=print, fetch=tkgg.fetch, now=None) -> None:
+    """Fill the hours our scans of a house missed. own: its record (prices.json / prices_neutral.json). followed: the items
+    our scans follow there, None for all."""
+    now = now or time.time()
+    data, observed = load_hourly(house), own.get("observed") or []
+    if not hourly_due(data, observed, now):
+        return
+    keep = now - HOURLY_DAYS * 86400
+    slots = {h: s for h, s in (data.get("slots") or {}).items() if s[0] >= keep}
+    sales = {i: r for i, r in ((i, [x for x in r if x[0] >= keep]) for i, r in (data.get("sales") or {}).items()) if r}
+    gone = {i: r for i, r in ((i, [x for x in r if x >= keep]) for i, r in (data.get("gone") or {}).items()) if r}
+    new = {"ts": data.get("ts"), "tried": now}
+    try:
+        got = fetch(settings.get("region", "us"), int(house))
+        fresh = []
+        for k, t in enumerate(got["times"]):
+            h = str(int(t // 3600))
+            if h in slots and slots[h][1] != -1:
+                continue
+            kind = -1 if not got["known"][k] else 0 if _scanned(observed, t) else 1
+            slots[h] = [t, kind]
+            if kind == 1 or (kind == 0 and followed is not None):
+                fresh.append((k, t, kind))
+        absent = {i for i in {*(own.get("sales") or {}), *sales} if int(i) not in got["ids"]}
+        for k, t, kind in fresh:
+            for iid, (unit, units) in got["sold"].items():
+                if units[k] and (kind == 1 or iid not in followed):
+                    sales.setdefault(str(iid), []).append([t, units[k], unit])
+            for i in absent:
+                if kind == 1 or int(i) not in followed:
+                    gone.setdefault(i, []).append(t)
+        new["ts"] = now
+        progress(f"auctionhouse.tk.gg: {sum(k == 1 for *_, k in fresh)} missed hours filled (house {house})")
+    except Exception as e:
+        progress(f"Missed hours of house {house} skipped: {e}")
+    _save(HOURLY, {**_load(HOURLY, {}), str(house): {**new, "slots": slots, "sales": sales, "gone": gone}})
+
+
+def with_hourly(settings, prices: dict, house) -> dict:
+    """A house's sales and observed hours with the missed hours filled in, for demand_for / observed_hours / sale_scans."""
+    d = load_hourly(house) if house and settings.get("use_hourly", True) else {}
+    if not d.get("slots"):
+        return prices
+    sales = dict(prices.get("sales") or {})
+    for i, rows in d["sales"].items():
+        sales[i] = sales.get(i, []) + rows
+    return {"sales": sales, "gone": d["gone"],
+            "observed": (prices.get("observed") or []) + [[t, 1.0] for t, kind in d["slots"].values() if kind == 1],
+            "around": [[t, 1.0] for t, kind in d["slots"].values() if kind >= 0]}
 
 
 def load_umbral() -> dict:
@@ -818,13 +901,13 @@ def observed_hours(prices: dict, now: float, days: int = 7) -> float:
     return sum(g for t, g in prices.get("observed", []) if t >= cutoff)
 
 
-def demand_for(prices: dict, item_id, now: float | None = None, days: int = 7, fill: dict | None = None,
-               scanned: bool = True) -> dict:
-    """fill: fill_rates of the same house. scanned False: our scans don't follow this item, so it's all filled."""
+def demand_for(prices: dict, item_id, now: float | None = None, days: int = 7, scanned: bool = True) -> dict:
+    """prices: a house's record, or with_hourly's. scanned False: our scans don't follow this item, only tk.gg does."""
     now = now or time.time()
-    return engine.demand(prices.get("sales", {}).get(str(item_id), []),
-                         observed_hours(prices, now, days) if scanned else 0, now, days,
-                         None if fill is None else fill.get(str(item_id), 0.0))
+    hours = observed_hours(prices if scanned else {"observed": prices.get("around") or []}, now, days)
+    cut = now - days * 86400
+    hours -= sum(1 for t in (prices.get("gone") or {}).get(str(item_id), ()) if t >= cut)
+    return engine.demand(prices.get("sales", {}).get(str(item_id), []), hours, now, days)
 
 
 def sale_scans(prices: dict, item_id, now: float, days: int = 7) -> int:

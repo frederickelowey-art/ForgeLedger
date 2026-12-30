@@ -1,7 +1,6 @@
 """How many of each item sell a day at your auction house, from EverlookDB (https://everlookdb.com/sales.html). Their
 server compares Blizzard's snapshots every hour, day and night, so its seven days have no gaps, unlike scans made while
-this PC is on, and it covers every item, not just crafting ones (1.92.0, for dropped gear's tooltips; 1.93.0 fills the
-hours our own scans missed). An estimate: listings
+this PC is on, and it covers every item, not just crafting ones (1.92.0, for dropped gear's tooltips). An estimate: listings
 that may have run out are never counted as sold, but one taken down early can be. No key needed; one request a house."""
 from __future__ import annotations
 

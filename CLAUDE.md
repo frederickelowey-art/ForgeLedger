@@ -408,16 +408,20 @@ that context.
   the vendor price in the tooltip instead of auction prices (Tooltip.lua slowGear; gear with a recipe is exempt). The rate
   is EverlookDB's (`fl/everlook.py`, sold.json daily, `ForgeLedgerSold` in Data.lua): seven days of hourly snapshots with
   no gaps, one keyless request a house (keys US-B113-Horde / US-B116-Neutral), every item; our own Horde scans track crafting
-  items only. 1.93.0 (owner's decision: our scans primary, a daily download fills
-  the gaps): a rate = our units over the scanned hours + EverlookDB's rate for the rest of the 168 h (engine.demand fill,
-  store.fill_rates, both houses in sold.json, one download a house a day replacing the last, stale after 3 days); items we
-  don't scan use its rate alone; arbitrage counts an item it lists (3+ sales a week) as measured. Files: `_save` writes
+  items only. 1.94.0 (owner's decision: our scans primary, the
+  hours they missed filled by hourly data in our own format, no weekly averages): `fl/tkgg.py`, auctionhouse.tk.gg's overview
+  (one keyless request a house, units sold per item in each of the last 24 hours; at most hourly, they ask) becomes sales rows
+  [time, units, unit price] and observed hours in hourly.json, 8 days (store.update_hourly / with_hourly; slot kinds
+  1 missed / 0 scanned, used only for items our scans don't follow / -1 none there). Fetched every 20 h, or 3 h after the last
+  when hours were missed (PC off). Off for over 24 h: the older hours stay unknown and aren't counted. Items sold out at the
+  download aren't in it ("gone"): those hours are unknown for them. Price = the item's 24 h average there. Checked 29 Dec: in 10
+  hours both had, the median item's count is the same (1.0) on both houses. EverlookDB (weekly averages) is only for the gear
+  tooltip. 1.93.0: Files: `_save` writes
   without padding (settings.json excepted), sales are one row per scan and price for 14 days (merge_sales), history without
   repeats within the hour (thin_history): prices.json was 75 MB after 12 days, the app used 615 MB. Measured 29 Dec: of the units
   leaving house 113 in a day 56% of commodities and 71% of gear had run out (neutral 61% / 82%), 35% / 9% sold, 9% / 20% taken
   down (auctionhouse.tk.gg, 24 h of hourly flows a house in one request, item history one at a time). engine.detect_sales
-  already skips what could have run out. Our Horde rates are a median 1.4x tk.gg's and 1.6-2x EverlookDB's, neutral 1.1x /
-  1.6-2.2x. TSM's figures come from its users' own sales mail, not from snapshots, so expiries and cancels can't enter. Scans lean to the evening (two thirds of the hours; ~24% more neutral sales an hour then).
+  already skips what could have run out. Our Horde rates are a median 1.6-2x EverlookDB's, neutral 1.6-2.2x. TSM's figures come from its users' own sales mail, not from snapshots, so expiries and cancels can't enter. Scans lean to the evening (two thirds of the hours; ~24% more neutral sales an hour then).
   1.47.0 (owner's ask): the
   Flips tab (fl/flips.py): auction sales paired FIFO with earlier auction purchases of the same item (any
   character, bought <= 30 days before); gain = sale x (1 - that house's cut) - cost; deposits lost on expired

@@ -457,19 +457,16 @@ def detect_sales(prev: list[list], cur: list[list], gap_hours: float, reposts: b
     return sold
 
 
-def demand(sales_log: list[list], observed_hours: float, now: float, days: int = 7, fill: float | None = None) -> dict:
-    """Summarise [ts, units, unit_price] sale events over the last `days` days. fill: sold a day according to EverlookDB;
-    it counts for the hours our scans missed (owner's ask, 1.93.0), ours for the hours they saw ("own_per_day")."""
+def demand(sales_log: list[list], observed_hours: float, now: float, days: int = 7) -> dict:
+    """Summarise [ts, units, unit_price] sale events over the last `days` days."""
     cutoff = now - days * 86400
     recent = [s for s in sales_log if s[0] >= cutoff]
     units = sum(s[1] for s in recent)
     hours = min(observed_hours, days * 24)
     avg = round(sum(s[1] * s[2] for s in recent) / units) if units else None
-    own = (units / hours * 24) if hours >= 1 else None
     return {
         "units": units,
-        "per_day": own if fill is None else units / days + fill * (1 - hours / (days * 24)),
-        "own_per_day": own,
+        "per_day": (units / hours * 24) if hours >= 1 else None,
         "avg_price": avg,
         "last_sale": max((s[0] for s in recent), default=None),
         "hours": hours,

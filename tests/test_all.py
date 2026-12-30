@@ -15,7 +15,7 @@ from fl import engine, seemeta, store  # noqa: E402
 from fl.blizzard import BlizzardClient  # noqa: E402
 
 store.DEFAULT_SETTINGS["use_umbral"] = False  # no network in tests; Umbral is tested with a fake
-store.DEFAULT_SETTINGS["use_everlook"] = False
+store.DEFAULT_SETTINGS["use_everlook"] = store.DEFAULT_SETTINGS["use_hourly"] = False
 
 HOUSES = [{"id": 110, "name": "Alliance Auction House"}, {"id": 111, "name": "Alliance Auction House"},
           {"id": 113, "name": "Horde Auction House"}, {"id": 114, "name": "Horde Auction House"},
@@ -1670,25 +1670,13 @@ class EverlookTests(unittest.TestCase):
         store.update_sold(s, lambda m: None, fetch)
         self.assertEqual(calls, [("us", 113, "Horde")])
         tries = []
-        for _ in range(2):                                        # a failure: one try, and the other house stays
-            store.update_sold(s, lambda m: None, lambda *a: tries.append(a) or 1 / 0, neutral=116)
-        self.assertEqual(tries, [("us", 116, "Neutral")])
+        old = store._load("sold.json", {})
+        old["houses"]["113"]["ts"] -= 86400
+        store._save("sold.json", old)
+        for _ in range(2):                                        # a failure: one try, and the last list stays
+            store.update_sold(s, lambda m: None, lambda *a: tries.append(a) or 1 / 0)
+        self.assertEqual(tries, [("us", 113, "Horde")])
         self.assertEqual(store.load_sold(113)["sold"], {"1": 2})
-        on = {"use_everlook": True}
-        self.assertEqual(store.fill_rates(on, 113), {"1": 2})
-        self.assertIsNone(store.fill_rates(on, 116))
-        self.assertIsNone(store.fill_rates(on, 113, time.time() + 4 * 86400))      # too old to fill gaps
-
-    def test_fills_only_the_hours_missed(self):
-        now = 86400 * 20000
-        prices = {"sales": {"1": [[now - 3600, 14, 100]]}, "observed": [[now - 3600 * k, 1] for k in range(84)]}
-        own = store.demand_for(prices, 1, now)
-        self.assertAlmostEqual(own["per_day"], 4)                 # 14 in 84 h
-        both = store.demand_for(prices, 1, now, fill={"1": 6.0})
-        self.assertAlmostEqual(both["per_day"], 2 + 3)            # 14 sold in our half of the week + 6 a day in the other
-        self.assertAlmostEqual(both["own_per_day"], 4)
-        self.assertAlmostEqual(store.demand_for(prices, 1, now, fill={})["per_day"], 2)
-        self.assertAlmostEqual(store.demand_for(prices, 2, now, fill={"2": 6.0}, scanned=False)["per_day"], 6)
 
     def test_small_files_say_the_same(self):
         log = [[100, 2, 50], [100, 3, 50], [100, 1, 60], [10, 9, 50]]
@@ -1696,6 +1684,68 @@ class EverlookTests(unittest.TestCase):
         rows = [[0, 5, 6, 7], [1200, 5, 6, 7], [2400, 5, 6, 7], [3600, 5, 6, 7], [4800, 4, 6, 7], [6000, 4, 6, 7]]
         self.assertEqual([r[0] for r in engine.thin_history(rows, 0)], [0, 3600, 4800, 6000])
         self.assertEqual([r[0] for r in engine.thin_history(rows, 3600)], [3600, 4800, 6000])
+
+
+class HourlyTests(unittest.TestCase):
+    T = 1798586100                                                # a snapshot at :15
+
+    def answer(self, **more):
+        v = [0] * 24
+        v[23], v[10], v[5] = 4, 6, 2
+        return {"t": self.T * 1000, "f": ["vol24", "value24"], "items": [
+            {"id": 1, "o": [12, 1200], "v": v}, {"id": 2, "o": [12, 2400], "v": v},
+            {"id": 3, "o": [0, 0], "v": [0] * 7 + [None] + [0] * 16}], **more}
+
+    def got(self, d):
+        from fl import tkgg
+        return tkgg.fetch("us", 113, get=lambda u: d, least=1)
+
+    def test_fetch(self):
+        got = self.got(self.answer())
+        self.assertEqual((got["times"][-1], got["times"][0]), (self.T, self.T - 23 * 3600))
+        self.assertEqual(got["sold"][1][0], 100)                  # 1200 copper for 12
+        self.assertNotIn(3, got["sold"])
+        self.assertTrue(all(got["known"]))
+        for bad in ({"f": []}, {"items": []}, {"t": None}):
+            with self.assertRaises(RuntimeError):
+                self.got(self.answer(**bad))
+
+    def test_only_missed_hours_in_our_format(self):
+        store._save(store.HOURLY, {})
+        T, now = self.T, self.T + 600
+        # our scans read 6 minutes after each snapshot; they covered the last 12 hours, so slot 5 and 10 were missed
+        own = {"observed": [[T + 360 - 3600 * k, 1.0] for k in range(12)], "sales": {"1": [[T + 360, 5, 90]], "8": [[T, 1, 9]]}}
+        s, calls = {"region": "us", "use_hourly": True}, []
+
+        def fetch(*a):
+            calls.append(a)
+            return self.got(self.answer())
+        store.update_hourly(s, 113, own, {1, 8}, lambda m: None, fetch, now)
+        h = store.load_hourly(113)
+        self.assertEqual(h["sales"]["1"], [[T - 18 * 3600, 2, 100], [T - 13 * 3600, 6, 100]])     # not slot 23: we saw it
+        self.assertEqual(len(h["sales"]["2"]), 3)                 # not followed by our scans: every hour
+        both = store.with_hourly(s, own, 113)
+        self.assertAlmostEqual(store.observed_hours(both, now), 24)
+        self.assertAlmostEqual(store.demand_for(both, 1, now)["per_day"], 13)                     # 5 + 2 + 6 in 24 h
+        self.assertAlmostEqual(store.demand_for(both, 2, now, scanned=False)["per_day"], 12)
+        self.assertAlmostEqual(store.demand_for(both, 8, now)["hours"], 12)     # sold out then: only our own hours count
+        self.assertEqual(store.sale_scans(both, 1, now), 3)
+        self.assertEqual(len(own["sales"]["1"]), 1)               # our own record stays as it was
+        # nothing missed: not again until the next day; hours missed since: after three hours; the same hours don't count twice
+        scans = own["observed"] + [[T + 360 + 3600 * k, 1.0] for k in range(1, 20)]
+        self.assertFalse(store.hourly_due(h, scans, now + 5 * 3600))
+        self.assertTrue(store.hourly_due(h, own["observed"], now + 5 * 3600))
+        self.assertFalse(store.hourly_due(h, own["observed"], now + 2 * 3600))
+        self.assertTrue(store.hourly_due(h, scans, now + 21 * 3600))
+        store.update_hourly(s, 113, own, {1, 8}, lambda m: None, fetch, now + 21 * 3600)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(store.load_hourly(113)["sales"], h["sales"])
+        # a failure keeps what there was; a week on it's gone
+        store.update_hourly(s, 113, own, {1, 8}, lambda m: None, lambda *a: 1 / 0, now + 45 * 3600)
+        self.assertEqual(store.load_hourly(113)["sales"], h["sales"])
+        store.update_hourly(s, 113, own, {1, 8}, lambda m: None, lambda *a: 1 / 0, now + 10 * 86400)
+        self.assertEqual(store.load_hourly(113)["sales"], {})
+        self.assertIs(store.with_hourly({"use_hourly": False}, own, 113), own)
 
 
 class NeutralHouseTests(unittest.TestCase):

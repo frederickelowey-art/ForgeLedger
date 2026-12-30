@@ -29,7 +29,7 @@ from fl import farmview
 from fl import icons as icons_mod
 from fl import ledger as ledger_mod
 from fl import rares
-from fl import everlook, orespots, terrain as terrain_mod
+from fl import everlook, orespots, terrain as terrain_mod, tkgg
 from fl import umbral as umbral_mod
 from fl import zephras as zephras_mod
 from fl.ui import (BAD, BG, BORDER, DIM, GOLD, GOLD_SOFT, GOOD, MUTED, PANEL, PANEL_2, QUALITY,
@@ -639,12 +639,13 @@ class App(tk.Tk):
         prices = {int(k): dict(v) for k, v in self.prices.get("items", {}).items()}
         now = time.time()
         self.demand = {}
-        # our scans first; EverlookDB for the hours they missed and the items they don't follow (owner's ask, 1.93.0)
-        self.fill = store.fill_rates(self.settings, self.settings.get("house_id"), now)
+        # our scans, with the hours they missed filled in hour by hour from auctionhouse.tk.gg (owner's ask, 1.94.0)
+        self.sales_log = store.with_hourly(self.settings, self.prices, self.settings.get("house_id"))
         followed = store.tracked_items()
-        for k in set(self.prices.get("sales", {})) | set(self.fill or {}):
-            self.demand[k] = store.demand_for(self.prices, k, now, fill=self.fill, scanned=int(k) in followed)
-        self.track_hours = store.observed_hours(self.prices, now)
+        for k in self.sales_log.get("sales", {}):
+            self.demand[k] = store.demand_for(self.sales_log, k, now, scanned=int(k) in followed)
+        self.own_hours = store.observed_hours(self.prices, now)
+        self.track_hours = store.observed_hours(self.sales_log, now)
         self.tsm = self.umbral.get("tsm", {}) if self.umbral.get("house") == \
             self.settings.get("house_id") else {}
         self.week = self.umbral.get("week", {}) if self.tsm or self.umbral.get("house") == \
@@ -820,10 +821,10 @@ class App(tk.Tk):
         return self.tsm.get(str(r["recipe"]["item_id"]))
 
     def _own_ready(self):
-        return self.track_hours >= 24 or getattr(self, "fill", None) is not None
+        return self.track_hours >= 24
 
     def _per_day(self, r):
-        """Units sold per day: our own scans (the hours they missed filled from EverlookDB) once we have a day of them,
+        """Units sold per day: our own scans (the hours they missed filled in, see compute) once we have a day of them,
         else TSM's figure."""
         d, t = self._d(r), self._t(r)
         if self._own_ready():
@@ -984,8 +985,8 @@ class App(tk.Tk):
                         f"Best: {best['recipe']['name']}" if best else "Best profit / craft")
         h = self.track_hours
         if self._own_ready():
-            self.t_known.set(f"{h:.0f} h", GOOD, "of your own scans (7 days)" if self.fill is None else
-                             f"of your own scans, other {max(0, 168 - h):.0f} h EverlookDB")
+            self.t_known.set(f"{h:.0f} h", GOOD, "of your own scans (7 days)" if h - self.own_hours < 1 else
+                             f"of hourly sales (7 days), {self.own_hours:.0f} h your own scans")
         elif self.tsm:
             self.t_known.set("TSM", GOOD, f"sales data via Umbral · own scans {h:.0f} h")
         else:
@@ -1903,17 +1904,16 @@ class App(tk.Tk):
         dm, tsm = self._d(r), self._t(r)
         wk = self.week.get(str(rec["item_id"]))
         lines = []
+        extra = self.track_hours - self.own_hours
         if dm and dm["units"] and self.track_hours >= 12:
-            pd = dm["own_per_day"]
-            lines.append((f"Your scans: {dm['units']} sold" + (f" · {pd:.1f}/day" if pd else "")
+            pd = dm["per_day"]
+            lines.append((f"{'Hourly scans' if extra >= 1 else 'Your scans'}: {dm['units']} sold" + (f" · {pd:.1f}/day" if pd else "")
                           + f" · avg {engine.gold_short(dm['avg_price'])} · last {ago(dm['last_sale'])}",
                           GOOD))
         elif self.track_hours >= 12:
-            lines.append((f"Your scans: no sales seen in {self.track_hours:.0f} h", BAD))
-        if self.fill is not None:
-            miss = max(0, 168 - self.track_hours)
-            lines.append((f"EverlookDB: {self.fill.get(str(rec['item_id']), 0):,.1f}/day, for the {miss:.0f} h your scans "
-                          f"missed · together {self._per_day(r) or 0:,.1f}/day", TEXT))
+            lines.append((f"No sales seen in {self.track_hours:.0f} h of scans", BAD))
+        if extra >= 1:
+            lines.append((f"{self.own_hours:.0f} h of your scans + {extra:.0f} missed h from auctionhouse.tk.gg", MUTED))
         if tsm:
             rate = tsm.get("sale_rate")
             lines.append((f"TSM: {tsm.get('sold_per_day', 0):,.1f} sold/day per house"
@@ -2513,8 +2513,8 @@ class App(tk.Tk):
             self.neutral = store.load_neutral() if mt else {}
         n = self.neutral or {}
         now = time.time()
-        n_hours = store.observed_hours(n, now)
-        n_fill = store.fill_rates(self.settings, n.get("house_id"), now)
+        n_log = store.with_hourly(self.settings, n, n.get("house_id"))
+        n_hours = store.observed_hours(n_log, now)
         items = self.recipes.get("items", {})
         own = self.prices.get("history") or {}
         week = getattr(self, "week", None) or {}
@@ -2529,9 +2529,9 @@ class App(tk.Tk):
         def per_day(house, iid):
             if house == arbitrage.HORDE:
                 return self._item_per_day(iid)
-            if n_hours < 24 and n_fill is None:
+            if n_hours < 24:
                 return None          # under a day of neutral snapshots: not measured yet
-            return store.demand_for(n, iid, now, fill=n_fill)["per_day"]
+            return store.demand_for(n_log, iid, now)["per_day"]
 
         def sale_rate(house, iid):
             if house == arbitrage.HORDE:
@@ -2546,13 +2546,10 @@ class App(tk.Tk):
             return [[d, mn] for d, mn, _q, _m in addon_mod.daily_lows(own.get(str(iid), []), w.get("daily") or [],
                                                                      now)]
         def seen(house, iid):
-            # EverlookDB lists an item from about three sales in the week on, over every hour: that's a rate
-            if ((n_fill if house == arbitrage.NEUTRAL else self.fill) or {}).get(str(iid)):
-                return None
             if house == arbitrage.NEUTRAL:
-                return store.sale_scans(n, iid, now)
+                return store.sale_scans(n_log, iid, now)
             own_rate = self._own_ready() or (self.tsm.get(str(iid)) or {}).get("sold_per_day") is None
-            return store.sale_scans(self.prices, iid, now) if own_rate else None
+            return store.sale_scans(self.sales_log, iid, now) if own_rate else None
         return n, n_hours, vendor_sell, per_day, sale_rate, daily, seen
 
     def _arb_opps(self):
@@ -2639,9 +2636,9 @@ class App(tk.Tk):
         total = sum(o["profit"] for o in shown)
         self.ab_count.configure(text=f"  {len(shown):,} of {len(opps):,} gaps")
         src = "the in-game read" if self.prices.get("source") == "addon" else "Blizzard's snapshot"
-        filled = store.fill_rates(self.settings, n.get("house_id")) is not None
-        meas = (f"Neutral sales from {n_hours:,.0f} h of your own scans this week, the other {max(0, 168 - n_hours):,.0f} h "
-                f"filled from EverlookDB." if filled else
+        n_own = store.observed_hours(n, time.time())
+        meas = (f"Neutral sales measured over {n_hours:,.0f} h this week: {n_own:,.0f} h of your own scans, "
+                f"{n_hours - n_own:,.0f} missed h from auctionhouse.tk.gg." if n_hours >= 24 and n_hours - n_own >= 1 else
                 f"Neutral sales measured over {n_hours:,.0f} h." if n_hours >= 24 else
                 f"Neutral sales aren't measured yet ({n_hours:,.0f} h of snapshots; a day is needed), so Horde → "
                 f"Neutral trades are capped at what's listed there now and show \"no data\".")
@@ -4504,10 +4501,19 @@ class App(tk.Tk):
         erow.pack(fill="x", pady=(8, 0))
         ui.Chip(erow, "Use EverlookDB data", ui.CHIP["profit"], self.v_everlook, self.f,
                 lambda: self.save_settings(quiet=True)).pack(side="left")
-        elink = tk.Label(erow, text="sales in the hours your scans missed, daily · everlookdb.com ↗",
+        elink = tk.Label(erow, text="which dropped gear sells, for item tooltips · everlookdb.com ↗",
                          bg=PANEL, fg=MUTED, font=self.f.small, cursor="hand2")
         elink.pack(side="left", padx=10)
         elink.bind("<Button-1>", lambda e: webbrowser.open(everlook.HOME))
+        self.v_hourly = tk.BooleanVar(value=s.get("use_hourly", True))
+        hrow = tk.Frame(right, bg=PANEL)
+        hrow.pack(fill="x", pady=(8, 0))
+        ui.Chip(hrow, "Fill missed hours", ui.CHIP["profit"], self.v_hourly, self.f,
+                lambda: self.save_settings(quiet=True)).pack(side="left")
+        hlink = tk.Label(hrow, text="hourly sales while your PC was off · auctionhouse.tk.gg ↗",
+                         bg=PANEL, fg=MUTED, font=self.f.small, cursor="hand2")
+        hlink.pack(side="left", padx=10)
+        hlink.bind("<Button-1>", lambda e: webbrowser.open(tkgg.HOME))
 
         ui.Section(right, "In-game addon", self.f, "ForgeLedger").pack(fill="x", pady=(14, 6))
         label(right, "Reads the whole auction house each time you visit it (or reads wowfah "
@@ -4586,6 +4592,7 @@ class App(tk.Tk):
         s["character"] = ", ".join(s["characters"])
         s["use_umbral"] = bool(self.v_umbral.get())
         s["use_everlook"] = bool(self.v_everlook.get())
+        s["use_hourly"] = bool(self.v_hourly.get())
         s["update_token"] = self.v_token.get().strip()
         name = self.v_house.get()
         h = next((h for h in self.houses if self._house_label(h) == name), None)
