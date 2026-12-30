@@ -6,6 +6,7 @@ import json
 import re
 import os
 import time
+import urllib.error
 from pathlib import Path
 
 from . import engine, everlook, orespots, seemeta, tkgg, umbral, whatstraining, zephras
@@ -373,19 +374,38 @@ def leveling_due(now: float | None = None) -> bool:
 
 
 def load_ores() -> dict:
-    """{"updated", "source", "zones"} (orespots.parse); a list from before 1.95.0 held Classic's places: not used."""
+    """{"updated", "lists": {source: ...}} (fl/orespots.py); a list from before 1.95.0 held Classic's places: not used."""
     d = _load("ores.json", {})
-    return d if d.get("source") == orespots.SOURCE else {}
+    return d if d.get("lists") else {}
 
 
 def ores_due(now: float | None = None) -> bool:
-    return (now or time.time()) - (load_ores().get("updated") or 0) >= 86400
+    """Daily; hourly until Everloot's records have been read once."""
+    d = load_ores()
+    every = 86400 if not d or ((d["lists"].get("Everloot") or {"full": True}).get("full")) else 3700
+    return (now or time.time()) - (d.get("updated") or 0) >= every
 
 
-def update_ores(progress=print, fetch=orespots.fetch) -> dict:
-    """The places players saw ore in Forever, daily (the list grows); the list from before stays when it can't be read."""
+def update_ores(progress=print, sources=None, now=None) -> dict:
+    """The places players saw ore in Forever (the lists grow); one that can't be read stays as it was."""
     progress("Reading where ore comes up…")
-    ores = {"updated": time.time(), **fetch()}
+    now = now or time.time()
+    old = load_ores()
+    lists, day = dict(old.get("lists") or {}), dict(old.get("day") or {})
+    failed = []
+    for name, fetch in (sources or {orespots.SOURCE: lambda _old: orespots.fetch(), "EG Link": orespots.eg_link,
+                                    "Everloot": orespots.everloot}).items():
+        if name != "Everloot" and name in lists and now - (day.get(name) or 0) < 86000:
+            continue
+        try:
+            lists[name], day[name] = fetch(lists.get(name)), now
+        except Exception as e:
+            failed.append(f"{name}: {e}")
+    if failed:
+        log_error("Ore places", "\n".join(failed))
+    if not lists:
+        raise RuntimeError("; ".join(failed))
+    ores = {"updated": now, "day": day, "lists": lists}
     _save("ores.json", ores)
     return ores
 
@@ -618,9 +638,25 @@ def update_neutral(settings, bz, ruleset_id, houses, progress=print, force=False
     return data
 
 
-def update_prices(settings, progress=print, bz=None) -> dict:
+def update_prices(settings, progress=print, bz=None, past=True) -> dict:
+    """past: also fill in older sales hours and missed prices, a minute or so (the app leaves that to the collector when
+    it's on)."""
     with _Lock():
-        return _update_prices(settings, progress, bz)
+        data = _update_prices(settings, progress, bz)
+    if past and _load(WATCH, {}):                        # after the lock: nobody waits for it
+        try:
+            neutral = load_neutral()
+            houses = [(settings["house_id"], data, tracked_items(), settings.get("faction") or "Horde")]
+            if neutral.get("house_id"):
+                houses.append((neutral["house_id"], neutral, None, "Neutral"))
+            for house, own, followed, faction in houses:
+                if settings.get("use_everlook", True):
+                    update_hour_prices(settings, house, faction, progress)
+                if settings.get("use_hourly", True):
+                    update_past(settings, house, own, followed, progress)
+        except Exception as e:
+            progress(f"Missed hours skipped: {e}")
+    return data
 
 
 def _update_prices(settings, progress=print, bz=None) -> dict:
@@ -812,15 +848,166 @@ def update_hourly(settings, house, own: dict, followed=None, progress=print, fet
     _save(HOURLY, {**_load(HOURLY, {}), str(house): {**new, "slots": slots, "sales": sales, "gone": gone}})
 
 
+# Days before the first download (1.96.0, owner's ask): item by item, for what you craft, hold or see in Arbitrage (WATCH,
+# written by the app). past.json: {house: {"snaps": {hour: snapshot time}, "items": {id: {"ts", "hours": [times it covers],
+# "sales": rows}}}}. It covers only hours that neither our scans nor hourly.json have, so nothing counts twice.
+WATCH = "watch.json"
+PAST = "past.json"
+PAST_ITEMS = 20                 # item histories with each price update
+PAST_PAUSE = 1.0
+PAST_AGAIN = 2 * 86400
+PAST_KEEP = 800                 # items kept in the file
+PAST_LEAST = 6                  # missing hours worth a request
+
+
+def save_watch(watch: dict) -> None:
+    """{house id: [item ids]}, the ones that matter most first."""
+    watch = {str(h): list(ids) for h, ids in watch.items()}
+    if watch != _load(WATCH, {}):
+        _save(WATCH, watch)
+
+
+def load_watch(house) -> list[int]:
+    return _load(WATCH, {}).get(str(house)) or []
+
+
+def load_past(house) -> dict:
+    return _load(PAST, {}).get(str(house)) or {}
+
+
+def update_past(settings, house, own: dict, followed=None, progress=print, fetch=tkgg.history, now=None,
+                limit=PAST_ITEMS, pause=PAST_PAUSE) -> None:
+    now = now or time.time()
+    ids, hourly, data = load_watch(house), load_hourly(house), load_past(house)
+    slots = hourly.get("slots") or {}
+    if not ids or not slots:
+        return
+    keep, watched = now - HOURLY_DAYS * 86400, set(ids)
+    held = sorted(data.get("items") or {}, key=lambda i: (int(i) in watched, data["items"][i]["ts"]))[-PAST_KEEP:]
+    items = {i: {"ts": r["ts"], "hours": [t for t in r["hours"] if t >= keep], "sales": [x for x in r["sales"] if x[0] >= keep]}
+             for i, r in ((i, data["items"][i]) for i in held)}
+    snaps = {h: t for h, t in (data.get("snaps") or {}).items() if t >= keep}
+    last = max(s[0] for s in slots.values())
+    grid = [last - 3600 * k for k in range(1, 7 * 24 + 24) if now - 7 * 86400 <= last - 3600 * k < now - 86400]
+    ours = {t for t in grid if _scanned(own.get("observed") or [], t)}
+
+    def holes(iid):
+        """The hours of the last week nothing covers for this item."""
+        mine = followed is None or iid in followed
+        have = {int(t // 3600) for t in (items.get(str(iid)) or {}).get("hours", ())}
+        gone = {int(t // 3600) for t in (hourly.get("gone") or {}).get(str(iid), ())}
+        out = []
+        for t in grid:
+            h = int(t // 3600)
+            if h in have or (mine and t in ours):
+                continue
+            if (slots.get(str(h)) or [0, -1])[1] >= 0 and h not in gone:
+                continue
+            out.append(h)
+        return out
+    todo = [i for i in ids if now - (items.get(str(i)) or {"ts": 0})["ts"] >= PAST_AGAIN]
+    todo.sort(key=lambda i: str(i) in items)             # never read first, else in the app's order
+    todo = [i for i in todo if len(holes(i)) >= PAST_LEAST]
+    sells = hourly.get("sales") or {}
+    if todo and sells and sum(str(int(t // 3600)) in snaps for t in grid) < 0.9 * len(grid):
+        # which hours they have a snapshot of, from the item that sold in most hours: it's always listed
+        try:
+            best = int(max(sells, key=lambda i: len(sells[i])))
+            snaps.update({str(int(t // 3600)): t for t in fetch(settings.get("region", "us"), int(house), best)["times"]})
+        except Exception as e:
+            progress(f"Older sales hours stopped: {e}")
+            return
+        if pause:
+            time.sleep(pause)
+    done = 0
+    for iid in todo:
+        if done >= limit:
+            break
+        want = set(holes(iid))
+        if done and pause:
+            time.sleep(pause)
+        done += 1
+        try:
+            got = fetch(settings.get("region", "us"), int(house), iid)
+        except urllib.error.HTTPError as e:
+            if e.code != 404:                            # 404: they don't know the item
+                progress(f"Older sales hours stopped: {e}")
+                break
+            got = {"times": [], "sold": [], "trades": [], "since": None}
+        except Exception as e:
+            progress(f"Older sales hours stopped: {e}")
+            break
+        snaps.update({str(int(t // 3600)): t for t in got["times"]})
+        listed = {int(t // 3600): t for t in got["times"]}
+        rec = items.setdefault(str(iid), {"ts": now, "hours": [], "sales": []})
+        rec["ts"] = now
+        for h in want:
+            if h in listed:
+                t, rows = listed[h], got["sold"]
+            elif str(h) in snaps and got["times"] and (got["since"] is None or snaps[str(h)] >= got["since"]):
+                t, rows = snaps[str(h)], got["trades"]   # not listed at that snapshot: nothing sold, or the last ones did
+            else:
+                continue
+            rec["hours"].append(t)
+            rec["sales"] += [x for x in rows if x[0] == t]
+        rec["hours"].sort()
+        rec["sales"].sort()
+    if done:
+        progress(f"auctionhouse.tk.gg: older hours of {done} items read (house {house})")
+        _save(PAST, {**_load(PAST, {}), str(house): {"snaps": snaps, "items": items}})
+
+
+# The prices of hours our scans missed (1.96.0, owner's ask), from EverlookDB's hourly history (everlook.history), for the
+# same items: hourprices.json {house: {"ts", "tried", "items": {id: [[t, lowest, market, units]]}}}, 7 days, replaced daily.
+HOURPRICES = "hourprices.json"
+
+
+def update_hour_prices(settings, house, faction: str, progress=print, fetch=everlook.history, now=None) -> None:
+    now = now or time.time()
+    every = _load(HOURPRICES, {})
+    data, ids = every.get(str(house)) or {}, load_watch(house)
+    if not ids or now - (data.get("ts") or 0) < SOLD_EVERY or now - (data.get("tried") or 0) < SOLD_RETRY:
+        return
+    new = {**data, "tried": now}
+    try:
+        got = fetch(settings.get("region", "us"), int(house), faction, ids)
+        new = {"ts": now, "tried": now, "items": {str(i): [r for r in rows if r[0] >= now - 7 * 86400] for i, rows in got.items()}}
+        progress(f"EverlookDB: hourly prices of {len(got)} items (house {house})")
+    except Exception as e:
+        progress(f"EverlookDB's hourly prices skipped: {e}")
+    _save(HOURPRICES, {**every, str(house): new})
+
+
+def with_hour_prices(settings, history: dict, house) -> dict:
+    """A house's price history with the hours we have no reading for filled in; ours always stays."""
+    d = (_load(HOURPRICES, {}).get(str(house)) or {}) if house and settings.get("use_everlook", True) else {}
+    cut, out = time.time() - 7 * 86400, dict(history)
+    for i, rows in (d.get("items") or {}).items():
+        own = history.get(i) or []
+        k, more = 0, []
+        for r in rows:
+            if r[0] < cut:
+                continue
+            while k < len(own) and own[k][0] < r[0]:
+                k += 1
+            if k == len(own) or own[k][0] >= r[0] + 3600:      # nobody read that hour's snapshot here
+                more.append(r)
+        if more:
+            out[i] = sorted(own + more, key=lambda x: x[0])
+    return out
+
+
 def with_hourly(settings, prices: dict, house) -> dict:
     """A house's sales and observed hours with the missed hours filled in, for demand_for / observed_hours / sale_scans."""
     d = load_hourly(house) if house and settings.get("use_hourly", True) else {}
     if not d.get("slots"):
         return prices
-    sales = dict(prices.get("sales") or {})
-    for i, rows in d["sales"].items():
-        sales[i] = sales.get(i, []) + rows
-    return {"sales": sales, "gone": d["gone"],
+    sales, past = dict(prices.get("sales") or {}), load_past(house).get("items") or {}
+    for rows_of in (d["sales"], {i: r["sales"] for i, r in past.items()}):
+        for i, rows in rows_of.items():
+            if rows:
+                sales[i] = sales.get(i, []) + rows
+    return {"sales": sales, "gone": d["gone"], "past": {i: r["hours"] for i, r in past.items() if r["hours"]},
             "observed": (prices.get("observed") or []) + [[t, 1.0] for t, kind in d["slots"].values() if kind == 1],
             "around": [[t, 1.0] for t, kind in d["slots"].values() if kind >= 0]}
 
@@ -913,6 +1100,7 @@ def demand_for(prices: dict, item_id, now: float | None = None, days: int = 7, s
     hours = observed_hours(prices if scanned else {"observed": prices.get("around") or []}, now, days)
     cut = now - days * 86400
     hours -= sum(1 for t in (prices.get("gone") or {}).get(str(item_id), ()) if t >= cut)
+    hours += sum(1 for t in (prices.get("past") or {}).get(str(item_id), ()) if t >= cut)
     return engine.demand(prices.get("sales", {}).get(str(item_id), []), hours, now, days)
 
 

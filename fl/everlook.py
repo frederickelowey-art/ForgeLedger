@@ -40,6 +40,30 @@ def fetch(region: str, house: int, faction: str, get=_http, least: int = LEAST_I
     return {"hours": d["hours_7d"], "sold": sold}
 
 
+def history(region: str, house: int, faction: str, items: list, days: int = 8, get=_http) -> dict:
+    """{item id: [[snapshot time, lowest, market, units listed]]} hour by hour, the format of our own scans (1.96.0). Their
+    "p10" (the price a tenth of the units are at or under) stands for our market price, the average of the cheapest 15%:
+    over 21,457 hours both had, the middle ratio was 1.000 (0.98-1.04 for 8 in 10), and 1.000 for the lowest. An hour it
+    wasn't listed has no row. 100 items a request."""
+    out: dict = {}
+    for k in range(0, len(items), 100):
+        ids = ",".join(str(int(i)) for i in items[k:k + 100])
+        d = get(f"https://everlookdb.com/api/v1/auctions/house/{region.upper()}-B{int(house)}-{faction}/history"
+                f"?ids={ids}&days={int(days)}")
+        if (d.get("columns") or [])[:5] != ["hour", "low", "p10", "median", "qty"] or "own" not in (d.get("scans") or {}):
+            raise RuntimeError("EverlookDB's price history changed shape.")
+        scans = sorted(int(t) for t in d["scans"]["own"])
+        for iid, got in (d.get("items") or {}).items():
+            at, now, rows = {r[0]: r for r in got.get("own") or []}, None, []
+            for t in scans:                             # a row holds until the next one; 0 units = no longer listed
+                now = at.get(t // 3600, now)
+                if now and now[4] and now[1]:
+                    rows.append([t, int(now[1]), int(now[2] or now[1]), int(now[4])])
+            if rows:
+                out[int(iid)] = rows
+    return out
+
+
 def lua(data: dict, now: float) -> str:
     """ForgeLedgerSold for the addon: "id:sold a day;...". Nothing once the list is over a week old."""
     if not data.get("sold") or now - (data.get("ts") or 0) > 7 * 86400:

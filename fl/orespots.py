@@ -1,7 +1,13 @@
 """Where players have seen ore in WoW Forever, for the addon's ore spots and routes. Forever only, never Classic (owner's
 rule, 1.95.0): no list that mixes the two is used, whatever it's called. ForeverDB (foreverdb.net) keeps them apart: in its
 addon's Gather.lua "c" is Classic's spawn points and "f" is what players saw in Forever. Only "f" is read here.
-GPL-3.0, credit "Data from ForeverDB.net". Downloaded daily to the app's own folder, never put in this repository.
+Since 1.96.0 two more, both only what addons recorded while people played Forever:
+- EG Link output (github.com/JIVESCORP/eg-link-output-wowf, CC BY 4.0): "approached" = where players stood at a vein, a file
+  for each game build. Only the released game's builds ("wowf"), not the beta's.
+- Everloot's public records (everloot.app/docs/api/corpus-public, CC BY-SA 4.0): every vein looted, with place and date.
+  ~96 pages, and they allow a few dozen an hour, so it's read some pages at a time and then round again.
+ForeverDB is GPL-3.0, credit "Data from ForeverDB.net". All downloaded to the app's own folder, never put in this repository.
+On 29 Dec 2026 none of them had a vein in Silithus.
 
 Not used, and why: Polestar's gathering-nodes.json (1.85.0-1.94.0) merges Classic's positions and brought Obsidian Chunks to
 Silithus. GatherMate2_Data's "forever" list (= the ForeverGather_Data addon) is seeded with Classic's: in the zones whose map
@@ -11,10 +17,17 @@ from __future__ import annotations
 import json
 import math
 import re
+import time
+import urllib.error
 import urllib.request
 
 URL = "https://foreverdb.net/downloads/addon-data/Gather.lua"
 SOURCE = "ForeverDB"
+CREDIT = "Data from ForeverDB.net, Efficient Games (CC BY 4.0) and Everloot (CC BY-SA 4.0)"
+EG = "https://raw.githubusercontent.com/JIVESCORP/eg-link-output-wowf/HEAD/data/"
+EVERLOOT = "https://everloot.app/api/corpus/public?kinds=loot&limit=500&offset="
+PAGES = 20              # of Everloot's at a time
+VEIN_RE = re.compile(r"\b(Vein|Deposit|Obsidian Chunk)$")
 USER_AGENT = "ForgeLedger (personal WoW Forever crafting tool)"
 MEANING = "f = points players saw in WoW Forever"     # the file's own words; without them nothing is read
 SAME = 12               # yards: one place
@@ -59,20 +72,103 @@ def parse(text: str, least: int = LEAST) -> dict:
     return {"source": SOURCE, "zones": zones}
 
 
-def fetch() -> dict:
-    req = urllib.request.Request(URL, headers={"User-Agent": USER_AGENT})
+def _http(url: str) -> str:
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(req, timeout=60) as res:
-        return parse(res.read().decode("utf-8"))
+        return res.read().decode("utf-8")
+
+
+def fetch(get=_http) -> dict:
+    return parse(get(URL))
+
+
+def _put(zones: dict, zone, x: float, y: float, kinds: list) -> None:
+    """Add a place to zones, joined with one within SAME yards."""
+    w, places = WIDTH.get(int(zone), 4500), zones.setdefault(int(zone), [])
+    hit = next((p for p in places if math.hypot((p[0] - x) * w, (p[1] - y) * w / 1.5) <= SAME), None)
+    if hit:
+        hit[2].extend(k for k in kinds if k not in hit[2])
+    else:
+        places.append([round(x, 4), round(y, 4), list(kinds)])
+
+
+def eg_link(old: dict | None = None, get=_http) -> dict:
+    """{"builds": {game build: {"on": date, "zones": {map id: [[x, y, [vein]]]}}}}; only builds with new records since old
+    are downloaded."""
+    index = json.loads(get(EG + "index.json"))
+    had, builds = (old or {}).get("builds") or {}, {}
+    for build, sets in (index["products"].get("wowf") or {}).items():
+        on = (sets.get("npcs") or {}).get("lastCollectedOn")
+        if not on:
+            continue
+        if (had.get(build) or {}).get("on") == on:
+            builds[build] = had[build]
+            continue
+        d, zones = json.loads(get(f"{EG}wowf/{build}/npcs.json")), {}
+        for part in ("approached", "objects"):
+            for o in (d.get(part) or {}).values():
+                name = o.get("name")
+                if not isinstance(name, str) or not VEIN_RE.search(name):
+                    continue
+                for p in o.get("positions") or []:
+                    if p.get("uiMap") and 0 < (p.get("mapX") or 0) < 1 and 0 < (p.get("mapY") or 0) < 1:
+                        _put(zones, p["uiMap"], p["mapX"], p["mapY"], [name])
+        builds[build] = {"on": on, "zones": zones}
+    if not builds:
+        raise RuntimeError("EG Link's list has no builds of the released game.")
+    return {"builds": builds}
+
+
+def everloot(old: dict | None = None, get=_http, pages: int = PAGES, pause: float = 0.5) -> dict:
+    """{"at": the next record to read, "full": read to the end once, "zones"}: the next pages of Everloot's records, starting
+    over after the last. Stops at their hourly limit (HTTP 429) with what it has."""
+    old = old or {}
+    at, full = old.get("at") or 0, bool(old.get("full"))
+    zones: dict = {}
+    for z, rows in (old.get("zones") or {}).items():
+        zones[int(z)] = [[x, y, list(k)] for x, y, k in rows]
+    for n in range(pages):
+        if n and pause:
+            time.sleep(pause)
+        try:
+            d = json.loads(get(EVERLOOT + str(at)))
+        except urllib.error.HTTPError as e:
+            if e.code == 429:
+                break
+            raise
+        for r in d["records"]:
+            name, x, y = r.get("sourceObjectName"), r.get("x"), r.get("y")
+            if (r.get("gatherKind") == "ore" and isinstance(name, str) and VEIN_RE.search(name) and r.get("mapId")
+                    and x and y and 0 < x < 100 and 0 < y < 100):
+                _put(zones, r["mapId"], x / 100, y / 100, [name])
+        at += len(d["records"])
+        if not d.get("next") or not d["records"]:
+            at, full = 0, True
+            break
+    return {"at": at, "full": full, "zones": zones}
+
+
+def joined(ores: dict) -> dict:
+    """{map id: [[x, y, [vein names]]]} of every list together."""
+    lists = ores.get("lists") or {}
+    out: dict = {}
+    for zones in ([(lists.get(SOURCE) or {}).get("zones")]
+                  + [b["zones"] for b in ((lists.get("EG Link") or {}).get("builds") or {}).values()]
+                  + [(lists.get("Everloot") or {}).get("zones")]):
+        for zone, rows in (zones or {}).items():
+            for x, y, kinds in rows:
+                _put(out, zone, x, y, kinds)
+    return out
 
 
 def lua(ores: dict) -> str:
     """ForgeLedgerOres for Data.lua: per zone "x:y:kinds;..." (x, y in 1/10,000 of the map, kinds = places in names)."""
-    zones = ores.get("zones") or {}
-    if not zones or ores.get("source") != SOURCE:
+    zones = joined(ores)
+    if not zones:
         return ""
     names = sorted({n for rows in zones.values() for _, _, kinds in rows for n in kinds})
     at = {n: i for i, n in enumerate(names, 1)}
     rows = ", ".join(f'[{int(z)}] = "' + ";".join(f"{p[0] * 1e4:.0f}:{p[1] * 1e4:.0f}:" + ",".join(str(at[n]) for n in p[2])
                                                   for p in zones[z]) + '"' for z in sorted(zones, key=int))
-    return (f'ForgeLedgerOres = {{ source = "{SOURCE}", names = {{ ' + ", ".join(json.dumps(n) for n in names)
+    return (f'ForgeLedgerOres = {{ source = "Forever", credit = "{CREDIT}", names = {{ ' + ", ".join(json.dumps(n) for n in names)
             + " },\n  zones = { " + rows + " } }\n")

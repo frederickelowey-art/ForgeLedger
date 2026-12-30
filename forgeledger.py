@@ -146,6 +146,7 @@ class App(tk.Tk):
         self.wt = whatstraining.load(self.settings)
         self.leveling_data = store.load_leveling()
         self.ores = store.load_ores()
+        self.history = {}                     # price history, see compute
         self.item_index = store.load_item_index().get("items") or {}
         self.ledger_names = (ledger_mod.load() or {}).get("names") or {}
 
@@ -291,13 +292,11 @@ class App(tk.Tk):
         except Exception:
             store.log_error("Writing the addon's leveling data", traceback.format_exc())
 
-    def _addon_history(self):
-        """21 days of lowest prices for the items you'd sell in game: what your characters hold (bags, bank,
-        mail, auctions), what you sold in the last 90 days, and what they can craft (known recipes; every
-        recipe would double Data.lua)."""
+    @staticmethod
+    def _held_items(lg: dict) -> set[int]:
+        """Item ids in your characters' bags, bank, mail and auctions."""
         import ast
         ids = set()
-        lg = ledger_mod.load() or {}
         for c in (lg.get("chars") or {}).values():
             for where in ("bags", "bank", "mail", "ah"):
                 v = c.get(where)
@@ -308,12 +307,34 @@ class App(tk.Tk):
                         v = {}
                 for k in (v or {}):
                     ids.add(int(k))
+        return ids
+
+    def _save_watch(self, n: dict, opps: list[dict]):
+        """The items whose missed hours are worth filling item by item (owner's ask, 1.96.0: only what you craft, hold or
+        see in Arbitrage): your house's and the neutral one's, most useful first. store.update_past / update_hour_prices."""
+        known = {int(i) for i in self.settings.get("known", [])}
+        craft = known | {x[0] for r in self.recipes.get("recipes", []) if r["item_id"] in known for x in r["reagents"]}
+        trades = [o["id"] for o in sorted(opps, key=lambda o: -o["profit"])[:200]]
+        priced = self.prices.get("items") or {}
+        mine = [i for i in dict.fromkeys([*sorted(craft), *trades, *sorted(self._held_items(ledger_mod.load() or {}))])
+                if str(i) in priced]
+        watch = {self.settings.get("house_id"): mine}
+        if n.get("house_id"):
+            watch[n["house_id"]] = list(dict.fromkeys(trades))
+        store.save_watch(watch)
+
+    def _addon_history(self):
+        """21 days of lowest prices for the items you'd sell in game: what your characters hold (bags, bank,
+        mail, auctions), what you sold in the last 90 days, and what they can craft (known recipes; every
+        recipe would double Data.lua)."""
+        lg = ledger_mod.load() or {}
+        ids = self._held_items(lg)
         cut = time.time() - 90 * 86400
         for t in ledger_mod.trades(lg.get("sales") or []):
             if t["t"] >= cut:
                 ids.add(t["id"])
         ids.update(int(i) for i in self.settings.get("known", []))     # what your characters can craft
-        own = self.prices.get("history") or {}
+        own = self.history
         now = time.time()
         out = {}
         for iid in ids:
@@ -650,7 +671,9 @@ class App(tk.Tk):
             self.settings.get("house_id") else {}
         self.week = self.umbral.get("week", {}) if self.tsm or self.umbral.get("house") == \
             self.settings.get("house_id") else {}
-        own = self.prices.get("history", {})
+        # our readings, with the hours nobody read here from EverlookDB (owner's ask, 1.96.0)
+        self.history = own = store.with_hour_prices(self.settings, self.prices.get("history") or {},
+                                                    self.settings.get("house_id"))
         self.windows = {}
         for iid, p in prices.items():
             d = self.demand.get(str(iid))
@@ -1904,7 +1927,8 @@ class App(tk.Tk):
         dm, tsm = self._d(r), self._t(r)
         wk = self.week.get(str(rec["item_id"]))
         lines = []
-        extra = self.track_hours - self.own_hours
+        hours = min(168, dm["hours"]) if dm else self.track_hours
+        extra = hours - self.own_hours
         if dm and dm["units"] and self.track_hours >= 12:
             pd = dm["per_day"]
             lines.append((f"{'Hourly scans' if extra >= 1 else 'Your scans'}: {dm['units']} sold" + (f" · {pd:.1f}/day" if pd else "")
@@ -2244,7 +2268,7 @@ class App(tk.Tk):
         "Market" and "ForgeLedger" columns: both equal the cheapest listing for most items.)"""
         ingame = ledger_mod.ingame_daily()
         items = self.prices.get("items") or {}
-        own = self.prices.get("history") or {}
+        own = self.history
         field = self.settings.get("price_field", "smart")
         week = getattr(self, "week", None) or {}
         now = time.time()
@@ -2416,7 +2440,7 @@ class App(tk.Tk):
                 tk.Label(d, text=f"+ {rest:,} more at higher prices (scans keep the cheapest levels).",
                          bg=PANEL, fg=DIM, font=self.f.small, anchor="w").pack(fill="x", padx=16,
                                                                                  pady=(2, 0))
-        own = (self.prices.get("history") or {}).get(str(r["id"]), [])
+        own = self.history.get(str(r["id"]), [])
         w = (getattr(self, "week", None) or {}).get(str(r["id"])) or {}
         days = addon_mod.daily_lows(own, w.get("daily") or [], time.time(),
                                     ingame=ledger_mod.ingame_daily().get(str(r["id"]), ""))
@@ -2516,7 +2540,8 @@ class App(tk.Tk):
         n_log = store.with_hourly(self.settings, n, n.get("house_id"))
         n_hours = store.observed_hours(n_log, now)
         items = self.recipes.get("items", {})
-        own = self.prices.get("history") or {}
+        own = self.history
+        n_filled = store.with_hour_prices(self.settings, {}, n.get("house_id"))
         week = getattr(self, "week", None) or {}
 
         def vendor_sell(iid):
@@ -2541,7 +2566,11 @@ class App(tk.Tk):
 
         def daily(house, iid):
             if house == arbitrage.NEUTRAL:
-                return n.get("daily", {}).get(str(iid)) or []
+                lows = {d: mn for d, mn, *_ in n.get("daily", {}).get(str(iid)) or []}
+                for t, mn, *_ in n_filled.get(str(iid)) or []:
+                    d = int(t) // 86400 * 86400
+                    lows[d] = min(mn, lows.get(d, mn))
+                return [[d, lows[d]] for d in sorted(lows)]
             w = week.get(str(iid)) or {}
             return [[d, mn] for d, mn, _q, _m in addon_mod.daily_lows(own.get(str(iid), []), w.get("daily") or [],
                                                                      now)]
@@ -2568,6 +2597,7 @@ class App(tk.Tk):
         except Exception:
             store.log_error("Arbitrage for the addon", traceback.format_exc())
             return addon_mod.arb_lua([], None, None, 0)
+        self._save_watch(n, opps)
         return addon_mod.arb_lua(opps, self.prices.get("updated"), n.get("updated"), n_hours, STEADY)
 
     def fill_arbitrage(self):
@@ -4501,7 +4531,7 @@ class App(tk.Tk):
         erow.pack(fill="x", pady=(8, 0))
         ui.Chip(erow, "Use EverlookDB data", ui.CHIP["profit"], self.v_everlook, self.f,
                 lambda: self.save_settings(quiet=True)).pack(side="left")
-        elink = tk.Label(erow, text="which dropped gear sells, for item tooltips · everlookdb.com ↗",
+        elink = tk.Label(erow, text="hourly prices while your PC was off, and which dropped gear sells · everlookdb.com ↗",
                          bg=PANEL, fg=MUTED, font=self.f.small, cursor="hand2")
         elink.pack(side="left", padx=10)
         elink.bind("<Button-1>", lambda e: webbrowser.open(everlook.HOME))
@@ -4755,6 +4785,8 @@ class App(tk.Tk):
             self.recipes = db
             self.leveling_data = store.load_leveling()
             self.ores = store.load_ores()
+            if not (self.ores.get("lists", {}).get("Everloot") or {"full": True})["full"]:
+                self.after(3_720_000, self._casts_if_due)       # their hourly limit: the next pages (fl/orespots.py)
             self.wt = whatstraining.load(self.settings)
             self.refresh_all()
         self.run("Reading craft times, skill-up levels and vendor reagents…", fn, done,
@@ -4872,7 +4904,9 @@ class App(tk.Tk):
             self.prices = p
             self.umbral = store.load_umbral()
             self.refresh_all()
-        self.run("Updating prices…", lambda pr: store.update_prices(self.settings, pr), done,
+        from fl import collector
+        self.run("Updating prices…",
+                 lambda pr: store.update_prices(self.settings, pr, past=not collector.is_enabled()), done,
                  quiet=auto)
 
     def update_recipes(self, then_prices=False, label="Updating recipes…", quiet=False):

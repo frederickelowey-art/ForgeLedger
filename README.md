@@ -132,8 +132,11 @@ folder, separate from the program, so updating never loses anything.
 - `fl/ui.py`: the dark theme and widgets
 - `fl/updater.py`: in-place updates from a zip or GitHub
 - `fl/veins.py`: every vein mined with its layer (`python -m fl.veins`)
-- `fl/orespots.py`: where players saw ore in WoW Forever. Data from [ForeverDB.net](https://foreverdb.net) (GPL-3.0),
-  downloaded by the app; its Classic spawn points are not read
+- `fl/orespots.py`: where players saw ore in WoW Forever. Data from [ForeverDB.net](https://foreverdb.net) (GPL-3.0; its
+  Classic spawn points are not read), [Efficient Games](https://efficient.games) (EG Link output, CC BY 4.0) and
+  [Everloot](https://everloot.app) (CC BY-SA 4.0), downloaded by the app
+- `fl/tkgg.py`, `fl/everlook.py`: the hours your own scans missed: sales from
+  [auctionhouse.tk.gg](https://auctionhouse.tk.gg), prices from [EverlookDB](https://everlookdb.com)
 - `fl/umbral.py`: Umbral Market API (7-day history, TSM sales data)
 - `fl/collector.py`: background price collection (`forgeledger.py --collect`)
 - `fl/shortcut.py`: Start menu and desktop shortcuts on Windows

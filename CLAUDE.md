@@ -216,9 +216,17 @@ that context.
   Shen'dralas, Zephras Isle). That package (= GatherMate2_Data v43 "forever", from Wowhead) is seeded with Classic: 318 places in
   Mulgore, Eastern Plaguelands and Redridge stand where only Classic's map puts them, 74 of Eastern Plaguelands' 77 December
   additions are those converted. Polestar's list (1.85.0-1.94.0) merges Era positions and had the obsidian. Forever Nodes /
-  GatherLite are the same Wowhead import. zoneSpots() joins everything within ONE 25 yd into one place (s.kinds, s.keys: ignored
-  when any of its keys is); on the minimap squares that would overlap are drawn once ("Also under this square"). A place is
-  ignored only when all its kinds are. Simulated on the owner's finds: no overlap at 405 positions; not run in game yet.
+  GatherLite are the same Wowhead import. zoneSpots() joins everything within ONE yards into one place (s.kinds, s.keys: ignored
+  when any of its keys is). A place is ignored only when all its kinds are. Not run in game yet.
+  1.96.0 (owner: 25 yd "will affect some nodes that are not messed up", the overlapping squares they saw were all touching): ONE
+  = 12 (doubles are 0-10 yd apart, real neighbours 15 and more, measured), and no square is hidden for overlapping another any
+  more. More Forever-only lists (ores.json {"updated", "day", "lists"}): EG Link output (GitHub JIVESCORP/eg-link-output-wowf, CC BY
+  4.0; "approached" / "objects" in npcs.json per released build, "wowf", not the beta) and Everloot's public records (loot with
+  gatherKind "ore", CC BY-SA 4.0; 47,878 records = 96 pages, over ~25-50 an hour gives HTTP 429 for an hour, so 20 pages an hour
+  until read once, then 20 a day, going round). Credits: orespots.CREDIT, in the routes page's footer. 29 Dec: 573 -> 1,265 places in 41 zones
+  before any of Everloot's. Silithus: NO Forever-recorded vein found anywhere (ForeverDB "f", EG Link, foreverfraddons/forever-db's
+  recordings, AzerDex, Everloot's first ~25 pages); every site that lists some (wowforever.gg, wowfdb, foreveroth, metabot,
+  warcraftmaps, Questie, ForeverCore's database) has Classic's or Wowhead's. Don't fill it from those without the owner's word.
   Also dropped: Zephras's "(Classic-based)" levels (15 of 400 were wrong for Forever) and sources, TMB's vein groups.
   Addons can't tell when Find Minerals shows a dot (blocked by Blizzard since Nov 2026), so no ding.
   1.86.0 (owner's ask): vein recorder, to test whether veins share spawn groups (one up at a time) before any group timers
@@ -409,7 +417,14 @@ that context.
   the vendor price in the tooltip instead of auction prices (Tooltip.lua slowGear; gear with a recipe is exempt). The rate
   is EverlookDB's (`fl/everlook.py`, sold.json daily, `ForgeLedgerSold` in Data.lua): seven days of hourly snapshots with
   no gaps, one keyless request a house (keys US-B113-Horde / US-B116-Neutral), every item; our own Horde scans track crafting
-  items only. 1.94.0 (owner's decision: our scans primary, the
+  items only. 1.96.0 (owner's ask): the days before the first download and the prices, only for what the owner crafts, holds or sees
+  in Arbitrage (watch.json, App._save_watch: ~430 items at 113, 200 at 116). Sales: tkgg.history (one request an item, "one at a time":
+  20 per house with each collector run, 1 s apart, outside the lock; the app does it itself only when the collector is off) -> past.json,
+  only hours neither our scans nor hourly.json have, an hour the item wasn't listed = none sold (their trades list has a sale that emptied
+  the shelf); store.demand_for adds them per item. Prices: everlook.history (100 items a request, daily) -> hourprices.json, 7 days;
+  store.with_hour_prices -> App.history (never prices["history"] directly) and Arbitrage's neutral daily lows. Measured over 21,457 shared
+  hours: their low = our lowest and their p10 = our market price (both median ratio 1.000). Sales hours of a watched item 66 -> 166 of 168,
+  price hours 59 -> 167; ~3.5 MB of files, ~17 MB of memory. 1.94.0 (owner's decision: our scans primary, the
   hours they missed filled by hourly data in our own format, no weekly averages): `fl/tkgg.py`, auctionhouse.tk.gg's overview
   (one keyless request a house, units sold per item in each of the last 24 hours; at most hourly, they ask) becomes sales rows
   [time, units, unit price] and observed hours in hourly.json, 8 days (store.update_hourly / with_hourly; slot kinds

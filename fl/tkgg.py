@@ -3,7 +3,9 @@ ask, 1.94.0: the filling must have the format we collect ourselves, hourly snaps
 compares the same hourly Blizzard snapshots as we do, around the clock; one download a house has every listed item's units
 sold in each of the last 24 hours. Turned into our rows: [time, units, unit price]. The price is the item's average over
 those 24 hours (the download has none per hour). Items sold out at the time of the download aren't in it.
-Free, no key; they ask for at most one request an hour a house and appreciate a link."""
+Free, no key; they ask for at most one request an hour a house and appreciate a link.
+1.96.0: history() reads one item's hours, for the days before the first download, each hour at its own price. They ask for
+those one at a time, not in a tight loop over thousands: store.update_past reads a few with each price update."""
 from __future__ import annotations
 
 import gzip
@@ -44,3 +46,19 @@ def fetch(region: str, house: int, get=_http, least: int = LEAST) -> dict:
     return {"times": [t - (SLOTS - 1 - k) * 3600 for k in range(SLOTS)],
             "known": [any(x["v"][k] is not None for x in items) for k in range(SLOTS)],
             "ids": {int(x["id"]) for x in items}, "sold": sold}
+
+
+def history(region: str, house: int, item: int, hours: int = 192, get=_http) -> dict:
+    """One item's last hours: {"times": [snapshots with it listed], "sold": [[time, units, unit price]], "trades": the same
+    from their list of single trades, which also has a sale that emptied the shelf, "since": the trades are complete from
+    here on (None = all of them)}. Hours before their present sale rules are left out."""
+    d = get(f"{HOME}/api/m/{region.lower()}-2-{int(house)}/item/{int(item)}?hours={int(hours)}")
+    s, rule = d.get("series") or {}, (d.get("method") or {}).get("since")
+    if any(k not in s for k in ("t", "sold", "value")) or not len(s["t"]) == len(s["sold"]) == len(s["value"]):
+        raise RuntimeError("auctionhouse.tk.gg's item history changed shape.")
+    if not rule:
+        return {"times": [], "sold": [], "trades": [], "since": None}
+    rows = [(int(t // 1000), n, v) for t, n, v in zip(s["t"], s["sold"], s["value"]) if t >= rule]
+    trades = [[int(x[0] // 1000), int(x[2]), int(x[1])] for x in d.get("trades") or [] if x[0] >= rule and x[2]]
+    return {"times": [t for t, _, _ in rows], "sold": [[t, int(n), max(1, round(v / n))] for t, n, v in rows if n and v],
+            "trades": trades, "since": min(x[0] for x in trades) + 1 if len(d.get("trades") or []) >= 200 and trades else None}

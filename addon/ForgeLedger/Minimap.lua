@@ -238,12 +238,13 @@ do
   end
 
   -- the recorded places of a zone, Forever only (owner's rule, 1.95.0: nothing from Classic): your own finds, what players
-  -- saw in Forever (ForgeLedgerOres, from ForeverDB), and ForeverGather's package in the zones Classic doesn't have. In
+  -- saw in Forever (ForgeLedgerOres, fl/orespots.py), and ForeverGather's package in the zones Classic doesn't have. In
   -- the others that package is seeded with Classic's places, so it isn't read there.
   -- Everything within ONE yards is one place (owner's ask: squares stood two and three deep): your finds are where you
-  -- stood, others where the vein was, and the package lists small and rich thorium apart. The first one names it.
+  -- stood, others where the vein was, and the package lists small and rich thorium apart. The first one names it. Doubles
+  -- are 0-10 yards apart, neighbouring veins 15 and more (measured), so 12: at 25 neighbours went missing (owner, 1.96.0).
   local ONLY_FOREVER = { [2482] = true, [2521] = true, [2548] = true, [2652] = true }  -- Hyjal, Riverglades, Shen'dralas, Zephras Isle
-  local ONE = 25
+  local ONE = 12
   local places = {}                            -- [map id] = { of = mySpots() then, list }
   local function zoneSpots(map)
     local mine = mySpots()
@@ -267,7 +268,7 @@ do
       if s.map == map then add(s.x, s.y, s.times, s.last, { s.name }) end
     end
     local o = ForgeLedgerOres
-    for x, y, ks in (type(o) == "table" and o.source == "ForeverDB" and o.zones[map] or ""):gmatch("(%d+):(%d+):([%d,]+)") do
+    for x, y, ks in (type(o) == "table" and o.source == "Forever" and o.zones[map] or ""):gmatch("(%d+):(%d+):([%d,]+)") do
       local kinds = {}
       for k in ks:gmatch("%d+") do kinds[#kinds + 1] = o.names[tonumber(k)] end
       add(x / 10000, y / 10000, 0, 0, kinds)
@@ -387,10 +388,7 @@ do
           or ago < 172800 and math.floor(ago / 3600) .. " h ago" or math.floor(ago / 86400) .. " days ago")
           or "Mined before", 1, 1, 1)
       else
-        GameTooltip:AddLine("Seen by other players in Forever" .. (ONLY_FOREVER[s.map] and "" or " (ForeverDB.net)"), 1, 1, 1)
-      end
-      if s.also and #s.also > 0 then
-        GameTooltip:AddLine("Also under this square: " .. table.concat(s.also, ", "), 0.7, 0.7, 0.7, true)
+        GameTooltip:AddLine("Seen by other players in Forever", 1, 1, 1)
       end
       local value = item and ns.ItemValue and ns.ItemValue(item) or 0
       if value > 0 then GameTooltip:AddLine("Ore: " .. ns.Money(value) .. " each", 0.96, 0.77, 0) end
@@ -441,28 +439,19 @@ do
     local view = C_Minimap and C_Minimap.GetViewRadius and C_Minimap.GetViewRadius()
     if not view or view <= 0 then return end
     local reach = (view * 1.5 + 40) ^ 2        -- a square map's corners are 1.41 x as far
-    -- squares that would stand on one another are one, your own finds first; the tooltip names the others
-    local apart = PIN * view / math.max(1, Minimap:GetWidth() / 2)
     for _, s in ipairs(zoneSpots(me.map)) do
       local e, n = offset(s)
-      if e and e * e + n * n < reach and not ignored(s) then
-        local under
-        for _, o in ipairs(near) do
-          if math.abs(o.e - e) < apart and math.abs(o.n - n) < apart then under = o; break end
-        end
-        if under then under.also[#under.also + 1] = lead(s)
-        elseif #near < MAX then
-          s.e, s.n, s.also = e, n, {}
-          near[#near + 1] = s
-        end
+      if e and e * e + n * n < reach and not ignored(s) and #near < MAX then
+        s.e, s.n = e, n
+        near[#near + 1] = s
       end
     end
-    for _, z in ipairs(beside()) do            -- your finds across the border
+    for _, z in ipairs(beside()) do            -- your finds across the border, unless this zone has the place too
       local e, n = offset(z)
       if e and e * e + n * n < reach and not ignored(z) and #near < MAX then
         local free = true
-        for _, o in ipairs(near) do free = free and not (math.abs(o.e - e) < apart and math.abs(o.n - n) < apart) end
-        if free then z.e, z.n, z.also = e, n, {}; near[#near + 1] = z end
+        for _, o in ipairs(near) do free = free and (o.e - e) ^ 2 + (o.n - n) ^ 2 > ONE * ONE end
+        if free then z.e, z.n = e, n; near[#near + 1] = z end
       end
     end
   end
@@ -2012,7 +2001,7 @@ do
     for _, s in ipairs(mySpots()) do add(s.map) end
     for map in pairs(ONLY_FOREVER) do add(map) end
     local o = ForgeLedgerOres
-    for map in pairs(type(o) == "table" and o.source == "ForeverDB" and o.zones or {}) do add(map) end
+    for map in pairs(type(o) == "table" and o.source == "Forever" and o.zones or {}) do add(map) end
     table.sort(out, function(a, b) if a.n ~= b.n then return a.n > b.n end; return a.name < b.name end)
     return out
   end
@@ -2144,7 +2133,7 @@ do
     end)
     rp.foot = text(p, "GameFontHighlightSmall", C.dim)
     rp.foot:SetPoint("BOTTOMLEFT", 14, 10); rp.foot:SetPoint("BOTTOMRIGHT", -14, 10)
-    rp.foot:SetWordWrap(true); rp.foot:SetHeight(28); rp.foot:SetJustifyV("BOTTOM")
+    rp.foot:SetWordWrap(true); rp.foot:SetHeight(42); rp.foot:SetJustifyV("BOTTOM")
   end
 
   local function look(t)                         -- a spot on the page's map: its ore's colour, small and grey when ignored
@@ -2704,7 +2693,7 @@ do
       or rp.areaMode == "danger" and "Clear danger"
       or rp.areaMode == "oneway" and "Clear one-way skips" or rp.areaMode == "travel" and "Clear travel lines"
       or "Clear unpathable")
-    rp.foot:SetText("Spots: your own and Data from ForeverDB.net, Forever only. Mouse wheel zooms, middle-drag moves the map, Shift + wheel sizes the brush. " .. (
+    rp.foot:SetText("Spots, Forever only: your own and other players'. " .. (type(ForgeLedgerOres) == "table" and ForgeLedgerOres.credit or "") .. ". Mouse wheel zooms, middle-drag moves the map, Shift + wheel sizes the brush. " .. (
       rp.areaMode == "block" and "Left-drag to paint where you can't ride: routes go round it. It goes over any other paint, and none goes over it. Right-drag erases. "
         .. "Veins behind it only count from where it's " .. RIDE .. " yards or less to ride to them."
       or rp.areaMode == "danger" and "Left-drag to paint where the enemies are trouble: a yard there counts as " .. DANGER .. ", so the route "

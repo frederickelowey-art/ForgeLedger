@@ -6,6 +6,7 @@ import re
 import tempfile
 import time
 import unittest
+import urllib.error
 from pathlib import Path
 
 HERE = Path(__file__).parent
@@ -1248,13 +1249,56 @@ ns.gatherData = {
         for bad in (raw, raw.replace("f = points players saw in WoW Forever", "f = points")):
             with self.assertRaises(RuntimeError):            # far too few, or no word on what f is: the list from before stays
                 orespots.parse(bad, least=1 if bad is not raw else 300)
-        for o in (ores, json.loads(json.dumps(ores))):       # as saved, too
-            back = addon.parse_saved(orespots.lua(o))["ForgeLedgerOres"]
-            self.assertEqual((back["source"], back["zones"][1428]), ("ForeverDB", "1000:2000:2,1;5000:5000:2"))
-        self.assertEqual(orespots.lua({}), "")
-        self.assertEqual(orespots.lua({"zones": ores["zones"]}), "")          # a list from before 1.95.0 had Classic's places
+        # EG Link (1.96.0): the released game's builds only, veins only; a build without new records isn't fetched again
+        spot = lambda m, x, y: {"uiMap": m, "mapX": x, "mapY": y}
+        files, asked = {
+            "index.json": {"products": {"wowf": {"71619": {"npcs": {"lastCollectedOn": "2026-12-29"}}, "70205": {"loot": {}}},
+                                        "wow_classic_beta": {"70009": {"npcs": {"lastCollectedOn": "2026-10-22"}}}}},
+            "wowf/71619/npcs.json": {"approached": {"324": {"name": "Small Thorium Vein", "positions": [
+                spot(1428, .5, .5), spot(1428, .503, .5), spot(1428, .506, .5), spot(None, .5, .5)]},
+                "1": {"name": "Mailbox", "positions": [spot(1428, .1, .1)]}, "2": {"name": None, "positions": []}}}}, []
+
+        def eg_get(url):
+            asked.append(url.split("/data/")[1])
+            return json.dumps(files[asked[-1]])
+        eg = orespots.eg_link(None, eg_get)
+        # 9 yards apart = one place, 18 = two
+        self.assertEqual(eg["builds"]["71619"]["zones"], {1428: [[.5, .5, ["Small Thorium Vein"]], [.506, .5, ["Small Thorium Vein"]]]})
+        self.assertEqual(orespots.eg_link(json.loads(json.dumps(eg)), eg_get)["builds"]["71619"]["on"], "2026-12-29")
+        self.assertEqual(asked, ["index.json", "wowf/71619/npcs.json", "index.json"])
+        # Everloot, some pages at a time, stopping at their limit
+        ore = {"gatherKind": "ore", "sourceObjectName": "Iron Deposit", "mapId": 1428, "x": 30, "y": 40}
+        pages = {0: [ore, {**ore, "x": None}, {**ore, "gatherKind": "herb", "x": 60}], 3: [{**ore, "x": 70}], 4: []}
+
+        def el_get(url):
+            at = int(url.rsplit("=", 1)[1])
+            if at == 3 and not el_open:
+                raise urllib.error.HTTPError(url, 429, "slow down", {}, None)
+            return json.dumps({"records": pages[at], "next": "more" if at < 3 else None})
+        el_open = []
+        el = orespots.everloot(None, el_get, pause=0)
+        self.assertEqual((el["at"], el["full"], el["zones"]), (3, False, {1428: [[.3, .4, ["Iron Deposit"]]]}))
+        el_open = [1]
+        el = orespots.everloot(json.loads(json.dumps(el)), el_get, pause=0)
+        self.assertEqual((el["at"], el["full"], len(el["zones"][1428])), (0, True, 2))
+        # together, as saved: one place per 12 yards whoever recorded it; one list failing keeps the others
         store._save("ores.json", {"updated": time.time(), "zones": {"1451": [[0.5, 0.5, ["Small Obsidian Chunk"]]]}})
-        self.assertEqual((store.load_ores(), store.ores_due()), ({}, True))
+        self.assertEqual((store.load_ores(), store.ores_due()), ({}, True))   # from before 1.95.0: had Classic's places
+        now = time.time()
+        store.update_ores(lambda m: None, {"ForeverDB": lambda o: ores, "EG Link": lambda o: 1 / 0,
+                                           "Everloot": lambda o: {**el, "full": False}}, now)
+        self.assertFalse(store.ores_due(now + 3000))
+        self.assertTrue(store.ores_due(now + 3800))
+        store.update_ores(lambda m: None, {"ForeverDB": lambda o: 1 / 0, "EG Link": lambda o: eg, "Everloot": lambda o: el}, now + 3800)
+        self.assertFalse(store.ores_due(now + 9000))
+        back = addon.parse_saved(orespots.lua(store.load_ores()))["ForgeLedgerOres"]
+        self.assertEqual(back["source"], "Forever")
+        self.assertEqual(back["names"], ["Dark Iron Deposit", "Iron Deposit", "Mithril Deposit", "Small Thorium Vein"])
+        self.assertEqual(back["zones"][1428], "1000:2000:3,1;5000:5000:3,4;5060:5000:4;3000:4000:2;7000:4000:2")
+        for credit in ("ForeverDB.net", "Efficient Games", "CC BY 4.0", "Everloot"):
+            self.assertIn(credit, back["credit"])
+        self.assertEqual(orespots.lua({}), "")
+        store._save("ores.json", {})
         # the Farm view's order (1.69.0): by average value, by count, by name; item-only columns keep the worth order
         gs = list(got.values())
         order = lambda key, desc: [(g["k"], g["name"]) for g in grind.sort_sources(gs, key, desc)]
@@ -1763,6 +1807,93 @@ class HourlyTests(unittest.TestCase):
         store.update_hourly(s, 113, own, {1, 8}, lambda m: None, lambda *a: 1 / 0, now + 10 * 86400)
         self.assertEqual(store.load_hourly(113)["sales"], {})
         self.assertIs(store.with_hourly({"use_hourly": False}, own, 113), own)
+
+    def test_older_hours_per_item(self):
+        """1.96.0: the days before the first download, item by item, only where nothing else covers the hour."""
+        from fl import tkgg
+        T, now, H = self.T, self.T + 600, 3600
+        t = [T - H * k for k in range(100, 29, -1)]                 # listed 100 to 30 hours ago, not since
+        sold = [0] * len(t)
+        sold[10], sold[20] = 4, 2                                   # 90 and 80 hours ago
+        d = {"series": {"t": [x * 1000 for x in t], "sold": sold, "value": [n * 50 for n in sold]}, "method": {"v": 2, "since": 1000},
+             "trades": [[(T - 29 * H) * 1000, 60, 3, 3], [t[20] * 1000, 50, 2, 2], [t[10] * 1000, 50, 4, 4]]}
+        got = tkgg.history("us", 113, 1, get=lambda u: d)
+        self.assertEqual((got["sold"], got["since"]), ([[t[10], 4, 50], [t[20], 2, 50]], None))
+        self.assertEqual(tkgg.history("us", 113, 1, get=lambda u: {**d, "method": {"since": (T - 85 * H) * 1000}})["sold"], [[t[20], 2, 50]])
+        self.assertEqual(tkgg.history("us", 113, 1, get=lambda u: {**d, "method": None})["times"], [])
+        with self.assertRaises(RuntimeError):
+            tkgg.history("us", 113, 1, get=lambda u: {})
+        store._save(store.PAST, {})
+        store._save(store.HOURLY, {"113": {"ts": T, "slots": {str((T - H * k) // H): [T - H * k, 1] for k in range(24)},
+                                           "sales": {}, "gone": {}}})
+        # our scans saw the hour 90 hours ago themselves
+        own = {"observed": [[t[10] + 360, 1.0]], "sales": {"1": [[t[10] + 360, 4, 50]]}}
+        s, calls = {"region": "us", "use_hourly": True}, []
+
+        def fetch(region, house, iid, **kw):
+            calls.append(iid)
+            if iid == 5:
+                raise urllib.error.HTTPError("", 404, "", {}, None)
+            return got if iid == 1 else {**got, "times": [T - H * k for k in range(160, 0, -1)], "sold": [], "trades": []}
+        run = lambda at: store.update_past(s, 113, own, {1, 2, 5}, lambda m: None, fetch, at, pause=0)
+        run(now)
+        self.assertEqual(calls, [])                                 # nobody asked for any item
+        store.save_watch({113: [2, 1, 5]})
+        run(now)
+        self.assertEqual(calls, [2, 1, 5])
+        past = store.load_past(113)["items"]
+        self.assertEqual(past["1"]["sales"], [[t[20], 2, 50], [T - 29 * H, 3, 60]])        # ours isn't doubled; the last ones sold count
+        self.assertNotIn(t[10], past["1"]["hours"])
+        self.assertTrue(all(x < now - 86400 for x in past["1"]["hours"]))                  # the last day is the overview's
+        both = store.with_hourly(s, own, 113)
+        dm = store.demand_for(both, 1, now)
+        self.assertEqual(dm["units"], 9)
+        self.assertEqual(dm["hours"], 1 + 24 + len(past["1"]["hours"]))                    # each hour once
+        self.assertEqual(len(past["1"]["hours"]), len(past["2"]["hours"]))                 # not listed = none sold, as in our scans
+        self.assertEqual(store.demand_for(both, 5, now)["hours"], 25)                      # they don't know it: only the rest counts
+        run(now + 3600)
+        self.assertEqual(len(calls), 3)
+        T3 = T + 3 * 86400                                          # the PC off for three days: the two before the last, once
+        store._save(store.HOURLY, {"113": {"ts": T3, "slots": {str((T3 - H * k) // H): [T3 - H * k, 1] for k in range(24)},
+                                           "sales": {}, "gone": {}}})
+        run(T3 + 600)
+        self.assertEqual(sorted(calls[3:]), [1, 2, 5])
+        store.update_past(s, 113, own, {1, 2, 5}, lambda m: None, lambda *a: 1 / 0, now + 6 * 86400, pause=0)   # no crash
+        for f in (store.PAST, store.HOURLY, store.WATCH):
+            store._save(f, {})
+
+    def test_missed_prices(self):
+        """1.96.0: EverlookDB's hourly prices, in our history's form, only for hours without a reading of our own."""
+        from fl import everlook
+        now = time.time()
+        h = int(now // 3600) - 6
+        scans = [(h + k) * 3600 + 900 for k in range(6)]
+        d = {"columns": ["hour", "low", "p10", "median", "qty", "auctions"], "scans": {"own": scans},
+             "items": {"7": {"own": [[h + 1, 100, 110, 150, 5, 2], [h + 3, 0, 0, 0, 0, 0], [h + 4, 90, 95, 99, 8, 3]]}}}
+        urls = []
+        rows = everlook.history("us", 113, "Horde", list(range(150)), get=lambda u: urls.append(u) or d)
+        self.assertEqual(rows, {7: [[scans[1], 100, 110, 5], [scans[2], 100, 110, 5], [scans[4], 90, 95, 8], [scans[5], 90, 95, 8]]})
+        self.assertEqual(len(urls), 2)
+        with self.assertRaises(RuntimeError):
+            everlook.history("us", 113, "Horde", [7], get=lambda u: {**d, "columns": []})
+        s = {"region": "us", "use_everlook": True}
+        store._save(store.HOURPRICES, {})
+        store.save_watch({113: [7]})
+        calls = []
+        get = lambda *a: calls.append(a) or rows
+        store.update_hour_prices(s, 113, "Horde", lambda m: None, get, now)
+        store.update_hour_prices(s, 113, "Horde", lambda m: None, get, now + 3600)
+        self.assertEqual(len(calls), 1)
+        own = {"7": [[scans[1] + 400, 101, 111, 5]], "8": [[1, 2, 3, 4]]}
+        full = store.with_hour_prices(s, own, 113)
+        self.assertEqual([r[0] for r in full["7"]], [scans[1] + 400, scans[2], scans[4], scans[5]])
+        self.assertEqual(full["8"], own["8"])
+        self.assertEqual(len(own["7"]), 1)
+        self.assertEqual(store.with_hour_prices({"use_everlook": False}, own, 113), own)
+        store.update_hour_prices(s, 113, "Horde", lambda m: None, lambda *a: 1 / 0, now + 22 * 3600)       # keeps what there was
+        self.assertEqual(len(store._load(store.HOURPRICES, {})["113"]["items"]["7"]), 4)
+        for f in (store.HOURPRICES, store.WATCH):
+            store._save(f, {})
 
 
 class NeutralHouseTests(unittest.TestCase):
