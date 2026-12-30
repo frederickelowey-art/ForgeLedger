@@ -48,7 +48,8 @@ def candidates(prof: str, rows: list[dict], wt: dict, pricer, items: dict, price
         if learn_at is None and row["src"] == "with-the-skill" and row.get("orange") is None:
             learn_at = None  # Zephras alone doesn't say; engine falls back to yellow
         rec = dict(row, profession=prof, key=f"{prof}:{row.get('spell') or row.get('plan')}",
-                   learn_at=learn_at, spell=row.get("spell") or (e or {}).get("spell"))
+                   learn_at=learn_at, orange=learn_at if row.get("orange") is None and (learn_at or 0) < row["yellow"]
+                   and learn_at else row.get("orange"), spell=row.get("spell") or (e or {}).get("spell"))
         sources = set(e["sources"]) if e else set()
         # transmutes all have cooldowns (Iron to Gold: 1 hour, Zephras); plan rows don't show it
         if row.get("cooldown") or row.get("item") in cooldown_items or \

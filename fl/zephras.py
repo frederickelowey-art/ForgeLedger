@@ -111,7 +111,7 @@ def parse_leveling(page: str) -> list[dict]:
     """Every recipe row on a profession page, enchants included, for skill leveling:
     {"spell", "name", "item" (None for enchants), "makes", "reagents": [[id, n, name]],
      "orange", "yellow", "green", "gray" (skill levels; orange None when the recipe is learned
-     already yellow), "orange_classic" (Zephras's orange is estimated from Classic),
+     already yellow, or when Zephras only has Classic's level: that one isn't used),
      "src" (trainer, with-the-skill, vendor, quest, drop, world-drop, not-recorded-yet),
      "source" (e.g. "Trainer", "Vendor: Happy Camper (Durotar)"), "cast" (seconds)}."""
     out = []
@@ -135,11 +135,12 @@ def parse_leveling(page: str) -> list[dict]:
                 if hidden else rid
             rname = re.sub(r"\s*[^\w)'\s-]\d+$", "", rname).strip()
             reagents.append([int(rid), int(count.group(1)) if count else 1, rname])
-        steps = {k: int(v) for k, _, v in STEP_RE.findall(cells[3])}
+        steps = {k: int(v) for k, c, v in STEP_RE.findall(cells[3]) if not c}     # never Classic's (owner's rule)
         if "gray" not in steps:
             continue
-        classic = any(k == "orange" and c for k, c, _ in STEP_RE.findall(cells[3]))
         src_text = _text(cells[4])
+        if "(Classic-based)" in src_text:
+            src, src_text = "not-recorded-yet", "Not recorded in Forever yet"
         out.append({
             "spell": int(spell.group(1)) if spell else None,
             "plan": int(plan.group(1)) if plan else None, "name": name,
@@ -148,8 +149,7 @@ def parse_leveling(page: str) -> list[dict]:
             "reagents": reagents,
             "orange": steps.get("orange"), "yellow": steps.get("yellow", steps["gray"]),
             "green": steps.get("green", steps["gray"]), "gray": steps["gray"],
-            "orange_classic": classic, "src": src,
-            "source": src_text.replace(" (Classic-based)", ""),
+            "src": src, "source": src_text,
             "cast": cast_seconds(cells[0]),
             "cooldown": cooldown_seconds(cells[0]),
         })

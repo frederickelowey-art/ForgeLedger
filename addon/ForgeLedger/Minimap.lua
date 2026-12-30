@@ -100,8 +100,8 @@ end
 -- ---------------------------------------------------------------- ore spots on the minimap
 -- (owner's ask, 1.65.0) Where you have mined before: ForeverGather's own list of your finds, copied at every login, and
 -- every vein mined since. Kept in ForgeLedgerAccount.ore = {[map id] = {"x:y:times:last:name", ...}} (x, y = 0-1 on that
--- map). ForeverGather's optional data package (ForeverGather_Data) is only read, never copied; the app adds what else each
--- place can be, and more places (ForgeLedgerOres in Data.lua, fl/orespots.py, 1.85.0). They are places a vein has
+-- map). The app adds what players saw in Forever (ForgeLedgerOres in Data.lua, fl/orespots.py). ForeverGather's optional
+-- data package is read only for zones Classic doesn't have (zoneSpots). They are places a vein has
 -- been, not veins that are up now. The game draws its Find Minerals dots on the map itself, under every addon frame, so a
 -- spot is only a frame in its ore's colour with nothing inside it: the dot always shows through (owner's ask, 1.65.1).
 -- Shown to characters with Mining. /forgeledger ore = off.
@@ -206,7 +206,7 @@ do
   end
 
   -- finds the nearest of the places added to it, up to NEAR yards away
-  local NEAR = 20
+  local NEAR = 25
   local function finder(map)
     local w, h = C_Map.GetMapWorldSize(map)
     if not w or not h or w <= 0 or h <= 0 then w, h = 4000, 2667 end
@@ -237,53 +237,52 @@ do
     kinds[#kinds + 1] = name
   end
 
-  -- the recorded places of a zone: ForeverGather's package and the app's list as one. A place can be several ores
-  -- (s.kinds, commonest first); the package names one of them. In three zones it also has places where Forever's map no
-  -- longer puts them (its edges moved): those are left out.
-  local shared, finders = {}, {}               -- [map id] = the places, and their finder
-  local function packageSpots(map)
-    local p, o = ForeverGatherCommunityData, ForgeLedgerOres
-    local theirs = type(p) == "table" and p.schema == 1 and type(p.zones) == "table"
-      and (p.zones[map] or p.zones[tostring(map)])
-    local ours = type(o) == "table" and o.zones and o.zones[map]
-    if not theirs and not ours then return nil end
-    if not shared[map] then
-      local out, places, known, moved = {}, {}, finder(map), finder(map)
-      for x, y, ks in (ours or ""):gmatch("(%d+):(%d+):([%d,]+)") do
-        local q = { x = x / 10000, y = y / 10000, kinds = {} }
-        for k in ks:gmatch("%d+") do q.kinds[#q.kinds + 1] = o.names[tonumber(k)] end
-        places[#places + 1] = q
-        known.add(q)
+  -- the recorded places of a zone, Forever only (owner's rule, 1.95.0: nothing from Classic): your own finds, what players
+  -- saw in Forever (ForgeLedgerOres, from ForeverDB), and ForeverGather's package in the zones Classic doesn't have. In
+  -- the others that package is seeded with Classic's places, so it isn't read there.
+  -- Everything within ONE yards is one place (owner's ask: squares stood two and three deep): your finds are where you
+  -- stood, others where the vein was, and the package lists small and rich thorium apart. The first one names it.
+  local ONLY_FOREVER = { [2482] = true, [2521] = true, [2548] = true, [2652] = true }  -- Hyjal, Riverglades, Shen'dralas, Zephras Isle
+  local ONE = 25
+  local places = {}                            -- [map id] = { of = mySpots() then, list }
+  local function zoneSpots(map)
+    local mine = mySpots()
+    if places[map] and places[map].of == mine then return places[map].list end
+    local out, known = {}, finder(map)
+    local function add(x, y, times, last, kinds)
+      local key = string.format("%d:%.5f:%.5f", map, x, y)
+      local s = known.near(x, y, ONE)
+      if s then
+        s.times, s.last = s.times + times, math.max(s.last, last)
+        s.keys[#s.keys + 1] = key
+      else
+        s = spot(map, x, y, times, last, kinds[1])
+        s.kinds, s.keys = {}, { key }
+        out[#out + 1] = s
+        known.add(s)
       end
-      for x, y in (ours and o.old and o.old[map] or ""):gmatch("(%d+):(%d+)") do
-        moved.add({ x = x / 10000, y = y / 10000 })
-      end
-      for _, n in ipairs(type(theirs) == "table" and theirs or {}) do
-        if type(n) == "table" and n.kind == "ore" and type(n.x) == "number" and type(n.y) == "number"
-          and type(n.name) == "string" then
-          local q = known.near(n.x, n.y)
-          if q or not moved.near(n.x, n.y) then
-            local s = spot(map, n.x, n.y, 0, 0, n.name)
-            s.kinds = { n.name }
-            if q then
-              q.used = true
-              for _, k in ipairs(q.kinds) do addKind(s.kinds, k) end
-            end
-            out[#out + 1] = s
-          end
-        end
-      end
-      for _, q in ipairs(places) do
-        if not q.used then
-          local s = spot(map, q.x, q.y, 0, 0, q.kinds[1])
-          s.kinds = q.kinds
-          out[#out + 1] = s
-        end
-      end
-      shared[map], finders[map] = out, finder(map)
-      for _, s in ipairs(out) do finders[map].add(s) end
+      for _, k in ipairs(kinds) do addKind(s.kinds, k) end
     end
-    return shared[map]
+    for _, s in ipairs(mine) do
+      if s.map == map then add(s.x, s.y, s.times, s.last, { s.name }) end
+    end
+    local o = ForgeLedgerOres
+    for x, y, ks in (type(o) == "table" and o.source == "ForeverDB" and o.zones[map] or ""):gmatch("(%d+):(%d+):([%d,]+)") do
+      local kinds = {}
+      for k in ks:gmatch("%d+") do kinds[#kinds + 1] = o.names[tonumber(k)] end
+      add(x / 10000, y / 10000, 0, 0, kinds)
+    end
+    local p = ForeverGatherCommunityData
+    local theirs = ONLY_FOREVER[map] and type(p) == "table" and p.schema == 1 and type(p.zones) == "table"
+      and (p.zones[map] or p.zones[tostring(map)])
+    for _, n in ipairs(type(theirs) == "table" and theirs or {}) do
+      if type(n) == "table" and n.kind == "ore" and type(n.x) == "number" and type(n.y) == "number"
+        and type(n.name) == "string" then
+        add(n.x, n.y, 0, 0, { n.name })
+      end
+    end
+    places[map] = { of = mine, list = out }
+    return out
   end
 
   -- spots the player chose to leave out (owner's ask, 1.68.0): off the routes and off the minimap.
@@ -295,9 +294,14 @@ do
     g.types, g.spots = g.types or {}, g.spots or {}
     return g
   end
-  local function keyOf(s)
-    s.key = s.key or string.format("%d:%.5f:%.5f", s.map, s.x, s.y)
-    return s.key
+  -- a place joined from several counts as left out when one of them was
+  local function skipped(s)
+    local list = ignores().spots
+    for _, k in ipairs(s.keys) do if list[k] then return true end end
+    return false
+  end
+  local function skip(s, on)
+    for _, k in ipairs(s.keys) do ignores().spots[k] = on or nil end
   end
   -- the vein a place is shown as: its first kind you haven't ignored, with its item and colours; nil when you ignore all
   -- it can be (1.85.0: ignoring Mithril hid places where Dark Iron comes up too)
@@ -316,7 +320,7 @@ do
     return #out > 0 and table.concat(out, ", ") or nil
   end
   local function ignored(s)
-    return ignores().spots[keyOf(s)] or not lead(s)
+    return skipped(s) or not lead(s)
   end
 
   function ns.OreCount() return #mySpots() end
@@ -383,7 +387,10 @@ do
           or ago < 172800 and math.floor(ago / 3600) .. " h ago" or math.floor(ago / 86400) .. " days ago")
           or "Mined before", 1, 1, 1)
       else
-        GameTooltip:AddLine("Recorded by other players", 1, 1, 1)
+        GameTooltip:AddLine("Seen by other players in Forever" .. (ONLY_FOREVER[s.map] and "" or " (ForeverDB.net)"), 1, 1, 1)
+      end
+      if s.also and #s.also > 0 then
+        GameTooltip:AddLine("Also under this square: " .. table.concat(s.also, ", "), 0.7, 0.7, 0.7, true)
       end
       local value = item and ns.ItemValue and ns.ItemValue(item) or 0
       if value > 0 then GameTooltip:AddLine("Ore: " .. ns.Money(value) .. " each", 0.96, 0.77, 0) end
@@ -408,6 +415,25 @@ do
     end
   end
 
+  -- your finds in the other zones, joined the same way
+  local others_ = {}
+  local function beside()
+    local mine = mySpots()
+    if others_.of ~= mine or others_.map ~= me.map then
+      others_ = { of = mine, map = me.map, list = {} }
+      local seen = { [me.map] = true }
+      for _, m in ipairs(mine) do
+        if not seen[m.map] then
+          seen[m.map] = true
+          for _, s in ipairs(zoneSpots(m.map)) do
+            if s.times > 0 then others_.list[#others_.list + 1] = s end
+          end
+        end
+      end
+    end
+    return others_.list
+  end
+
   -- the spots the minimap could show in the next moments
   local function gather()
     wipe(near)
@@ -415,25 +441,30 @@ do
     local view = C_Minimap and C_Minimap.GetViewRadius and C_Minimap.GetViewRadius()
     if not view or view <= 0 then return end
     local reach = (view * 1.5 + 40) ^ 2        -- a square map's corners are 1.41 x as far
-    local function look(list, extra)
-      for _, s in ipairs(list or {}) do
-        local e, n = offset(s)
-        if e and e * e + n * n < reach and not ignored(s) then
-          local known = false
-          if extra then                        -- the package's copy of one of your own
-            for _, o in ipairs(near) do
-              local oe, on = offset(o)
-              local same = o.name == s.name
-              for _, k in ipairs(s.kinds or {}) do same = same or k == o.name end
-              if oe and same and (oe - e) ^ 2 + (on - n) ^ 2 < 225 then known = true; break end
-            end
-          end
-          if not known and #near < MAX then near[#near + 1] = s end
+    -- squares that would stand on one another are one, your own finds first; the tooltip names the others
+    local apart = PIN * view / math.max(1, Minimap:GetWidth() / 2)
+    for _, s in ipairs(zoneSpots(me.map)) do
+      local e, n = offset(s)
+      if e and e * e + n * n < reach and not ignored(s) then
+        local under
+        for _, o in ipairs(near) do
+          if math.abs(o.e - e) < apart and math.abs(o.n - n) < apart then under = o; break end
+        end
+        if under then under.also[#under.also + 1] = lead(s)
+        elseif #near < MAX then
+          s.e, s.n, s.also = e, n, {}
+          near[#near + 1] = s
         end
       end
     end
-    look(mySpots())
-    look(packageSpots(me.map), true)
+    for _, z in ipairs(beside()) do            -- your finds across the border
+      local e, n = offset(z)
+      if e and e * e + n * n < reach and not ignored(z) and #near < MAX then
+        local free = true
+        for _, o in ipairs(near) do free = free and not (math.abs(o.e - e) < apart and math.abs(o.n - n) < apart) end
+        if free then z.e, z.n, z.also = e, n, {}; near[#near + 1] = z end
+      end
+    end
   end
 
   local function draw()
@@ -608,19 +639,6 @@ do
     ForgeLedgerAccount = ForgeLedgerAccount or {}
     ForgeLedgerAccount.oreRoutes = ForgeLedgerAccount.oreRoutes or {}
     return ForgeLedgerAccount.oreRoutes
-  end
-
-  local function zoneSpots(map)
-    local out, theirs = {}, packageSpots(map)
-    for _, s in ipairs(mySpots()) do
-      if s.map == map then
-        -- your find at a recorded place is that place, and tells what it can be
-        local q = theirs and finders[map].near(s.x, s.y, 15)
-        if q then addKind(q.kinds, s.name) else out[#out + 1] = s end
-      end
-    end
-    for _, s in ipairs(theirs or {}) do out[#out + 1] = s end
-    return out
   end
 
   -- what you painted on the map: unpathable areas (owner's ask, 1.72.0) and where the route should go (1.73.0). The map as a
@@ -1992,9 +2010,9 @@ do
       out[#out + 1] = { map = map, name = info and info.name or ("Map " .. map), n = #list, use = #(active(map)) }
     end
     for _, s in ipairs(mySpots()) do add(s.map) end
-    local p = ForeverGatherCommunityData
-    if type(p) == "table" and type(p.zones) == "table" then for map in pairs(p.zones) do add(tonumber(map)) end end
-    for map in pairs(type(ForgeLedgerOres) == "table" and ForgeLedgerOres.zones or {}) do add(map) end
+    for map in pairs(ONLY_FOREVER) do add(map) end
+    local o = ForgeLedgerOres
+    for map in pairs(type(o) == "table" and o.source == "ForeverDB" and o.zones or {}) do add(map) end
     table.sort(out, function(a, b) if a.n ~= b.n then return a.n > b.n end; return a.name < b.name end)
     return out
   end
@@ -2083,7 +2101,7 @@ do
     rp.turn:SetPoint("LEFT", rp.rebuild, "RIGHT", 6, 0)
     rp.back2 = U.flatButton(p, "", 170, 24, function()
       if not rp.sel then return end
-      for _, s in ipairs(zoneSpots(rp.sel)) do ignores().spots[keyOf(s)] = nil end
+      for _, s in ipairs(zoneSpots(rp.sel)) do skip(s, false) end
       changed()
     end)
     rp.back2:SetPoint("TOPRIGHT", rp.back, "BOTTOMRIGHT", 0, -10)
@@ -2160,9 +2178,8 @@ do
 
   local function mark(t, out)
     if not lead(t.spot) then return false end                      -- its types' buttons bring it back
-    local k = keyOf(t.spot)
-    if (ignores().spots[k] or false) == out then return false end
-    ignores().spots[k] = out or nil
+    if skipped(t.spot) == out then return false end
+    skip(t.spot, out)
     look(t)
     return true
   end
@@ -2327,7 +2344,7 @@ do
       if s.any then saveArea(s.area) end
     elseif not s.moved then
       local t = nearestDot(s.x, s.y)
-      if t then s.any = mark(t, s.button == "LeftButton" and not (ignores().spots[keyOf(t.spot)] or false)) end
+      if t then s.any = mark(t, s.button == "LeftButton" and not skipped(t.spot)) end
     end
     rp.tip = nil
     if s.any then changed() end
@@ -2669,7 +2686,7 @@ do
     rp.eff:SetBackdropColor(U.hex(efficiently and C.sel or C.panel2))
     rp.eff:SetBackdropBorderColor(U.hex(efficiently and C.gold or C.border))
     local out = 0
-    for _, s in ipairs(sel and zoneSpots(sel.map) or {}) do if ignores().spots[keyOf(s)] then out = out + 1 end end
+    for _, s in ipairs(sel and zoneSpots(sel.map) or {}) do if skipped(s) then out = out + 1 end end
     local painted = sel and area(sel.map)
     for i, b in ipairs(rp.modes) do
       local on = (rp.areaMode or false) == MODES[i]
@@ -2687,7 +2704,7 @@ do
       or rp.areaMode == "danger" and "Clear danger"
       or rp.areaMode == "oneway" and "Clear one-way skips" or rp.areaMode == "travel" and "Clear travel lines"
       or "Clear unpathable")
-    rp.foot:SetText("Mouse wheel zooms, middle-drag moves the map, Shift + wheel sizes the brush. " .. (
+    rp.foot:SetText("Spots: your own and Data from ForeverDB.net, Forever only. Mouse wheel zooms, middle-drag moves the map, Shift + wheel sizes the brush. " .. (
       rp.areaMode == "block" and "Left-drag to paint where you can't ride: routes go round it. It goes over any other paint, and none goes over it. Right-drag erases. "
         .. "Veins behind it only count from where it's " .. RIDE .. " yards or less to ride to them."
       or rp.areaMode == "danger" and "Left-drag to paint where the enemies are trouble: a yard there counts as " .. DANGER .. ", so the route "

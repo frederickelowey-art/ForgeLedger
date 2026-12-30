@@ -357,7 +357,12 @@ LEVELING_RETRY = 7 * 24 * 3600  # Zephras's recipe pages change with game patche
 
 def load_leveling() -> dict:
     """{"updated", "recipes": {profession: [zephras.parse_leveling rows]}}"""
-    return _load("leveling.json", {})
+    d = _load("leveling.json", {})
+    for rows in d.get("recipes", {}).values():
+        for r in rows:                      # rows saved before 1.95.0: a level taken from Classic is no Forever level
+            if r.pop("orange_classic", False):
+                r["orange"] = None
+    return d
 
 
 def leveling_due(now: float | None = None) -> bool:
@@ -368,16 +373,17 @@ def leveling_due(now: float | None = None) -> bool:
 
 
 def load_ores() -> dict:
-    """{"updated", "zones", "old"} (orespots.parse)"""
-    return _load("ores.json", {})
+    """{"updated", "source", "zones"} (orespots.parse); a list from before 1.95.0 held Classic's places: not used."""
+    d = _load("ores.json", {})
+    return d if d.get("source") == orespots.SOURCE else {}
 
 
 def ores_due(now: float | None = None) -> bool:
-    return (now or time.time()) - (load_ores().get("updated") or 0) >= LEVELING_RETRY
+    return (now or time.time()) - (load_ores().get("updated") or 0) >= 86400
 
 
 def update_ores(progress=print, fetch=orespots.fetch) -> dict:
-    """The places ore comes up and what each can be, weekly; the list from before stays when it can't be read."""
+    """The places players saw ore in Forever, daily (the list grows); the list from before stays when it can't be read."""
     progress("Reading where ore comes up…")
     ores = {"updated": time.time(), **fetch()}
     _save("ores.json", ores)

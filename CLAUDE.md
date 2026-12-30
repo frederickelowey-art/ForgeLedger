@@ -9,7 +9,8 @@ TSM and Gold Capped. It began in a claude.ai chat in December 2026, and this fil
 that context.
 
 ## Owner's preferences (follow these)
-- WoW Forever data only, never Classic or other editions. US PvP Horde prices only.
+- WoW Forever data only, never Classic or other editions: "banned outright" (1.95.0). A source that mixes Classic in is not
+  used unless it marks which rows are Forever's; a list being called "Forever" proves nothing, check it. US PvP Horde prices only.
 - Back claims with live AH prices and measured data, not guesses or memory.
 - Desktop app plus the companion in-game addon "ForgeLedger" (owner's ask, 1.15.0): auction
   house scans, and (1.16.0) a minimap button opening an in-game window in the app's style with
@@ -140,7 +141,7 @@ that context.
   Ore spots on the minimap (owner's ask, 1.65.0; Minimap.lua): the owner's own finds from the ForeverGather addon
   (ForeverGatherUnifiedDB.gather.nodes[map], kind "ore"; not a shipped database), copied at every login, plus every vein
   mined since (Mining cast's target name + map position), in ForgeLedgerAccount.ore[map] = "x:y:times:last:name". The
-  optional ForeverGather_Data package (ForeverGatherCommunityData.zones) is read live, never copied. Pins: world yards from
+  optional ForeverGather_Data package (ForeverGatherCommunityData.zones) is read live, never copied, and only for four zones (1.95.0). Pins: world yards from
   C_Map.GetWorldPosFromMapPos (x north, y west; spots across zone borders show), scale = half the minimap's width /
   C_Minimap.GetViewRadius (as HereBeDragons), square maps by GetMinimapShape, crop from the hit rect insets. Pins are
   hollow frames in the ore's colour at every distance (owner's ask, 1.65.1): the game draws Find Minerals dots under all
@@ -208,16 +209,18 @@ that context.
   the ridge they complained about >= 1,359. PLANNER 4. Rebuild with Efficiency also shortens the route there was and keeps it unless
   the new one is worth over 3% more (near ties dropped a whole arm). Hyjal: 9,899 -> 9,665 yd, still 361 spots. Not run in game yet.
   Run here with stubbed game calls, not in game yet.
-  1.85.0 (owner: a Dark Iron vein stood where the routes showed nothing): one place can be several ores; ForeverGather_Data
-  (= GatherMate2_Data v43) names one and has no Dark Iron at all, so ignoring Mithril hid Dark Iron places. `fl/orespots.py`
-  downloads Polestar's gathering-nodes.json (GPL-3.0, GitHub branch "next") weekly to ores.json, never into the repo, and
-  writes `ForgeLedgerOres` to Data.lua: 6,242 places with all their kinds. packageSpots() joins both (spot.kinds); lead(s) = the
-  first kind not ignored, a place is ignored only when all are; type buttons count a place for every kind; your find within
-  15 yd of a place is folded into it. Forever moved the map edges of Mulgore, Eastern Plaguelands and Redridge
-  (orespots.MOVED); ForeverGather lists 113 / 78 / 114 places there at the old position too: left out. Checked against the
-  owner's 250 finds. QuestieDB's extra places are not used: 111 of its 113 extra in Burning Steppes are within 180 yd of the
-  owner's finds and none of 125 finds was at one. Polestar's odds per kind aren't used either (its 3% Dark Iron was 26% of
-  the owner's finds). Addons can't tell when Find Minerals shows a dot (blocked by Blizzard since Nov 2026), so no ding.
+  1.95.0 (owner: Obsidian Chunks showed in Silithus, squares stood two and three deep): ore spots are Forever's only: your own
+  finds, what players saw in Forever (`fl/orespots.py`: field "f" of ForeverDB's Gather.lua, never "c" = Classic; GPL-3.0,
+  credit "Data from ForeverDB.net"; daily to ores.json -> `ForgeLedgerOres`; 597 points in 35 zones on 29 Dec, all three moved
+  zones at Forever's positions), and ForeverGather_Data only in zones Classic doesn't have (ONLY_FOREVER: Hyjal, Riverglades,
+  Shen'dralas, Zephras Isle). That package (= GatherMate2_Data v43 "forever", from Wowhead) is seeded with Classic: 318 places in
+  Mulgore, Eastern Plaguelands and Redridge stand where only Classic's map puts them, 74 of Eastern Plaguelands' 77 December
+  additions are those converted. Polestar's list (1.85.0-1.94.0) merges Era positions and had the obsidian. Forever Nodes /
+  GatherLite are the same Wowhead import. zoneSpots() joins everything within ONE 25 yd into one place (s.kinds, s.keys: ignored
+  when any of its keys is); on the minimap squares that would overlap are drawn once ("Also under this square"). A place is
+  ignored only when all its kinds are. Simulated on the owner's finds: no overlap at 405 positions; not run in game yet.
+  Also dropped: Zephras's "(Classic-based)" levels (15 of 400 were wrong for Forever) and sources, TMB's vein groups.
+  Addons can't tell when Find Minerals shows a dot (blocked by Blizzard since Nov 2026), so no ding.
   1.86.0 (owner's ask): vein recorder, to test whether veins share spawn groups (one up at a time) before any group timers
   are built. The owner swaps layers, so older finds (ForgeLedgerAccount.ore: last time only, no layer) can't be used for
   timing: a 191 s "respawn" turned out to be a layer swap. End of Minimap.lua: ForgeLedgerDB.veins "first swing:last
@@ -225,10 +228,8 @@ that context.
   since the 20 Nov 2026 hotfix the server, zone and spawn numbers in creature AND object GUIDs are scrambled, each one
   differently (LayerSwap's ids and letters mean nothing on Forever either: 47 players answering in Burning Steppes gave 48
   numbers, no two alike). No addon can name a layer. The game does fire SHARD_TRANSFER at every move, so a "stay" (from one move,
-  zone change or loading screen to the next; a /reload keeps it) is what veins share. `python -m fl.veins` compares pairs
-  mined within 3 min in one stay with the groups in the TMB addon (read from the owner's install; its licence forbids
-  passing them on; they come from a Classic server database, unproven for Forever). ~20 such pairs with none in one group =
-  about 1% luck. `/forgeledger veins` = the count in game. Run here with stubbed game calls, not in game yet.
+  zone change or loading screen to the next; a /reload keeps it) is what veins share. It was to be compared with the
+  TMB addon's groups; those are Classic's, so that's gone (1.95.0): groups may only come out of the records themselves. `/forgeledger veins` = the count in game. Run here with stubbed game calls, not in game yet.
   1.88.0 (owner: "Internal mail database error" and slow mail opening): Open Mail (Helpers.lua openAll) looked for the last full
   mail after every take, so it asked again for one the game still listed; the server refuses that. Now it goes down the list
   once, moves on at MAIL_SUCCESS (single gold / item) or when the mail is emptied, asks a refused one once more, and Mail.lua's

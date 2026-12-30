@@ -634,9 +634,9 @@ class LevelingTests(unittest.TestCase):
         from fl import zephras
         rows = zephras.parse_leveling(ZEPHRAS_LEVEL_ROWS)
         belt, enchant, boots = rows
-        self.assertEqual((belt["spell"], belt["item"], belt["orange"], belt["yellow"],
-                          belt["green"], belt["gray"]), (2661, 2851, 30, 70, 90, 110))
-        self.assertTrue(belt["orange_classic"])
+        self.assertEqual((belt["spell"], belt["item"], belt["yellow"],
+                          belt["green"], belt["gray"]), (2661, 2851, 70, 90, 110))
+        self.assertIsNone(belt["orange"])                    # "30 (Classic-based)": not Forever's
         self.assertEqual(belt["reagents"], [[2840, 6, "Copper Bar"]])
         self.assertEqual(belt["cast"], 8.0)
         self.assertIsNone(enchant["item"])  # enchants make no item
@@ -1221,23 +1221,40 @@ class GrindTests(unittest.TestCase):
             f.parent.mkdir(parents=True)
             f.write_text('M:AddMinimapTiles("forever", 2991, "5=6,7=8")', "utf-8")
             self.assertEqual(addon.parse_saved(terrain.lua([d]))["ForgeLedgerTerrain"], {2991: "5=6,7=8"})
-        # what each ore place can be (1.85.0): kinds at one place together, commonest first; a moved zone's converted
+        # where players saw ore in Forever (1.95.0): only "f", never "c" (Classic's places)
         from fl import orespots
-        raw = {"maps": {"1428": {"kinds": {"Mithril Deposit": {"pts": "10,20,0.15 50,50,0.2"},
-                                           "Dark Iron Deposit": {"pts": "10.1,20.1,0.03"}, "Peacebloom": {"pts": "1,1,1"}}},
-                        "1423": {"kinds": {"Rich Thorium Vein": {"pts": "50,50,0.2"}}},
-                        "1415": {"kinds": {"Tin Vein": {"pts": "5,5,1"}}}}}
+        raw = """-- c = Classic spawn points; f = points players saw in WoW Forever (the Companion)
+ns.gatherData = {
+  kinds = {
+    [31] = { n = "Mithril Deposit", p = "mine", sk = 175 },
+    [32] = { n = "Dark Iron Deposit", p = "mine", sk = 230 },
+    [33] = { n = "Peacebloom", p = "herb", sk = 1 },
+    [34] = { n = "Small Obsidian Chunk", p = "mine", sk = 305 },
+  },
+  zones = {
+    [1428] = { fish = 25, k = {
+      [31] = { c = "9x7w", f = "2s5kdwdw", w = 6 },
+      [32] = { c = "", f = "2t5l", w = 0 },
+      [33] = { c = "", f = "1111", w = 0 },
+    } },
+    [1451] = { k = {
+      [34] = { c = "dwdw", w = 0 },
+    } },
+  },
+}
+"""
         ores = orespots.parse(raw, least=1)
-        self.assertEqual(ores["zones"][1428], [[0.1, 0.2, ["Mithril Deposit", "Dark Iron Deposit"]], [0.5, 0.5, ["Mithril Deposit"]]])
-        self.assertEqual((ores["old"], sorted(ores["zones"])), ({1423: [[0.5, 0.5]]}, [1423, 1428]))
-        self.assertEqual(ores["zones"][1423][0][:2], [0.4334, 0.4124])
-        with self.assertRaises(RuntimeError):
-            orespots.parse(raw)                              # far too few: the list from before stays
+        self.assertEqual(ores["zones"], {1428: [[0.1, 0.2, ["Mithril Deposit", "Dark Iron Deposit"]], [0.5, 0.5, ["Mithril Deposit"]]]})
+        for bad in (raw, raw.replace("f = points players saw in WoW Forever", "f = points")):
+            with self.assertRaises(RuntimeError):            # far too few, or no word on what f is: the list from before stays
+                orespots.parse(bad, least=1 if bad is not raw else 300)
         for o in (ores, json.loads(json.dumps(ores))):       # as saved, too
             back = addon.parse_saved(orespots.lua(o))["ForgeLedgerOres"]
-            self.assertEqual(back["zones"][1428], "1000:2000:2,1;5000:5000:2")
-            self.assertEqual(back["old"][1423], "5000:5000")
+            self.assertEqual((back["source"], back["zones"][1428]), ("ForeverDB", "1000:2000:2,1;5000:5000:2"))
         self.assertEqual(orespots.lua({}), "")
+        self.assertEqual(orespots.lua({"zones": ores["zones"]}), "")          # a list from before 1.95.0 had Classic's places
+        store._save("ores.json", {"updated": time.time(), "zones": {"1451": [[0.5, 0.5, ["Small Obsidian Chunk"]]]}})
+        self.assertEqual((store.load_ores(), store.ores_due()), ({}, True))
         # the Farm view's order (1.69.0): by average value, by count, by name; item-only columns keep the worth order
         gs = list(got.values())
         order = lambda key, desc: [(g["k"], g["name"]) for g in grind.sort_sources(gs, key, desc)]
@@ -1865,45 +1882,11 @@ class AddonPricesTests(unittest.TestCase):
 
 
 class VeinTests(unittest.TestCase):
-    LUA = """local burning = {
-  { key = "bs1", name = "Group 1", color = {1.0,.8,.2}, pts = { {10.0,10.0}, {20.0,10.0}, {30.0, 10.0} } },
-  { key = "bs2", name = "Group 2", color = {1.0,.8,.2}, pts = { {10.0,50.0}, {20.0,50.0} } },
-}
-local badlands = {
-  { key="bd1", untimed=true, pts={ {1.0,1.0} } },
-}
-"""
-
-    def vein(self, t, x, y, layer="1-2", spawn=None):
-        return {"first": t, "last": t + 5, "map": 1428, "x": x, "y": y, "layer": layer, "object": "1",
-                "spawn": spawn or str(t), "name": "Rich Thorium Vein"}
-
-    def test_groups_are_read(self):
+    def test_scrambled_layers_count_for_nothing(self):
         from fl import veins
-        g = veins.tmb_groups(self.LUA)
-        self.assertEqual([(x["key"], x["map"], len(x["pts"])) for x in g], [("bs1", 1428, 3), ("bs2", 1428, 2)])
-        self.assertEqual(g[1]["pts"][1], (0.2, 0.5))
-
-    def test_only_the_same_layer_counts(self):
-        from fl import veins
-        g = veins.tmb_groups(self.LUA)
-        # two places of one group 60 s apart, but a layer swap in between: says nothing
-        c = veins.check([self.vein(0, .1, .1), self.vein(60, .2, .1, "1-3")], g)
-        self.assertEqual((c["placed"], c["pairs"], c["same"], c["gaps"]), (2, 0, [], []))
-        # without a layer: not used
-        c = veins.check([self.vein(0, .1, .1), self.vein(60, .2, .1, "")], g)
-        self.assertEqual((c["placed"], c["no_layer"], c["pairs"]), (1, 1, 0))
-        # 1.86.0's scrambled numbers are no layer
         self.assertEqual(veins.rows(["1:2:1428:0.1:0.1:51543-8137065:1:a:Tin Vein"])[0]["layer"], "")
-        # on one layer: against the group
-        c = veins.check([self.vein(0, .1, .1), self.vein(60, .2, .1)], g)
-        self.assertEqual((c["pairs"], [s[0] for s in c["same"]], [x[0] for x in c["gaps"]]), (1, [55], [55]))
-        # two groups on one layer: for it, a little (3 places of 5, so half by luck)
-        c = veins.check([self.vein(0, .1, .1), self.vein(60, .1, .5)], g)
-        self.assertEqual((c["pairs"], c["same"], c["luck"]), (1, [], 0.5))
-        # the same place again isn't a pair, but shows how soon a vein came back; far from every place = left out
-        c = veins.check([self.vein(0, .1, .1), self.vein(100, .1, .1), self.vein(120, .9, .9)], g)
-        self.assertEqual((c["placed"], c["pairs"], c["gaps"][0][0]), (2, 0, 95))
+        got = veins.rows([f"{t}:{t}:1428:0.1:0.1:7:1:a:Tin Vein" for t in (1, 90)])
+        self.assertEqual(veins.report(got), "2 veins recorded, over 1 stays on a layer.")
 
 
 class CraftLogTests(unittest.TestCase):
