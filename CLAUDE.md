@@ -380,7 +380,10 @@ that context.
   ForgeLedgerOptions.farm; a meter window (Kiwi's) and the window's Farm page; Kiwi Farm's history copied once
   while it's loaded (`farmKiwi`); /forgeledger farm. Bags / bank worth (owner's ask): ns.WorthOf at each bag /
   bank scan -> chars[key].worth {bags, bagsT, bank, bankT}, shown in the window header, the Farm page and the app's
-  Ledger tab (ledger.worth); 1.90.0 (owner read "Bags" as gold): labelled "Items in bags / bank", with "Gold" (GetMoney) before them. Ledger.lua now also takes the interaction events. 1.44.0 (owner's ask): farm
+  Ledger tab (ledger.worth); 1.90.0 (owner read "Bags" as gold): labelled "Items in bags / bank", with "Gold" (GetMoney) before them.
+  1.97.0 (owner: an equipped BoE, Destiny, made the bank's worth far too high): soulbound copies (each slot's isBound: bind on pickup, or
+  bind on equip once worn) count at the vendor price: chars[key].bagsBound / bankBound = {id = how many}, ns.WorthOf(counts, bound).
+  A bank seen before that is corrected the next time it's opened. Not run in game yet. Ledger.lua now also takes the interaction events. 1.44.0 (owner's ask): farm
   sessions start and end only by hand (Start / End; no auto start, no idle clock); End saves the session in
   ForgeLedgerDB.farm (t0, t1, dur, char, cash, quests, items, mobs, xp, loot {id = "n:value then:vendor:class:sub:
   quality"}, names, kills by mob name, subs / zones event counts, casts of gathering / fishing spells, inst), taken

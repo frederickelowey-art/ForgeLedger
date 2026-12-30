@@ -2,6 +2,7 @@
 -- what was bought and sold, at what price. Kept in ForgeLedgerAccount (account-wide SavedVariables;
 -- the app never deletes it, unlike the scans in ForgeLedgerDB).
 --   chars[key]  = { name, faction, t, bags = { [id] = n }, bank = {...}, mail = {...}, ah = {...},
+--                   bagsBound, bankBound = { [id] = how many of those are soulbound },
 --                   worth = { bags, bagsT, bank, bankT } }  (copper: Farm.lua's ns.ItemValue, 1.43.0)
 --   buys, sales = { "id:qty:unit copper:time:source:character", ... }  (source Auction / Vendor / ...;
 --                 since 1.47.0 auction rows say the house: "Auction@Horde", "Auction@Neutral" (flips))
@@ -410,23 +411,28 @@ local function containers()
 end
 ns.Containers = containers
 
+-- { [id] = n } in these bags, and how many of them are soulbound
 local function count(list)
-  local out = {}
-  if not (C_Container and C_Container.GetContainerNumSlots) then return out end
+  local out, bound = {}, {}
+  if not (C_Container and C_Container.GetContainerNumSlots) then return out, bound end
   for _, bag in ipairs(list) do
     local ok, n = pcall(C_Container.GetContainerNumSlots, bag)
     for slot = 1, ok and n or 0 do
       local info = C_Container.GetContainerItemInfo(bag, slot)
-      if info and info.itemID then out[info.itemID] = (out[info.itemID] or 0) + (info.stackCount or 1) end
+      if info and info.itemID then
+        local id, n = info.itemID, info.stackCount or 1
+        out[id] = (out[id] or 0) + n
+        if info.isBound then bound[id] = (bound[id] or 0) + n end
+      end
     end
   end
-  return out
+  return out, bound
 end
 
 local bankOpen, merchantOpen, lastBags = false, false, nil
 
 local function scanBags()
-  local bags = count((containers()))
+  local bags, bound = count((containers()))
   -- selling to a vendor: what left the bags while the merchant is open, at the vendor's price
   if merchantOpen and lastBags then
     for id, old in pairs(lastBags) do
@@ -439,21 +445,21 @@ local function scanBags()
   end
   lastBags = bags
   local c = me()
-  c.bags = bags
+  c.bags, c.bagsBound = bags, bound
   -- what the bags are worth (owner's ask, 1.43.0), for the window and the app's Ledger tab
   if ns.WorthOf then
     c.worth = c.worth or {}
-    c.worth.bags, c.worth.bagsT = math.floor(ns.WorthOf(bags)), time()
+    c.worth.bags, c.worth.bagsT = math.floor(ns.WorthOf(bags, bound)), time()
   end
 end
 
 local function scanBank()
   local _, bank = containers()
   local c = me()
-  c.bank = count(bank)
+  c.bank, c.bankBound = count(bank)
   if ns.WorthOf then
     c.worth = c.worth or {}
-    c.worth.bank, c.worth.bankT = math.floor(ns.WorthOf(c.bank)), time()
+    c.worth.bank, c.worth.bankT = math.floor(ns.WorthOf(c.bank, c.bankBound)), time()
   end
 end
 
@@ -787,7 +793,7 @@ f:SetScript("OnEvent", function(_, event, arg)
     elseif event == "MAIL_INBOX_UPDATE" then
       scanMail()
     elseif event == "MERCHANT_SHOW" then
-      merchantOpen = true; lastBags = count((containers()))
+      merchantOpen = true; lastBags = (count((containers())))
     elseif event == "MERCHANT_CLOSED" then
       merchantOpen = false
     elseif event == "AUCTION_HOUSE_SHOW" then

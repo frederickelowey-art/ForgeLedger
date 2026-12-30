@@ -46,12 +46,14 @@ function ns.ItemValue(id)
   return math.max(vendor, ah or 0), vendor, ah
 end
 
--- the worth of { [id] = count }: total, at vendor
-function ns.WorthOf(counts)
+-- the worth of { [id] = count }: total, at vendor. bound = { [id] = how many of them are soulbound }: nobody can buy
+-- those, so they're worth what a vendor pays (owner's ask, 1.97.0: an equipped Destiny counted at its auction price)
+function ns.WorthOf(counts, bound)
   local total, vend = 0, 0
   for id, n in pairs(counts or {}) do
     local v, vd = ns.ItemValue(id)
-    total = total + v * n
+    local b = math.min(n, bound and bound[id] or 0)
+    total = total + v * (n - b) + vd * b
     vend = vend + vd * n
   end
   return total, vend

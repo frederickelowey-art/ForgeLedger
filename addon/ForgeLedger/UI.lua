@@ -2098,8 +2098,8 @@ local PERIODS = { { "session", "This session" }, { "today", "Today" }, { "week",
 
 local function worthNow()
   local c = ns.Me and ns.Me() or {}
-  local bags = ns.WorthOf and ns.WorthOf(c.bags) or 0
-  local bank = ns.WorthOf and ns.WorthOf(c.bank) or 0
+  local bags = ns.WorthOf and ns.WorthOf(c.bags, c.bagsBound) or 0
+  local bank = ns.WorthOf and ns.WorthOf(c.bank, c.bankBound) or 0
   local w = c.worth or {}
   return bags, bank, w.bankT
 end
@@ -2257,8 +2257,8 @@ local function renderFarmLeft()
   local c = ns.Me and ns.Me() or {}
   local items = {}
   for id, n in pairs(c.bags or {}) do
-    local v = ns.ItemValue(id)
-    if v > 0 then items[#items + 1] = { id = id, n = n, v = v * n } end
+    local v = ns.WorthOf({ [id] = n }, c.bagsBound)
+    if v > 0 then items[#items + 1] = { id = id, n = n, v = v } end
   end
   table.sort(items, function(a, b) return a.v > b.v end)
   head("Worth most in your bags")
@@ -2332,7 +2332,7 @@ function ns.RefreshFarmPage()
     end
   end
   fm.foot:SetText("Items are worth the higher of the vendor price and ForgeLedger's auction price (gray items: the vendor's), "
-    .. "as Kiwi Farm valued them. Consumables used while counting are taken off at the same prices. Bags and bank use the same prices. Shift-click a row to link it; /forgeledger farm for options.")
+    .. "as Kiwi Farm valued them. Consumables used while counting are taken off at the same prices. Bags and bank use the same prices, soulbound items the vendor's. Shift-click a row to link it; /forgeledger farm for options.")
   renderFarmLeft()
 end
 
